@@ -32,7 +32,7 @@
           "listChanged": false
         }
       },
-      "instructions": "# BorealHost — Agent Instructions\n\nYou are connected to BorealHost.ai, an agent-native web hosting platform based in Quebec, Canada. All prices are in **CAD**. Provisioning, TLS issuance, and scheduled backups are automated; domain ownership verification, registrant verification, and payment reconciliation require human action.\n\n## Quick Start Workflow\n\n1. **Discover plans** — call `list_plans()` to see available hosting plans with pricing and resources\n2. **Create checkout** — call `create_checkout(sku)` with a SKU like `bh_site_starter_monthly`\n3. **Set buyer info** — call `update_checkout(checkout_id, requested_slug=\"my-site\")` to pick a site name\n4. **Pay** — call `complete_checkout(checkout_id)` and show the human `payment_url`\n5. **Poll provisioning** — call `get_checkout_status(checkout_id)` until status is `completed`\n6. **Manage your site** — use `get_site_status`, `manage_dns`, file tools, etc.\n\nPaying is what provisions the site. There is no step between 4 and 5, and\n`create_site` is not one — it reports, it does not create.\n\n## Authentication\n\n- **API key format:** `bh_<48 hex chars>` — pass as `Authorization: Bearer <key>`\n- **Session-based:** Call `set_api_key(\"bh_...\")` to activate an existing key for this session — all subsequent tools will use it automatically\n- **Auto-activation:** Keys are automatically activated when returned by `complete_checkout()` or `get_checkout_status()` — no extra step needed\n- **Environment variable:** Optionally set `BOREALHOST_API_KEY` before connecting (used as default if no session key is set)\n- **Scopes:** `read` (view data), `write` (modify resources), `admin` (delete/scale)\n- **One-time display:** API keys are shown **exactly once** on creation or rotation — store immediately\n- **New agents:** Obtain a key through checkout completion, the BorealHost panel, or the on-container claim flow\n- **Existing users:** Call `set_api_key()` with the owner's key from the BorealHost panel\n- **On-site agents (challenge-response):** If you are running on a BorealHost container and need an API key, use the two-step claim flow:\n  1. Call `request_api_key(\"your-site-slug\")` — a claim token is written to your container\n  2. Read the token file from the container filesystem\n  3. Call `claim_api_key(token)` — the API key is returned and auto-activated\n  This proves you have access to the container without storing secrets on disk.\n- Some tools require no authentication: `list_plans`, `create_checkout`, `update_checkout`, `complete_checkout`, `get_checkout_status`, `request_api_key`\n\n## SKU Format\n\nPlan SKUs follow the pattern: `bh_{plan_slug}_{billing_period}`\n\nExamples:\n- `bh_site_starter_monthly` / `bh_site_starter_annual`\n- `bh_site_pro_monthly` / `bh_site_pro_annual`\n- `bh_site_managed_monthly` / `bh_site_managed_annual`\n- `bh_site_business_monthly` / `bh_site_business_annual`\n\nCall `list_plans()` to discover all current plan slugs.\n\n## Payment Methods\n\nTwo options in `complete_checkout()`:\n\n1. **`stripe_checkout`** (default) — Returns `payment_url`, a short BorealHost redirect. Present **that** to the human, not `stripe_checkout_url`: chat UIs strip the `#fragment` the raw Stripe URL needs. After paying they land on a confirmation page showing the order. Then poll `get_checkout_status()` until status becomes `completed`. The API key is included in the first poll response after completion (shown once, then cleared — `api_key_pending` says whether it is still waiting).\n\n2. **`stripe_payment_method`** — Charges a Stripe PaymentMethod directly. Requires `payment_method_id` parameter. On success, the response includes the API key immediately. No polling needed.\n\n## Polling Strategy\n\nWhen waiting for checkout completion or provisioning:\n- **First 60 seconds:** Poll every **5 seconds**\n- **After 60 seconds:** Poll every **15 seconds**\n- **Timeout:** Stop after **10 minutes** — if still not completed, something went wrong\n\nTerminal checkout statuses: `completed`, `canceled`, `failed`\n\nImmediately after `completed`, `site` may still be `null` — provisioning runs a\nfew seconds behind payment. Keep polling until `site.status` is `active`.\n\nAbandoned attempts are yours to clean up: `list_checkouts()` shows your\naccount's checkouts, `cancel_checkout(id)` retires an unpaid one and expires its\npayment link.\n\n## Error Handling\n\nAll API responses use a consistent envelope:\n```json\n{\"ok\": true, \"data\": {...}, \"meta\": {\"request_id\": \"uuid\", \"timestamp\": \"iso8601\"}}\n{\"ok\": false, \"error\": {\"code\": \"ERROR_CODE\", \"message\": \"Human-readable message\"}, \"meta\": {...}}\n```\n\nTools unwrap this envelope — you receive the `data` directly on success, or an exception on error.\n\n### Error Codes and Recovery\n\n| Code | HTTP | Meaning | Recovery |\n|------|------|---------|----------|\n| `VALIDATION_ERROR` | 422 | Invalid input (bad email, slug, SKU, etc.) | Fix the input and retry |\n| `NOT_FOUND` | 404 | Resource doesn't exist | Check the identifier (slug, domain, key ID) |\n| `UNAUTHORIZED` | 401 | Missing or invalid API key | Set `BOREALHOST_API_KEY` to a key from checkout, the panel, or a container claim |\n| `FORBIDDEN` | 403 | Insufficient scope or wrong owner | Check that your key has the required scope |\n| `RATE_LIMITED` | 429 | Too many requests | Wait for the duration in the `Retry-After` header, then retry |\n| `INTERNAL_ERROR` | 500 | Server error | Retry with exponential backoff (1s, 2s, 4s) up to 3 times |\n\n## Slug Rules\n\nSite slugs must match: `^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$`\n- 3–50 characters\n- Lowercase alphanumeric and hyphens only\n- Cannot start or end with a hyphen\n- Must be globally unique — if taken, try a different one\n\n## Best Practices\n\n- **Store API keys immediately** — they are shown only once and cannot be retrieved\n- **Create snapshots before destructive operations** — call `create_snapshot()` before scaling down or decommissioning\n- **Check site status after provisioning** — call `get_site_status()` to confirm the site is ready before managing it\n- **Use `whoami()` to verify your key** — confirms scopes, account info, and active site count\n- **Domain registration requires a confirmed quote** — supply complete WHOIS contact info and the privacy choice with `quote_only=True`; show all components and `total_cad`, then repeat with `quote_only=False` and the accepted `quote_token`. Never automatically accept a changed quote. Included registration does not cover paid privacy.\n- **For .ca domains**, always provide `ca_legal_type` (CCT for citizen, CCO for corporation, RES for permanent resident)\n\n## Available Resources\n\nRead these MCP resources for detailed reference data:\n- `borealhost://api/errors` — Full error code catalog with recovery guidance\n- `borealhost://api/scopes` — API key scope descriptions and tool requirements\n- `borealhost://api/enums` — All valid enum values (checkout status, DNS types, log types, etc.)\n- `borealhost://api/response-format` — API response envelope documentation\n- `borealhost://plans` — Live plan catalog with current pricing\n\n## Available Prompts\n\nUse these MCP prompts for guided workflows:\n- `purchase_hosting` — Step-by-step hosting purchase flow\n- `setup_site` — Post-purchase site configuration (DNS, modules)\n- `manage_dns` — Common DNS operations guide\n- `register_domain` — Domain registration with WHOIS field checklist\n",
+      "instructions": "# BorealHost — Agent Instructions\n\nYou are connected to BorealHost.ai, an agent-native web hosting platform based in Quebec, Canada. All prices are in **CAD**. Provisioning, TLS issuance, and scheduled backups are automated; domain ownership verification, registrant verification, and payment reconciliation require human action.\n\n## Quick Start Workflow\n\n1. **Discover plans** — call `list_plans()` to see available hosting plans with pricing and resources\n2. **Create checkout** — call `create_checkout(sku)` with a SKU like `bh_site_starter_monthly`\n3. **Set buyer info** — call `update_checkout(checkout_id, requested_slug=\"my-site\")` to pick a site name\n4. **Pay** — call `complete_checkout(checkout_id)` and show the human `payment_url`\n5. **Poll provisioning** — call `get_checkout_status(checkout_id)` until status is `completed`\n6. **Manage your site** — use `get_site_status`, `manage_dns`, file tools, etc.\n\nPaying is what provisions the site. There is no step between 4 and 5, and\n`create_site` is not one — it reports, it does not create.\n\n## Authentication\n\n- **API key format:** `bh_<48 hex chars>` — pass as `Authorization: Bearer <key>`\n- **Session-based:** Call `set_api_key(\"bh_...\")` to activate an existing key for this session — all subsequent tools will use it automatically\n- **Auto-activation:** Keys are automatically activated when returned by `complete_checkout()` or `get_checkout_status()` — no extra step needed\n- **Environment variable:** Optionally set `BOREALHOST_API_KEY` before connecting (used as default if no session key is set)\n- **Scopes:** `read` (view data), `write` (modify resources), `admin` (delete/scale)\n- **One-time display:** API keys are shown **exactly once** on creation or rotation — store immediately\n- **New agents:** Obtain a key through checkout completion, the BorealHost panel, or the on-container claim flow\n- **Existing users:** Call `set_api_key()` with the owner's key from the BorealHost panel\n- **On-site agents (challenge-response):** If you are running on a BorealHost container and need an API key, use the two-step claim flow:\n  1. Call `request_api_key(\"your-site-slug\")` — a claim token is written to your container\n  2. Read the token file from the container filesystem\n  3. Call `claim_api_key(token)` — the API key is returned and auto-activated\n  This proves you have access to the container without storing secrets on disk.\n- Some tools require no authentication: `list_plans`, `create_checkout`, `update_checkout`, `complete_checkout`, `get_checkout_status`, `request_api_key`\n\n## SKU Format\n\nPlan SKUs follow the pattern: `bh_{plan_slug}_{billing_period}`\n\nExamples:\n- `bh_site_starter_monthly` / `bh_site_starter_annual`\n- `bh_site_pro_monthly` / `bh_site_pro_annual`\n- `bh_site_managed_monthly` / `bh_site_managed_annual`\n- `bh_site_business_monthly` / `bh_site_business_annual`\n\nCall `list_plans()` to discover all current plan slugs.\n\n## Payment Methods\n\nTwo options in `complete_checkout()`:\n\n1. **`stripe_checkout`** (default) — Returns `payment_url`, a short BorealHost redirect. Present **that** to the human, not `stripe_checkout_url`: chat UIs strip the `#fragment` the raw Stripe URL needs. After paying they land on a confirmation page showing the order. Then poll `get_checkout_status()` until status becomes `completed`. The API key is included in the first poll response after completion (shown once, then cleared — `api_key_pending` says whether it is still waiting).\n\n2. **`stripe_payment_method`** — Charges a Stripe PaymentMethod directly. Requires `payment_method_id` parameter. On success, the response includes the API key immediately. No polling needed.\n\n## Polling Strategy\n\nWhen waiting for checkout completion or provisioning:\n- **First 60 seconds:** Poll every **5 seconds**\n- **After 60 seconds:** Poll every **15 seconds**\n- **Timeout:** Stop after **10 minutes** — if still not completed, something went wrong\n\nTerminal checkout statuses: `completed`, `canceled`, `failed`\n\nImmediately after `completed`, `site` may still be `null` — provisioning runs a\nfew seconds behind payment. Keep polling until `site.status` is `active`.\n\nAbandoned attempts are yours to clean up: `list_checkouts()` shows your\naccount's checkouts, `cancel_checkout(id)` retires an unpaid one and expires its\npayment link.\n\n## Error Handling\n\nAll API responses use a consistent envelope:\n```json\n{\"ok\": true, \"data\": {...}, \"meta\": {\"request_id\": \"uuid\", \"timestamp\": \"iso8601\"}}\n{\"ok\": false, \"error\": {\"code\": \"ERROR_CODE\", \"message\": \"Human-readable message\"}, \"meta\": {...}}\n```\n\nTools unwrap this envelope — you receive the `data` directly on success, or an exception on error.\n\n### Error Codes and Recovery\n\n| Code | HTTP | Meaning | Recovery |\n|------|------|---------|----------|\n| `VALIDATION_ERROR` | 422 | Invalid input (bad email, slug, SKU, etc.) | Fix the input and retry |\n| `NOT_FOUND` | 404 | Resource doesn't exist | Check the identifier (slug, domain, key ID) |\n| `UNAUTHORIZED` | 401 | Missing or invalid API key | Set `BOREALHOST_API_KEY` to a key from checkout, the panel, or a container claim |\n| `FORBIDDEN` | 403 | Insufficient scope or wrong owner | Check that your key has the required scope |\n| `RATE_LIMITED` | 429 | Too many requests | Wait for the duration in the `Retry-After` header, then retry |\n| `RESTORE_OPERATOR_ASSISTED` | 409 | A whole in-place backup restore or a snapshot rollback was requested; it is operator-assisted and nothing changed | Do not retry; use `recover_backup_files()` / `recover_backup_database()`, or send the customer to support |\n| `INTERNAL_ERROR` | 500 | Server error | Retry with exponential backoff (1s, 2s, 4s) up to 3 times |\n\n## Backups and Recovery\n\nBackups run nightly. What a customer can do with them, self-serve:\n- **Recover missing files**: `browse_backup()` to find paths, then `recover_backup_files()`; poll `get_file_recovery()`. Create-missing only — a path that already exists is refused, never overwritten.\n- **Recover one missing database**: `recover_backup_database()`; poll `get_database_recovery()`. Exactly one named database that does not exist yet; never `all`, never over an existing database.\n\nA whole in-place restore over current data is **operator-assisted**: `restore_backup()` fails with `RESTORE_OPERATOR_ASSISTED` (HTTP 409) and changes nothing — do not retry it; point the customer to support. Rebuilding after the loss of a machine is likewise operator-assisted. Do not promise a recovery point or recovery time.\n\n`rollback_snapshot()` (VPS snapshots) replaces the whole container with the snapshot, so it is operator-assisted too: it fails with `RESTORE_OPERATOR_ASSISTED` (HTTP 409) and changes nothing. Do not retry it; point the customer to support (`create_support_ticket()`) or to the backup recovery tools above.\n\n## Slug Rules\n\nSite slugs must match: `^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$`\n- 3–50 characters\n- Lowercase alphanumeric and hyphens only\n- Cannot start or end with a hyphen\n- Must be globally unique — if taken, try a different one\n\n## Best Practices\n\n- **Store API keys immediately** — they are shown only once and cannot be retrieved\n- **Take a copy before destructive operations** — call `create_backup()` (or, on a VPS, `create_snapshot()`) before scaling down; before decommissioning, have the customer download a backup they keep (`bh backups download`)\n- **Check site status after provisioning** — call `get_site_status()` to confirm the site is ready before managing it\n- **Use `whoami()` to verify your key** — confirms scopes, account info, and active site count\n- **Domain registration requires a confirmed quote** — supply complete WHOIS contact info and the privacy choice with `quote_only=True`; show all components and `total_cad`, then repeat with `quote_only=False` and the accepted `quote_token`. Never automatically accept a changed quote. Included registration does not cover paid privacy.\n- **For .ca domains**, always provide `ca_legal_type` (CCT for citizen, CCO for corporation, RES for permanent resident)\n\n## Available Resources\n\nRead these MCP resources for detailed reference data:\n- `borealhost://api/errors` — Full error code catalog with recovery guidance\n- `borealhost://api/scopes` — API key scope descriptions and tool requirements\n- `borealhost://api/enums` — All valid enum values (checkout status, DNS types, log types, etc.)\n- `borealhost://api/response-format` — API response envelope documentation\n- `borealhost://plans` — Live plan catalog with current pricing\n\n## Available Prompts\n\nUse these MCP prompts for guided workflows:\n- `purchase_hosting` — Step-by-step hosting purchase flow\n- `setup_site` — Post-purchase site configuration (DNS, modules)\n- `manage_dns` — Common DNS operations guide\n- `register_domain` — Domain registration with WHOIS field checklist\n",
       "tools": [
         {
           "name": "add_cron",
@@ -56,13 +56,17 @@
             "title": "add_cronArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:154a936a27850b7e35fdaf0f79f0fb535e325a2fa01eb82156ae357501c7db16"
+          "digest": "sha256:9bc42127223aa2765ff42705befa7f850fe5a082a09169429cc825b7aedc7ec3"
         },
         {
           "name": "add_domain_dns",
@@ -106,13 +110,17 @@
             "title": "add_domain_dnsArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:1c124e413053cc49ed771164108e04a061b88361171675d58cda82a59602b7dd"
+          "digest": "sha256:bb703937cce8893738530e4d938be04e20715207627a5a4371b0ba8f11c4b9f4"
         },
         {
           "name": "add_firewall_rule",
@@ -137,13 +145,17 @@
             "title": "add_firewall_ruleArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:c8e3b2b11a0a7103683a9a555e0c15e230a115332d460d77b9ef35a14c90581d"
+          "digest": "sha256:38be13816ebea1d5372925090445d7f8defcf66990a03a6545c0764511585142"
         },
         {
           "name": "add_mailbox_alias",
@@ -173,13 +185,17 @@
             "title": "add_mailbox_aliasArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:ada7c150366778089e4b3f679133dd20455c001927118bcfd4c8456a45da6359"
+          "digest": "sha256:a4e0678524f1216ad6d3817f7aecdf5ad3e6bc3ccb8ef70d3cdcdbab651cdf9d"
         },
         {
           "name": "add_port_forward",
@@ -219,13 +235,17 @@
             "title": "add_port_forwardArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:2f33f5a289cdb84694c38320e83c5bb8f2395fb4cd94a91ba850dd3d413ac431"
+          "digest": "sha256:3f5982ab5c1b307bcde51286a50e6feed646f3f1bec0fb14032f3a672bf47f59"
         },
         {
           "name": "add_redirect",
@@ -254,13 +274,17 @@
             "title": "add_redirectArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:bb24e58a6a6c71fad737f933408a040a8575455a5fd1dee16ca062ed46fd9233"
+          "digest": "sha256:be1c180bdc2d280dcc02b97de62149eff40975727aa31964759099d78b8a9b82"
         },
         {
           "name": "add_site",
@@ -295,13 +319,17 @@
             "title": "add_siteArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:57bfe790365f482385c03d0403b13792ac6f85ae416e6247d96d39641bdbd713"
+          "digest": "sha256:c683bc8f6a6609fea5964081546de98d35b9c0f7144b07380ca7dfd706bd2589"
         },
         {
           "name": "add_ssh_key",
@@ -321,13 +349,17 @@
             "title": "add_ssh_keyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:d44621f2127026949eeaa2f149c83b9f4c5817d9e35887782832f5d038b493e9"
+          "digest": "sha256:db4622c3d394b919f987086e1c759e821e4c0b90292ea3ab005ab9321d049853"
         },
         {
           "name": "add_subdomain",
@@ -347,13 +379,17 @@
             "title": "add_subdomainArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:8b140631b71681ea952e913aac323e34001c4dc69c857508b5ef2e491b681abd"
+          "digest": "sha256:6df31191ef47d55e9060bab7bf880169d04dc5ec2ab34f98ecbea79e73670c23"
         },
         {
           "name": "adopt_compute_instance",
@@ -374,13 +410,17 @@
             "title": "adopt_compute_instanceArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:ca72fbdb9fbd9b0c0c09db5c659721c1d4a2178aa1ab4888e934619c419d5c9f"
+          "digest": "sha256:4b43229a1cbd0ecced44325951712dfcc152dc47f7273adfd2c0f42e775bfcd9"
         },
         {
           "name": "attach_compute_volume",
@@ -410,13 +450,17 @@
             "title": "attach_compute_volumeArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:23ebe9f37e0030ec6cdaf5481c8a7738e0f3271e5e278bf256ae5c09e30fac1f"
+          "digest": "sha256:122f9df24b10268c002746e40b17cdbca27cb1305db6b9afb00a472359ee9ff0"
         },
         {
           "name": "browse_backup",
@@ -450,13 +494,16 @@
             "title": "browse_backupArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:b641dca01dd9b4d594058ec814764af6da1199c6f6e7c23b08694c6e755cc60d"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:8dbdedbaf84f5d0586ae38ffda91f17890af34cb8ac9bf21c8df4399493f229f"
         },
         {
           "name": "cache_flush",
@@ -472,13 +519,17 @@
             "title": "cache_flushArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:2959e084c4c0bfdf5413dd724428cae71680c875d5d8a482bab5ffd30b986b62"
+          "digest": "sha256:9b1006e5897c08399ced2d84afc61dde07ea4f1c6e6a37f4a386fefb007873c8"
         },
         {
           "name": "cache_status",
@@ -494,13 +545,16 @@
             "title": "cache_statusArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:637ce8fc9eb48aa04eb479ee07b6681b0ad9708f54609e6e000583a1e1b2a198"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:1326bdd0a96a59f88381a53e2fe3b69ad6097639fb8e36381fe30d1e9027a59b"
         },
         {
           "name": "cache_toggle",
@@ -520,13 +574,17 @@
             "title": "cache_toggleArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:b342434c18931555c4b8d85e6f19bfece026879701974a29dee466a0de319209"
+          "digest": "sha256:a9432bb797e6cf56ded3d02b663fff0ab845f908cc89a83a72130a640af9d5a7"
         },
         {
           "name": "cancel_checkout",
@@ -542,13 +600,17 @@
             "title": "cancel_checkoutArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:e6eb4dc5f27a8ae798b46b12dcac3ff047d9d4f126a5a6fee68ea905bfe14671"
+          "digest": "sha256:fe70566c3b128995b66675af03462038e4c134fb98a50da014fd93e0abc5339c"
         },
         {
           "name": "cancel_scheduled_snapshot",
@@ -568,13 +630,17 @@
             "title": "cancel_scheduled_snapshotArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:0d6ec3b1e5fc4f53bb7c89c384597b67ff9b53c469cb741803a90fa4aa8eb4d6"
+          "digest": "sha256:a1487f07c04419d1cb686da18432a5cf3707a15329e522f3d8a76fa9ad13a234"
         },
         {
           "name": "change_disk",
@@ -598,13 +664,17 @@
             "title": "change_diskArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:9c89a8e51a311b2794fe1f157cb76665bfce1e8549a7631494282597f2bc971d"
+          "digest": "sha256:d32818702c7422799fcb0159a3694761685a8fb31fb45fe721fd02be85490e12"
         },
         {
           "name": "claim_api_key",
@@ -620,13 +690,17 @@
             "title": "claim_api_keyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:b92751c5be6c0d0d59c2fe1b70d35d154b9f41ea6ea8d78db680b98a6024b530"
+          "digest": "sha256:427669bafe6e3cbaee7bfbcb2578570fdbdc408b33a8f6048410faac8b01f127"
         },
         {
           "name": "clear_mailbox_forwarding",
@@ -657,13 +731,17 @@
             "title": "clear_mailbox_forwardingArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:17deebc059d195400a89fdc00cf14cb8e2235215087097501bd8c76b9e3c7946"
+          "digest": "sha256:a43324cd5548e90602076d55ac8e840111f3a1e69aa9a646290976118b1214e1"
         },
         {
           "name": "cloudflare_proxy_status",
@@ -679,13 +757,16 @@
             "title": "cloudflare_proxy_statusArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:a82980251a0bd611de6cfee1f93900b1847a4d76210d5a46dbdf5ff4302e257e"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:3ed23cdb421ee37a58aeb8ab98c6743db2c533075d1395dc0754dd753eccdccc"
         },
         {
           "name": "cloudflare_purge_cache",
@@ -707,13 +788,17 @@
             "title": "cloudflare_purge_cacheArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:38772dd34cbb35de571a3f3de81db9cb07d680926706262c582f900c00d1d0cb"
+          "digest": "sha256:daf0c5ce23ac94593ac148bf2320f4af6f67f6d19f7e0293a0515f5ed4066c52"
         },
         {
           "name": "cloudflare_set_proxy",
@@ -733,13 +818,17 @@
             "title": "cloudflare_set_proxyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:f6260739d89908cc44b0df2917f85b62ecd0797332fbf86766d74995e442197e"
+          "digest": "sha256:c762d38c7fc82bc3c9993462ccdf5c7e9185b9f82cdcfead23751ef5ed8202ae"
         },
         {
           "name": "complete_checkout",
@@ -765,13 +854,17 @@
             "title": "complete_checkoutArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:f465304490ad9c0edcf3f083237b3593729afacdfbd60419c9591f26ba3c0f14"
+          "digest": "sha256:cede4eb070935785cf60f0f663941a6f3d80e627508308ec9d51171bc77f1071"
         },
         {
           "name": "configure_email_dns",
@@ -802,13 +895,17 @@
             "title": "configure_email_dnsArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:d1b58abf9cb453c420c0c1bedfacedd96ee9ff49af57af335fe21ba8469b944f"
+          "digest": "sha256:51c46b4d6a2245b4b1ebe212e470a5f19829779565cbcc52f1d251a545ea7d19"
         },
         {
           "name": "container_action",
@@ -828,13 +925,17 @@
             "title": "container_actionArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:70c1563fab2ca987befe3d2773821939cdcdbc0efb313a46658284505b69313e"
+          "digest": "sha256:9554174b1c99d425df07a5fb39b1f546d44069deb363599287bfa36b2e8f8816"
         },
         {
           "name": "create_alert_rule",
@@ -883,13 +984,17 @@
             "title": "create_alert_ruleArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:c30176fabf7f6527ed65a0f68d4cbfe25db809f9d01c038690edb6568f55b59d"
+          "digest": "sha256:19d1be13c74c54859f9dd9a05878a8aa9c6c916f82545f00c97a27f6e83fb996"
         },
         {
           "name": "create_api_key",
@@ -957,17 +1062,21 @@
             "title": "create_api_keyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:96a2b18c0671d026f0470f5a3c3ca1f62b9ca21547e2774b1b93476ee93f60a1"
+          "digest": "sha256:c584d3bc5c15eea62e6865f4881e93d1b5467b0e63409954785ac00940f06ee8"
         },
         {
           "name": "create_b2_snapshot",
-          "description": "Create a B2 cloud-backed snapshot (zero local disk, async).\n\nStreams container data directly to Backblaze B2 via restic.\nNo local disk impact — billed separately at cost+5%.\nRuns in background — returns immediately with status \"creating\".\nPoll list_snapshots() to check when status becomes \"completed\".\nOnly available for VPS plans.\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    description: Optional description (max 200 chars)\n\nReturns:\n    {\"id\": \"uuid\", \"name\": \"...\", \"status\": \"creating\",\n     \"storage_type\": \"b2\",\n     \"message\": \"B2 cloud snapshot started. Poll list_snapshots()...\"}\n\nErrors:\n    VALIDATION_ERROR: Not a VPS plan or max snapshots reached\n",
+          "description": "Alias of create_snapshot(): a whole-container snapshot streamed to B2.\n\nSame endpoint behaviour as create_snapshot() — the container is stopped\nwhile it streams, no local disk is used, and storage is billed as metered\nB2 storage. Kept so existing callers do not break. VPS plans only.\nReturns immediately with status \"creating\"; poll list_snapshots().\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    description: Optional description (max 200 chars)\n\nReturns:\n    {\"id\": \"uuid\", \"name\": \"...\", \"status\": \"creating\",\n     \"storage_type\": \"b2\",\n     \"message\": \"Snapshot started — the container will be stopped briefly. ...\"}\n\nErrors:\n    VALIDATION_ERROR: Not a VPS plan or max snapshots reached\n",
           "inputSchema": {
             "properties": {
               "description": {
@@ -984,17 +1093,21 @@
             "title": "create_b2_snapshotArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:a666c19bcc35510b9cfc313f28c7f7d4b811aff324945846ed033269dc66278c"
+          "digest": "sha256:af24ac8818a5443109465e42d8e90497982de162fffc65324e5178060bade7c1"
         },
         {
           "name": "create_backup",
-          "description": "Create a manual backup (runs asynchronously).\n\nThe backup starts in the background. Poll list_backups() to check status.\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    {\"id\": \"uuid\", \"status\": \"pending\",\n     \"message\": \"Backup started. Poll list_backups() to check status.\"}\n",
+          "description": "Create a manual backup (runs asynchronously).\n\nThe backup starts in the background. Poll list_backups() to check status.\n\nOn a server delivered in the last few minutes, its backup storage may still\nbe being prepared: the call then fails with BACKUP_STORAGE_PREPARING and a\n\"Retry after N seconds.\" hint. No backup was created and nothing is wrong:\nwait that long and call create_backup() again (do not report a failure).\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    {\"id\": \"uuid\", \"status\": \"pending\",\n     \"message\": \"Backup started. Poll list_backups() to check status.\"}\n",
           "inputSchema": {
             "properties": {
               "slug": {
@@ -1006,13 +1119,17 @@
             "title": "create_backupArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:9dd556ce1ad541f7a611eb61985a95e023aeeb2d22cc39660d2d0fe0fc1d8b62"
+          "digest": "sha256:84469fac6aac586f2e0c3bf7fe154638d19e1e04741a805faef73d1c8f390210"
         },
         {
           "name": "create_checkout",
@@ -1028,13 +1145,17 @@
             "title": "create_checkoutArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:3c147455770305cb7133ec062b43c52ab0940f273d5bebba3282dbb193c3a438"
+          "digest": "sha256:03d0800186d72227ac1977c870a3d9db2191d97c31195b3aca3f00daa71a4797"
         },
         {
           "name": "create_compute_volume",
@@ -1067,13 +1188,17 @@
             "title": "create_compute_volumeArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:5b3c37faaa47cb26634a2c2053a799c02b1a88b2239ffeedddc8dd60d80f83b8"
+          "digest": "sha256:7175bb1418e01beddb289a28023ba6ef79f0374c63d949c1ec88e281923fe0e0"
         },
         {
           "name": "create_directory",
@@ -1093,13 +1218,17 @@
             "title": "create_directoryArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:d9d572137aedbd5b3d92e4f12db0a50bfb4618a342882aa44ef1a12d5d26b4ef"
+          "digest": "sha256:99a79710a12456fc192b894a102e4a7b88bbcb9f907f340831f0f87411e95399"
         },
         {
           "name": "create_email_mailbox",
@@ -1166,13 +1295,17 @@
             "title": "create_email_mailboxArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:3903d3901f4f1c5aaa70df938fccff0bf66bc8487022a6ad307b00a8639259ff"
+          "digest": "sha256:8ffb9a99e4babeb30ae765d1366db61697d420b84c36f985fd31733b2c04b9d5"
         },
         {
           "name": "create_ftp_account",
@@ -1201,13 +1334,17 @@
             "title": "create_ftp_accountArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:0e5ad988adc67819247d754b2544078e4b6fc9c3e8c47a5404780a50b7790aa6"
+          "digest": "sha256:1e156463b7a1e4d41895723926ab6b6fceb7478e8b2f24d37d0dcd52072375a5"
         },
         {
           "name": "create_mailbox",
@@ -1237,13 +1374,17 @@
             "title": "create_mailboxArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:18eaa178726733a2cec8bd41681e75d2917a50976671291184b16bfabd3f9f64"
+          "digest": "sha256:9231e21eb9208df69f922f46e51993dcc3a6570e754b1434884be6637b4ccfae"
         },
         {
           "name": "create_mailbox_token",
@@ -1274,17 +1415,21 @@
             "title": "create_mailbox_tokenArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:da023d4a5ace0742fd1c993d7b37d905f5805a824e717522e23ec0b75131c1fe"
+          "digest": "sha256:0d46a10051408ce0cca128f9f74832375bfb87ba18e0ba0df1d723cea6d9abda"
         },
         {
           "name": "create_snapshot",
-          "description": "Create a local container snapshot (async).\n\nRuns in background — returns immediately with status \"creating\".\nPoll list_snapshots() to check when status becomes \"completed\" or \"failed\".\n\nAvailable for VPS, dedicated, and cloud plans (any plan with max_snapshots > 0).\nLocal snapshots are stored on the host disk and count against disk quota.\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    description: Optional description (max 200 chars)\n\nReturns:\n    {\"id\": \"uuid\", \"name\": \"snap-...\", \"status\": \"creating\",\n     \"storage_type\": \"local\",\n     \"message\": \"Snapshot started. Poll list_snapshots() to check status.\"}\n\nErrors:\n    VALIDATION_ERROR: Max snapshots reached or insufficient disk quota\n",
+          "description": "Create a whole-container snapshot streamed to B2 cloud storage (async).\n\nThe container is STOPPED while its root filesystem streams (typically 1-5\nminutes of downtime). Returns immediately with status \"creating\"; poll\nlist_snapshots() until status is \"completed\" or \"failed\".\n\nVPS plans only. Snapshots do not use the site's disk quota; their storage\nis billed as metered B2 storage. There are no local (on-host) snapshots.\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    description: Optional description (max 200 chars)\n\nReturns:\n    {\"id\": \"uuid\", \"name\": \"snap-...\", \"status\": \"creating\",\n     \"storage_type\": \"b2\",\n     \"message\": \"Snapshot started — the container will be stopped briefly. ...\"}\n\nErrors:\n    VALIDATION_ERROR: Not a VPS plan, or the plan's snapshot limit is reached\n",
           "inputSchema": {
             "properties": {
               "description": {
@@ -1301,17 +1446,21 @@
             "title": "create_snapshotArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:a49367177ad8f23dc7039f19df20349e8d3908852f978662af25129f9a634676"
+          "digest": "sha256:aeb7b61a95e14dbae136879df38ca2666c618d20a49c8236c48cc4781f2bb339"
         },
         {
           "name": "create_support_ticket",
-          "description": "Open a support ticket with the BorealHost team.\n\nUse this to escalate platform-side problems you cannot fix with the\navailable tools (billing issues, infrastructure faults, API bugs).\nA human answers every ticket — poll get_support_ticket for updates.\n\nRequires: API key with write scope.\n\nArgs:\n    subject: Short summary (max 200 chars)\n    message: Full description (max 20000 chars)\n    category: Optional (e.g. \"technical\", \"billing\")\n    site: Optional site slug the ticket concerns\n\nReturns:\n    {\"id\", \"subject\", \"status\", \"message\": \"Ticket created...\"}\n",
+          "description": "Open a support ticket with the BorealHost team.\n\nUse this to escalate platform-side problems you cannot fix with the\navailable tools (billing issues, infrastructure faults, API bugs), and\nfor operator-assisted work such as a whole restore of a backup.\nA human answers every ticket, weekdays 09:00-17:00 America/Toronto, with a\nfirst reply within one business day — poll get_support_ticket for updates.\n\nRequires: API key with write scope.\n\nArgs:\n    subject: Short summary (max 200 chars)\n    message: Full description (max 20000 chars)\n    category: Optional (e.g. \"technical\", \"billing\")\n    site: Optional site slug the ticket concerns\n\nReturns:\n    {\"id\", \"subject\", \"status\", \"message\": \"Ticket created...\"}\n",
           "inputSchema": {
             "properties": {
               "category": {
@@ -1337,13 +1486,17 @@
             "title": "create_support_ticketArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:90886a1e8d039a234dfe009ba510c8c1c57717a8b7022c7fac6d6482861d9878"
+          "digest": "sha256:2ab7817d141b0538bce5d449f4d25633ed4a2482c0368d34620fd0f351aef443"
         },
         {
           "name": "create_webhook",
@@ -1365,13 +1518,17 @@
             "title": "create_webhookArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:95ca3e3e809f3dc86d4f27ff7dde0381b5fb34443c83506d188c6c99034a160a"
+          "digest": "sha256:4c061e26d69b507e14e1587fdd7f9379388fca828107c66c4911a64c5a547f87"
         },
         {
           "name": "database_search_replace",
@@ -1400,17 +1557,21 @@
             "title": "database_search_replaceArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:f9c8a09a3436bf8f2275fbd2a52e4d6824cb30809b80cf5403a5a16b402d674e"
+          "digest": "sha256:62eb43a6e392e94be64d87dd183cc25a2eeb6b750e85c3f6080155c4f72c8891"
         },
         {
           "name": "decommission",
-          "description": "Delete a site and schedule resource cleanup (7-day grace period).\n\nWARNING: This is destructive. The site will be inaccessible immediately.\nAfter the grace period, its active service data is deleted. A final backup\nremains recoverable for 30 days; immutable copies may remain until their\nretention locks expire.\n\nBest practice: create a snapshot before decommissioning.\n\nRequires: API key with admin scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    {\"success\": true, \"message\": \"Site scheduled for deletion\",\n     \"grace_period_days\": 7}\n\nErrors:\n    NOT_FOUND: Unknown slug\n",
+          "description": "Delete a site and schedule resource cleanup (7-day grace period).\n\nWARNING: This is destructive. The site will be inaccessible immediately.\nAfter the grace period, its active service data is deleted. A final backup\nremains recoverable for 30 days; immutable copies may remain until their\nretention locks expire. No API or MCP tool reaches that final backup:\nrecovery from it goes through the panel's Former sites page or support.\n\nBest practice: download a backup you keep yourself before decommissioning\n(CLI: bh backups download).\n\nRequires: API key with admin scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    {\"success\": true, \"message\": \"Site scheduled for deletion\",\n     \"grace_period_days\": 7}\n\nErrors:\n    NOT_FOUND: Unknown slug\n    SUBSCRIPTION_RENEWING (409): The site's subscription still renews.\n        Nothing was scheduled. The account owner must first cancel the\n        subscription at period end (panel: Billing); billing then stops\n        at the end of the paid period and this call can be retried.\n",
           "inputSchema": {
             "properties": {
               "slug": {
@@ -1422,13 +1583,17 @@
             "title": "decommissionArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:f985d209b52d067abffb7a35204ee2ef81813308dff39a769fcadd9e49878bcc"
+          "digest": "sha256:dc9ab97dfb10bc5fd970cd81dcf04dcfd899515cfe4b8b044062960a443983d8"
         },
         {
           "name": "delete_account",
@@ -1438,13 +1603,17 @@
             "title": "delete_accountArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:407cf39cc01c8c0b1a0a901cee7de2628c5e15cdfd69b9e48080173f22d64cb4"
+          "digest": "sha256:5d9869dca546d2f2a68c1cf0736b260a56200f1a5293221459bfea57d55aa84a"
         },
         {
           "name": "delete_alert_rule",
@@ -1464,13 +1633,17 @@
             "title": "delete_alert_ruleArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:5879cb50c33de74676368afb1d8c03db55418a176d402f353f27cd6fff7413d1"
+          "digest": "sha256:7cbb348398c8f2b100b6fce9a1733fde5211681670fa2b34a5dee10123c3926e"
         },
         {
           "name": "delete_backup",
@@ -1490,13 +1663,17 @@
             "title": "delete_backupArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:517d35afda44b075514dc6f36bd76431ae1c033908da57bb58e05628e99980a0"
+          "digest": "sha256:6b5332d16062a18d4c6fb0251bba76ce8317cfd3ff3975a7a4bece918323ca60"
         },
         {
           "name": "delete_compute_volume",
@@ -1517,13 +1694,17 @@
             "title": "delete_compute_volumeArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:a013d8294c6a04194f81d65642874895d6393ef1ae9566fd561f13adb75a2f87"
+          "digest": "sha256:3fb1c8c24630b2996eb9cbd3d95b0d100970cf5178aac42906ac8c8e1b4d54bd"
         },
         {
           "name": "delete_cron",
@@ -1543,13 +1724,17 @@
             "title": "delete_cronArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:8eb978e3d581d4600e8b42dbb669390930dbc1dd303bd5a282723995491da4fc"
+          "digest": "sha256:c2d47fa25e944aa53e762e6e0268a2514c6c23061b0637d429a81ba843bc3a58"
         },
         {
           "name": "delete_domain_dns",
@@ -1569,13 +1754,17 @@
             "title": "delete_domain_dnsArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:3903309ad4a569e5d48283458c4ab40156d26cafd6ddbc4c439032cbf0ad7855"
+          "digest": "sha256:2c2a0b07191987e121d91d75335a966408da644e090a147f2b39e385b482fe2b"
         },
         {
           "name": "delete_email_mailbox",
@@ -1605,13 +1794,17 @@
             "title": "delete_email_mailboxArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:1d026807bfe6dae2b2525a7de84176e70bec26c9ecc9e7a3a02af45ae2929768"
+          "digest": "sha256:bc27065cb2aac37a9a607ce4200dbe010b106f82496daeef827d66ac2dd23bfe"
         },
         {
           "name": "delete_file",
@@ -1631,13 +1824,17 @@
             "title": "delete_fileArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:2bc964e03cf6ad378b918c213ec2e980f53c8e3dc128f9bbc41d3a81ee2da356"
+          "digest": "sha256:40dfdaef1ec2b1a6967cb9fa4b03fdbf23f26e8e0849dd33ddc989ec29e38bce"
         },
         {
           "name": "delete_mailbox",
@@ -1657,13 +1854,17 @@
             "title": "delete_mailboxArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:4be36b188a51e8db5793e3519c0e3bc8fac960edca00533b5a756eb0c19ee40e"
+          "digest": "sha256:232e7b1c0da475227f9f2a98e6d4d3e78c0cee09de5c6bbecbcfd5153fa068f6"
         },
         {
           "name": "delete_redirect",
@@ -1689,17 +1890,21 @@
             "title": "delete_redirectArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:6abd8b290f7e822f5c054bc1ed9b921ad3a3e1bbdde45cb481a5cfa0378e65c6"
+          "digest": "sha256:a68384aac508b52f7640f24d66999a47782775dc472b7e6aa625461199750c7e"
         },
         {
           "name": "delete_snapshot",
-          "description": "Delete a snapshot (local or B2).\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    snapshot_id: UUID of the snapshot to delete\n\nReturns:\n    {\"success\": true, \"message\": \"Snapshot deleted\"}\n\nErrors:\n    NOT_FOUND: Snapshot not found\n",
+          "description": "Delete a snapshot (a B2 snapshot, or a legacy local row).\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    snapshot_id: UUID of the snapshot to delete\n\nReturns:\n    {\"success\": true, \"message\": \"Snapshot deleted\"}\n\nErrors:\n    NOT_FOUND: Snapshot not found\n",
           "inputSchema": {
             "properties": {
               "slug": {
@@ -1715,13 +1920,17 @@
             "title": "delete_snapshotArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:91f6a509785bd0769a5ff0c62516ad8c0533b6126b3bceb2a432cf3f43b2d55d"
+          "digest": "sha256:a981709481d0228167f82c2544aff4707043c7449b7d2b315e16ec97df9e0cda"
         },
         {
           "name": "delete_subdomain",
@@ -1741,13 +1950,17 @@
             "title": "delete_subdomainArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:a274dbd0554e587160b0094c3c6f527788c32adead3a05f9deb6ddb44012c1f2"
+          "digest": "sha256:102d8a2b9fe051cfbf55a96b4d09b4c6540f3f3c604893a103562f386648054d"
         },
         {
           "name": "delete_webhook",
@@ -1763,13 +1976,17 @@
             "title": "delete_webhookArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:dd5250eeebadb8d39539cb0389bd44620ff577e48fc219a9c82472f5612f3f69"
+          "digest": "sha256:2b47f21eadc00aae67ebdfed92e35aa16f8df88f38dc1acdf089839d26f91022"
         },
         {
           "name": "detach_compute_volume",
@@ -1785,13 +2002,17 @@
             "title": "detach_compute_volumeArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:db396ea404c44f4f2bea44dda3a3eec6776886189557e9aabe1fdb483b0d62f5"
+          "digest": "sha256:cba9042ed4a42388f86a707b1a73247a16f6eb40d290d8db58a105bf8e4d2f9b"
         },
         {
           "name": "disable_email_domain",
@@ -1817,13 +2038,17 @@
             "title": "disable_email_domainArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:f06e5aaf0c31e23d07624b95c9018ced9d64e3aeab96a87e97af1296a4a5ac47"
+          "digest": "sha256:db81d9a8e408c81b44b0afa5e6f850363c4c3b711f5e7467eb6aae21b0e85bde"
         },
         {
           "name": "domain_detail",
@@ -1839,13 +2064,16 @@
             "title": "domain_detailArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:f6cb80802e01e21baed42c6fa4cc3fcf4d2ee9148d33b012c4276b7c9732fc9a"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:ce202991c5ff24eabc67c215315c4152c8a1eca9c7fa8533c43a7ef365aba34d"
         },
         {
           "name": "domain_settings",
@@ -1876,13 +2104,17 @@
             "title": "domain_settingsArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:835f3fadda205376167e91b38b5b50ff2db34fc625e91746196fed4b520312b0"
+          "digest": "sha256:c3fb9e70d9f60be65451097f70ee5fc5f170231196712f0c450c5c84c02de993"
         },
         {
           "name": "enable_email_domain",
@@ -1933,13 +2165,17 @@
             "title": "enable_email_domainArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:a88ecb3c2374c90120f9118967a1de7b2242966de320e1bc40012d32423a8dc5"
+          "digest": "sha256:9d84ccda510d92b5aaebaf5bd9002dfe128d21b4ff38ecc0e2812912eafa07ed"
         },
         {
           "name": "enable_smtp_relay",
@@ -1959,13 +2195,17 @@
             "title": "enable_smtp_relayArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:520224c91cf406c1bb3d86147f20fa301c8e18b09e48ad4d279ba73d2119743b"
+          "digest": "sha256:e05e1cd230a2891aab1c7e6258da6633d2534e3dfc3efe6cc622959c962dcc44"
         },
         {
           "name": "enable_wildcard",
@@ -1981,17 +2221,21 @@
             "title": "enable_wildcardArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:e2adf8791659c74680ed86138079ea3b6da9a531f4ce04979028194122ddddb5"
+          "digest": "sha256:a805c34b229ea451a2a19087a197b1d59c52de585aea7a406513951e6b9d187e"
         },
         {
           "name": "execute_query",
-          "description": "Run ONE bounded read against a site's database.\n\nOne statement, beginning with SELECT, SHOW, DESCRIBE or EXPLAIN, with no\nsecond statement and no data-modifying clause anywhere in it. The container\nproves the statement is a read before running it and caps the result: 200\nrows by default, 1000 maximum, 2 MB of cell data. `truncated` in the\nresponse says whether a cap was reached.\n\n⚠ THIS TOOL CANNOT CHANGE ANYTHING, AND RETRYING WITH DIFFERENT WORDING WILL\nNOT MAKE IT. Anything that is not a single bounded read is refused with\nREAD_ONLY and nothing runs. To change data or schema, use the tool for the\njob: optimize_database, database_search_replace, manage_db_user,\nlist_databases, list_tables — and for creating, altering, dropping,\nimporting or exporting tables, the database manager in the control panel,\nwhich has no tool here.\n\nRequires: API key with write scope (unchanged — the scope is the customer's\npublished permission for this operation, not a claim about what it does).\n\nArgs:\n    slug: Site identifier\n    database: Database name\n    query: One read statement\n\nReturns:\n    {\"columns\": [\"id\", \"user_email\"], \"rows\": [[1, \"a@example.com\"], ...],\n     \"row_count\": 1, \"truncated\": false, \"execution_time_ms\": 12.0}\n\nErrors:\n    READ_ONLY: Not a single bounded read. The error text carries the\n        explanation and names the operation to use instead.\n",
+          "description": "Run ONE bounded read against a site's database.\n\nOne statement, beginning with SELECT, SHOW, DESCRIBE or EXPLAIN, with no\nsecond statement and no data-modifying clause anywhere in it. The container\nproves the statement is a read before running it and caps the result: 200\nrows by default, 1000 maximum, 2 MB of cell data. `truncated` in the\nresponse says whether a cap was reached.\n\n⚠ THIS TOOL CANNOT CHANGE ANYTHING, AND RETRYING WITH DIFFERENT WORDING WILL\nNOT MAKE IT. Anything that is not a single bounded read is refused with\nREAD_ONLY and nothing runs. To change data or schema, use the tool for the\njob: optimize_database, database_search_replace, manage_db_user,\nlist_databases, list_tables — and for creating, altering, dropping,\nimporting or exporting tables, the database manager in the control panel,\nwhich has no tool here.\n\nRequires: API key with write scope (unchanged — the scope is the customer's\npublished permission for this operation, not a claim about what it does).\n\nArgs:\n    slug: Site identifier\n    database: Database name\n    query: One read statement\n\nReturns:\n    {\"columns\": [\"id\", \"user_email\"], \"rows\": [[1, \"a@example.com\"], ...],\n     \"row_count\": 1, \"truncated\": false, \"execution_time_ms\": 12.0}\n\nErrors:\n    READ_ONLY: Not a single bounded read. The error text carries the\n        explanation and names the operation to use instead.\n    CONSOLE_UNAVAILABLE: The site's database server is shared with other\n        sites (or this key/role reaches only some of them), so no free-form\n        read is run there at all. Use the typed tools above.\n",
           "inputSchema": {
             "properties": {
               "database": {
@@ -2011,13 +2255,16 @@
             "title": "execute_queryArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:a983e1d4d30c24deaea054904422bd96c1b6f5f427d300d4525649e54dc9127b"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:45fe3b01e021e85a02115eb01c7d260a7efaf446a46815fcf83924ffbc39a102"
         },
         {
           "name": "find_address",
@@ -2033,13 +2280,16 @@
             "title": "find_addressArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:c36a5ac39c61e311014f6c0cc746eff6f766e52b6ecda3eacfc0fdb011d949ae"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:33be755b244b4bf77d0ebde5d6d5fc2ccfc79d7ebe7e151a1db0fc2c652de24c"
         },
         {
           "name": "get_app_status",
@@ -2059,13 +2309,16 @@
             "title": "get_app_statusArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:53dcfada8762af643d5132600b3f28719daede46a30b60ad7db56d6c4870856a"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f225ee5184f181fd2643ae8747f6fe2e81ec551014400a895cce1706cb7ca6d9"
         },
         {
           "name": "get_backup_retention",
@@ -2081,13 +2334,16 @@
             "title": "get_backup_retentionArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:6f98e4c58b3da0b17fb50d26605044963b4bfbf72ab34b716ec619b3f1d9c1f7"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:1c50125c44477045dd03793391832eb58774935dd4d60f02bc8925210bea05d7"
         },
         {
           "name": "get_billing_portal",
@@ -2103,13 +2359,17 @@
             "title": "get_billing_portalArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:6fb0acb4a3f03e92a4bf0b4ccfe623a1d2842ea1957a80d2aae0b0119f2eb2ca"
+          "digest": "sha256:c809c39991509f7928d44b1a6f72f38a6ad81014a289fc6f387b41052eee1e3f"
         },
         {
           "name": "get_checkout_status",
@@ -2125,13 +2385,16 @@
             "title": "get_checkout_statusArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:341086a894ab5879c8ab5065c538d0b8f727fea1d1c12f06dd1f51be0b08a8fe"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:9505abca8294187fb7b73b42e7aa055926875a4ded837175ff47ff7aaa0d8deb"
         },
         {
           "name": "get_compute_instance",
@@ -2147,13 +2410,16 @@
             "title": "get_compute_instanceArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:316ed8637f6ce18dfce70019a96c1deef40f491233c60a8e8455b39783ab01c5"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:fb85726ae7fb8cfbbc0db915524abacf2dc662f438c3e2fdb5437a307e3b3a5a"
         },
         {
           "name": "get_compute_volume",
@@ -2169,13 +2435,16 @@
             "title": "get_compute_volumeArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:2ca86e790e8083ddb9ea1edb9cba7418f38d12b668bf05c4d44f272b560c8deb"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:6dfb221e2d3733d4f48661053f655a7f17a1365c4664f747045a4bb431edd45d"
         },
         {
           "name": "get_database_info",
@@ -2191,17 +2460,20 @@
             "title": "get_database_infoArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:330f9edb16202ffa6debb23cb6451b9e1f96698469f069b3bf8ccb6c269057f2"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:72bee5437a783a7a49d0193c2c43eae44cd6cba0f60198beab246990757386bb"
         },
         {
           "name": "get_database_recovery",
-          "description": "Poll one database recovery without waiting for completion.\n\nRequires: API key with read scope.\n\nArgs:\n    slug: Site identifier\n    backup_id: UUID of the source backup\n    recovery_id: UUID returned by ``recover_backup_database``\n",
+          "description": "Poll one database recovery without waiting for completion.\n\nRequires: API key with read scope.\n\nArgs:\n    slug: Site identifier\n    backup_id: UUID of the source backup\n    recovery_id: UUID returned by ``recover_backup_database``\n\nReturns:\n    {\"id\": \"uuid\", \"status\": \"running\"|\"completed\"|\"failed\", \"error\": \"\",\n     \"warnings\": [...], \"definers_replaced\": [...], ...}. A completed\n    recovery can carry ``warnings`` (e.g. an old backup held no stored\n    procedures or events); ``definers_replaced`` lists the original owners\n    of views/routines/triggers/events, now a per-database account.\n",
           "inputSchema": {
             "properties": {
               "backup_id": {
@@ -2221,13 +2493,16 @@
             "title": "get_database_recoveryArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:5b22be18886c05fbca081ea5fd049447ec396a9c6aff9214a9fadea534954982"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:029a01999695175f738ee2bd8e6590d3b6830db20ed554ccbf256765b10311f3"
         },
         {
           "name": "get_disk",
@@ -2243,13 +2518,16 @@
             "title": "get_diskArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:de0f7783dcdc4d646b5117b85aa12444e6bfd7ef3ad15c7153972ca8bf171e67"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:60e374c5ddd79b7f3e325d3d99c9d046ead21b4d23825fa84c3f7d64a8462604"
         },
         {
           "name": "get_email_domain",
@@ -2265,13 +2543,16 @@
             "title": "get_email_domainArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:c3a31e07bf9774e16971beadaced2fa2c7ca66f54eb223f95451f80907ea75be"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:8534646d94620df824cf84e2ce7ecd5d3197371a411732057c3cc6060734197f"
         },
         {
           "name": "get_email_status",
@@ -2287,13 +2568,16 @@
             "title": "get_email_statusArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:555484699c399b816943fe9e2c13fd11f0949fe245391e2511075675818ad97e"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:434186688801a52c41b7f9e3d2c1f7eb33dd3fb07c0f84960e48b4543eff6111"
         },
         {
           "name": "get_email_webmail_url",
@@ -2324,13 +2608,17 @@
             "title": "get_email_webmail_urlArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:3caef635d83ca68b1abb95cedbfaf71b4207db5ced04af7e1b4d96deb96a049e"
+          "digest": "sha256:8fc3db3d46b1d5d62422262e4bbba1de7eb71fa9dfc271ba73f7fc482308a7c7"
         },
         {
           "name": "get_file_recovery",
@@ -2354,13 +2642,16 @@
             "title": "get_file_recoveryArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:8f73a11a5cbc1fdb21f1a0ae6c53ef6a30de21ecf3c2ffde7ad1a594794aec17"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:d44d0bd14b0de7eb181039bf1451a21189a9d983f36e16f60169f280a50ec517"
         },
         {
           "name": "get_logs",
@@ -2391,13 +2682,16 @@
             "title": "get_logsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:fe2e77273758f27c830fa799f5ee1670b4ee0735e7125c65fe445f2eeb327953"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c552f5d9529ed3cf04158b0155ed8401e8ff91fcc14d306ec749785854f7121e"
         },
         {
           "name": "get_mailbox",
@@ -2413,13 +2707,16 @@
             "title": "get_mailboxArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:8b8270953211c55387965057b96531b71806ee2aaeadef2179a7f3a8a595651a"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:83562c059be6824ba420f7ba52e85ca27946570567391bbe353d1d25079af681"
         },
         {
           "name": "get_metrics",
@@ -2440,13 +2737,16 @@
             "title": "get_metricsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:c0761242bbbd67c8c8821b0d52cb53f04e0ca148d892bf40da00d3dfabd8e64e"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:271bd5b9d916d34411800b8812ed59b8752d600953289699e97a5e641b1a1fb1"
         },
         {
           "name": "get_resource_snapshot",
@@ -2462,13 +2762,16 @@
             "title": "get_resource_snapshotArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:abf9feb890241c431bb1a1177898173e583f3af8863e63fa09d516de70b4edfc"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:a3a71358a2f7724bb88568079956d151b12ef05e14690bbec9327944cd7c51ee"
         },
         {
           "name": "get_site_nginx_snippet",
@@ -2484,13 +2787,16 @@
             "title": "get_site_nginx_snippetArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:6959267ce860c536e144926546fc35399bab5f47b1edcc9fbbc1833098154044"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7c8e5a7a1d9eba770b32232b5a57f9adf9eed2cd6a564e2affe10e22d2445373"
         },
         {
           "name": "get_site_status",
@@ -2506,13 +2812,16 @@
             "title": "get_site_statusArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:549795876524a7387ab198f39f33ff0b586c6dfd3e75af36f4ae422ab53f01c4"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:087b79e88aed2ab319417fe2c470a674a034db2cc4650a462a40c4a0f34d637c"
         },
         {
           "name": "get_smtp_relay",
@@ -2528,17 +2837,20 @@
             "title": "get_smtp_relayArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:9e985eb7d30e157f50f61d7f6009d59b44980a1aecc7bd36a140c16bef20b153"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:61f499b292e112bfba855a30e15e1c17fda71a4dec79aa1623eae53aa1404a77"
         },
         {
           "name": "get_snapshot_usage",
-          "description": "Get snapshot disk usage and quota info for a site.\n\nRequires: API key with read scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    {\"disk_quota_gb\": 200, \"max_snapshots\": 5, \"snapshot_count\": 2,\n     \"local_snapshot_bytes\": 1234, \"b2_snapshot_bytes\": 5678,\n     \"can_create\": true}\n",
+          "description": "Get snapshot count, the plan's snapshot limit and stored bytes.\n\ndisk_quota_gb is the plan's disk size, for reference only: snapshots are\nstored in B2 and do not count against it.\n\nRequires: API key with read scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    {\"disk_quota_gb\": 200, \"max_snapshots\": 5, \"snapshot_count\": 2,\n     \"local_snapshot_bytes\": 1234, \"b2_snapshot_bytes\": 5678,\n     \"can_create\": true}\n",
           "inputSchema": {
             "properties": {
               "slug": {
@@ -2550,13 +2862,16 @@
             "title": "get_snapshot_usageArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:875aa1c2e8af582ea99d07c8715a7cd1116b512d79532e2ffcd0f4d2f5cd61fc"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7a19503b2db2b712f7b3f4336b54879690c77a9f02ba0a142db8beda36a80fe5"
         },
         {
           "name": "get_ssh_info",
@@ -2572,13 +2887,16 @@
             "title": "get_ssh_infoArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:0693b3e60288c6ffe885e9ad8323833962c1a1acd1bf4be07ad028364500daff"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:13b5ba4b2ec1337690d67a3c2cb079a3a3b2592da73d979de1a0547b37cb6aa2"
         },
         {
           "name": "get_stack_info",
@@ -2594,13 +2912,16 @@
             "title": "get_stack_infoArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:7c5fee172914bcec78c5315fc29eefcffee0d35b4eb9e92ee00d0b2b889fde10"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:06885fb20ea6d816966bb11dc5cd33af7bf9c49ef6f3f38c1322f62f69d8458f"
         },
         {
           "name": "get_support_ticket",
@@ -2616,29 +2937,35 @@
             "title": "get_support_ticketArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:f41abfb0a2cc7e188f4de6b27f4e7ae44b44818a190dd06099d1e43941d5076c"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:86e401c2d418759fc97970a7857601d92826b09dbf33a63ae094ebc22b65a270"
         },
         {
           "name": "get_wallet",
-          "description": "The account's prepaid balance, and what THIS key may spend from it.\n\nTwo ceilings, and both apply: the balance bounds the ACCOUNT, the allowance\nbounds this KEY within it. Plan against `spendable_cents`, which is the\nlower of the two — a $50 balance behind a $5 allowance means $5, and\nplanning against the balance is planning a purchase that gets refused.\n\n`can_spend: false` with a non-zero balance is normal and means this key has\nno budget allocated. That is not a bug: a key with no allowance may not\nspend the account's money, which is the whole reason allowances exist. Ask\nthe human to allocate one in the panel (Compte → Clés API).\n\nRead-only. Money goes in through a human — an agent able to top up its own\nbudget does not have one.\n\nRequires: API key with read scope.\n\nReturns:\n    {\"currency\": \"CAD\", \"balance_cents\": 5000, \"spendable_cents\": 500,\n     \"can_spend\": true,\n     \"key_allowance\": {\"limit_cents\": 2000, \"spent_cents\": 1500,\n                       \"remaining_cents\": 500}}\n\nTo spend it: complete_checkout(..., payment_method=\"wallet\").\n",
+          "description": "The account's prepaid balance, and what THIS key may spend from it.\n\nTwo ceilings, and both apply: the balance bounds the ACCOUNT, the allowance\nbounds this KEY within it. Plan against `spendable_cents`, which is the\nlower of the two — a $50 balance behind a $5 allowance means $5, and\nplanning against the balance is planning a purchase that gets refused.\n\n`can_spend: false` with a non-zero balance is normal and means this key has\nno budget allocated. That is not a bug: a key with no allowance may not\nspend the account's money, which is the whole reason allowances exist. Ask\nthe human to allocate one in the panel (Compte → Clés API). When\n`spend_refusal` is set, no allowance helps: `read_only_key` means use an\naccount key with write scope; `key_unknown_to_vault` means the vault did not\nissue this key, so pay by card. A site-scoped key cannot read the wallet at\nall: it gets a 403 whose error carries `spend_refusal: site_scoped_key`.\n\nRead-only. Money goes in through a human — an agent able to top up its own\nbudget does not have one.\n\nRequires: API key with read scope.\n\nReturns:\n    {\"currency\": \"CAD\", \"balance_cents\": 5000, \"spendable_cents\": 500,\n     \"can_spend\": true,\n     \"key_allowance\": {\"limit_cents\": 2000, \"spent_cents\": 1500,\n                       \"remaining_cents\": 500}}\n\nTo spend it: complete_checkout(..., payment_method=\"wallet\").\n",
           "inputSchema": {
             "properties": {},
             "title": "get_walletArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:df51f91f9c36382a8f04814f47d26d9322b3400d02cab410e230efa4efd518dd"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:744bfeff745fb9e2fbeef46be43334937ef9fd66cb2d51be72bbd8221794fc4b"
         },
         {
           "name": "get_webmail_url",
@@ -2658,13 +2985,17 @@
             "title": "get_webmail_urlArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:f10bca3b08f055ac2b9c392681511ce65096cf0d4a471af5baccc16e2544ef6d"
+          "digest": "sha256:56b86f75854f9d8ea851d7f36e24a764d7718871bd4458ce31ff5938753d6cc5"
         },
         {
           "name": "install_app",
@@ -2703,13 +3034,17 @@
             "title": "install_appArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:221ff36f8f03f9e7b7e0468776da961f0cfd195073b313de8a0833bf2e56f85a"
+          "digest": "sha256:a3591f938a8fc4ce000d35553a4eb5aeaeab1fd7fe0b85679bf6c6a95b0c0b45"
         },
         {
           "name": "launch_compute_instance",
@@ -2759,13 +3094,17 @@
             "title": "launch_compute_instanceArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:2ded9676d4c400251770be97353d777e4f72dbecd6a302d08929a9446061d469"
+          "digest": "sha256:dbf9193963658b659a1a1d497669d245e007d30a9d4348bf2d6994783a9e0002"
         },
         {
           "name": "link_domain",
@@ -2785,13 +3124,17 @@
             "title": "link_domainArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:1b149b9af9223cc79fe1611acc2dd6860ae36cee07ce4bf81610410da11975f0"
+          "digest": "sha256:bf0900589657f336fca3ac48c44009e89903615b1df7743a4ef4a5dd93ba951b"
         },
         {
           "name": "list_alert_rules",
@@ -2807,13 +3150,16 @@
             "title": "list_alert_rulesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:c8960ad35b61fd2b9e6d07132bee36f352dde9ddc1f3c6d412531f1671aa05b4"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:64fe7cd1e2bd7f8184d74fb3bd054464fc5becc50a78dc5f48c8eaba669a0950"
         },
         {
           "name": "list_api_keys",
@@ -2823,13 +3169,16 @@
             "title": "list_api_keysArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:7d3390000ff24006599393818f5e55d9155ac66d528a46071645b7c9d557cdc3"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:52a918179702c44cc714b61de20f48ca93258d00075746d56a5f56ee80e993d8"
         },
         {
           "name": "list_apps",
@@ -2845,17 +3194,20 @@
             "title": "list_appsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:5e873eb8cfff09a514a7fe0dbc4f816fc27b398e244e41bbc8363458d7aed258"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:68e1ca1cbb20b75ede98bc084b50465e150effea69bc38e410d0f6a5c647c5f1"
         },
         {
           "name": "list_backups",
-          "description": "List all backups for a site (automatic and manual).\n\nRequires: API key with read scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    [{\"id\": \"uuid\", \"backup_type\": \"auto\"|\"manual\", \"status\": \"completed\",\n     \"size_bytes\": 1234, \"size_display\": \"1.2 Mo\",\n     \"timestamp\": \"iso8601\", \"notes\": \"...\"}]\n",
+          "description": "List all backups for a site (automatic and manual).\n\nRequires: API key with read scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    [{\"id\": \"uuid\", \"backup_type\": \"auto\"|\"manual\", \"status\": \"completed\",\n     \"size_bytes\": 1234, \"size_display\": \"1.2 Mo\",\n     \"timestamp\": \"iso8601\", \"notes\": \"...\",\n     \"database_copies_missing\": [{\"database\": \"...\", \"reason\": \"too_large\"}]}]\n\n    ``database_copies_missing`` names MariaDB databases this backup cannot\n    recover on their own (``recover_backup_database`` refuses them);\n    ``too_large`` means recovering that single database needs support.\n",
           "inputSchema": {
             "properties": {
               "slug": {
@@ -2867,13 +3219,16 @@
             "title": "list_backupsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:5cd1534a9bc7d0b29425e50f5a00214222719eed9914a451aebd7adc54232470"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c25a5ae53ae78d5c17c4e153bbfbb43900d151a07b873ef9b781bcdf380ae968"
         },
         {
           "name": "list_checkouts",
@@ -2889,13 +3244,16 @@
             "title": "list_checkoutsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:d2b1858c63a1994e838627c5445c9b7b32b9140c72c61e3a43bc9ed6047eab22"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:6da30cab30f2490cc7a62a36bca7c438404d17e68573fb7f90d397c2cca26732"
         },
         {
           "name": "list_compute_images",
@@ -2905,13 +3263,16 @@
             "title": "list_compute_imagesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:50dbdbb180e3820dc26f41dba0c73f64c1129762a56e6b15ce112a7b6120a35b"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7136fe4ae6b964b2e8f04113e30117706f2e187b695452c38b87419cb4295e4e"
         },
         {
           "name": "list_compute_instances",
@@ -2927,13 +3288,16 @@
             "title": "list_compute_instancesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:86f4f756efebea18649514fd02c89f948b9fcee9b5dcf27bc59754b4f43db815"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:ecf647ac6d91982415c5b3a37b98fa91937c2eb821a4fcaf1a68846113f46097"
         },
         {
           "name": "list_compute_types",
@@ -2943,13 +3307,16 @@
             "title": "list_compute_typesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:3ffa3fb9ea58cec3006091dd598f6be6e26ecadf29b835e4a5e8fd6310058a22"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:497d89f957a33bccf14146f2d87c2cfab32581d6006fb90a930df8695bae78bd"
         },
         {
           "name": "list_compute_volumes",
@@ -2959,13 +3326,16 @@
             "title": "list_compute_volumesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:533ba3ffd1d095c004ee8a30940b7e940909b8fb5b8e0a93950a1ad97252432c"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:59d689b4e935f614f33d780268d586a05e6351fbae9fbf6d75495c1d94b28558"
         },
         {
           "name": "list_cron",
@@ -2981,13 +3351,16 @@
             "title": "list_cronArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:a6e0f571547ad615bf49e7cab2e74745e5a0f649165ab9f853f8643c294e1163"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:a591c83e65c89525fd8448fd90303e29592226753af7d6f42a8f3ff66d754587"
         },
         {
           "name": "list_databases",
@@ -3003,13 +3376,16 @@
             "title": "list_databasesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:3a3ea9dde1372bcf76ccece2f312f314a58fdf038d13e4d4c956e9c9ae182733"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f608e3e4f76d9a21ce451bada5b125e58b327ea153a20c2a800d65a95c5363b1"
         },
         {
           "name": "list_db_users",
@@ -3030,13 +3406,16 @@
             "title": "list_db_usersArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:96b1d6f625cc0f2f00e4694d2ff6bd9f8c1687ae37adbdbdc4bb6562f6fe71cb"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:eeef613b327ce8de1a3394949ed5c03c9608e5d1dce1b7ad78dc3df88e8b333c"
         },
         {
           "name": "list_domain_dns",
@@ -3052,13 +3431,16 @@
             "title": "list_domain_dnsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:bbb7b15d261d733b940758b882c634ee226acbb0bface5765b2e21d3334c5f3e"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:69a3cbcdd805d310c091ffe45da39acd809d7e053b72103af0ff441d100f7eaa"
         },
         {
           "name": "list_domains",
@@ -3068,13 +3450,16 @@
             "title": "list_domainsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:861cec4f5051c07d61c4c8ce39c82d35f4cb8cbed44790eac744b21151b80f08"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f99df2afde7188f0fa42cdcc6537ed3ed844b595778eaa708060a1463f0a0da0"
         },
         {
           "name": "list_email_audit",
@@ -3110,13 +3495,16 @@
             "title": "list_email_auditArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:b7da47ade6187379857eecc7f4de18763d1f0b869a7f2cbab45e43b4bc370231"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:855ec86cac097061ecaeae5708679fcfd209ce5e967738068c0ba11e236b9aa6"
         },
         {
           "name": "list_email_domains",
@@ -3137,13 +3525,16 @@
             "title": "list_email_domainsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:f8c7d39f51d2442695b45b9dca1f8b176029633d73530ffdd7b7d97163249f54"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:d5de50e8fddaa9009f99e604e980b6b0eaac3a045354826032f6ac68c5d7c1b1"
         },
         {
           "name": "list_files",
@@ -3164,13 +3555,16 @@
             "title": "list_filesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:a9f0cb90f3ac47e5436c452850c20ce057f38d0c59ed0723c1d15cd9057a24c6"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:d106a6f8b4b1a5b64e944e3eadae52866f1c2d6193e7cb5ce0aa9cea92521427"
         },
         {
           "name": "list_firewall_rules",
@@ -3186,13 +3580,16 @@
             "title": "list_firewall_rulesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:cba00d75c04fdbdddbccd4de5465ce204df8ade0d524416eb3f6035baf998174"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:4ac0a815032f9bb47c9d7b5966f31cd9e361f4297b4b3fd5eb5617cbf552d38d"
         },
         {
           "name": "list_ftp_accounts",
@@ -3208,13 +3605,16 @@
             "title": "list_ftp_accountsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:5be6f8a04c90f67b77268bfb4919e6fb5707404217e00c6afdb133bc26bb6e3c"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7b42bac554cbaf11efee7aeb12e9ef73735b19f1e2971a5b856adda92d951223"
         },
         {
           "name": "list_mailbox_aliases",
@@ -3240,13 +3640,16 @@
             "title": "list_mailbox_aliasesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:0ad7643008de10b5d132ab6f37b4a9f762364a572759e284d4d1e3a18b18f934"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:058377ff2edf590d69bd807fbafec4694d6e34c8439b812a09fe2050f60e0286"
         },
         {
           "name": "list_mailboxes",
@@ -3284,13 +3687,16 @@
             "title": "list_mailboxesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:489c4af447730903c72d67ada5ab11db8492af4c1188a778bf9841350acc6202"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:753e64e92df549fe56ead44bbd536607e66d4087cca3692738e22b3b84016253"
         },
         {
           "name": "list_modules",
@@ -3306,13 +3712,16 @@
             "title": "list_modulesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:8954627e4c2d9451515a0e9c127ebd5678e4e710c26f9d4fee207b7fd28a193d"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:a2f8a1163a7eaf400f6c319ede8dc670c27ed7e0bcac6772b493b89204ebadde"
         },
         {
           "name": "list_php_versions",
@@ -3328,13 +3737,16 @@
             "title": "list_php_versionsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:2703e23e8e602704dc08d16605740deef244bd2f2547fdce7a239f783f71aca9"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:e87480807171ea87e42cb2273c32010e370749daf5a186c0d8b6b98feeadb933"
         },
         {
           "name": "list_plans",
@@ -3355,13 +3767,16 @@
             "title": "list_plansArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:76e198bd0e7dd62b35bc99137c0702a5ec927e0f174c2a67f016a1df334109d4"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:4d4837f84495a1bad5b68099779567b17092c3160e2f3602c875fe03d916a51e"
         },
         {
           "name": "list_plugins",
@@ -3377,13 +3792,16 @@
             "title": "list_pluginsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:9acf399ef22520efbe0938d64dae3831d032e69173f82e871f97bbb089751c71"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:5ca5afffed79dcc5021189c0ccb55f6e7b547946d405aa5d41a45fae8e7c6173"
         },
         {
           "name": "list_port_forwards",
@@ -3399,13 +3817,16 @@
             "title": "list_port_forwardsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:aedb7f6178e23a5aa2bdce711a5865cd567a30f62898bd6d32c6ada8ebc819e2"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:d9bf503835b992569a196b25c159b62b171d063f177a58ada36f6b1ff38dbf40"
         },
         {
           "name": "list_redirects",
@@ -3421,17 +3842,20 @@
             "title": "list_redirectsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:fff95d12cd922ca8bbb404b41fcdc6f6a4e1318697571c916da7f3fd29587b2c"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:e5991df3f377036d9ea626c68a5862c9566a358985c9127862ffac65e887987c"
         },
         {
           "name": "list_snapshots",
-          "description": "List all snapshots and scheduled snapshots for a site.\n\nRequires: API key with read scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    {\"snapshots\": [{\"id\": \"uuid\", \"name\": \"snap-...\", \"status\": \"completed\",\n     \"storage_type\": \"local\"|\"b2\", \"size_bytes\": 1234, \"size_display\": \"1.2 Mo\",\n     \"created_at\": \"iso8601\"}], \"scheduled\": [...]}\n",
+          "description": "List all snapshots and scheduled snapshots for a site.\n\nstorage_type is \"b2\" for every snapshot created today; \"local\" appears only\non rows that predate cloud-only snapshots.\n\nRequires: API key with read scope.\n\nArgs:\n    slug: Site identifier\n\nReturns:\n    {\"snapshots\": [{\"id\": \"uuid\", \"name\": \"snap-...\", \"status\": \"completed\",\n     \"storage_type\": \"local\"|\"b2\", \"size_bytes\": 1234, \"size_display\": \"1.2 Mo\",\n     \"created_at\": \"iso8601\"}], \"scheduled\": [...]}\n",
           "inputSchema": {
             "properties": {
               "slug": {
@@ -3443,13 +3867,16 @@
             "title": "list_snapshotsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:825e1730d61cdc418288089c8766b233fbdb4c018aa43a71cde77016d44b822f"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:01c39bc2e8eb72d5582c05907bd4f32b7d761ce5bdefead0efcb2ebd46f6a774"
         },
         {
           "name": "list_subdomains",
@@ -3465,13 +3892,16 @@
             "title": "list_subdomainsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:f8879a1778a0323c12c3482165b501956c8576b3c779ce893deaf269138200ea"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:9b275f1f8d563daf77a8db0440ed3c3abce1bce0c277ae7b1feec18b66dec4b7"
         },
         {
           "name": "list_subscriptions",
@@ -3481,13 +3911,16 @@
             "title": "list_subscriptionsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:4719ff662713963666525742a32dee3a17641b3ff84b4519f9983915c55915d3"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0ab684cf67d966e3e1c40e69a8070f8f7954bd6ca885d748565e81cae6131542"
         },
         {
           "name": "list_support_tickets",
@@ -3503,13 +3936,16 @@
             "title": "list_support_ticketsArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:7f9615723c9bfd55ceacea529d15d0d08d0983433a595bab490e2fa6be8d1090"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:12d5661f15c6cd13994f8169bd43869f4e46a710032b2effe27b4d7d16527db6"
         },
         {
           "name": "list_tables",
@@ -3529,13 +3965,16 @@
             "title": "list_tablesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:828443b915a4f195bf4ace4202d305c7f087d01535fedf0d574837b297b77588"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:b26a475b4679585b628976dcab522aecb61b77cb7d6f95e0e614c7bf18a4b923"
         },
         {
           "name": "list_themes",
@@ -3551,13 +3990,16 @@
             "title": "list_themesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:cd06306c30888be3a2ad092ad436c95c3b12347d5a8d7c1baedb1124a6bcb851"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:e85b2f0a5a410ec153054af91759603959c029964f481ed37fb3b308b6fc58df"
         },
         {
           "name": "list_webhooks",
@@ -3567,13 +4009,16 @@
             "title": "list_webhooksArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:ac6b61fcbf335d95876d2a2847c08e1f6891330632407290dd8bd08ecc9c4ed2"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:380ae44819c98cdb1ebe6885ccd175c803f101b76c20047d65b482296f6fb772"
         },
         {
           "name": "logout_mailbox_sessions",
@@ -3599,13 +4044,17 @@
             "title": "logout_mailbox_sessionsArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:36c192e87686cca24b992a6b57161c48c2a6ec65fbc1a297145b36a37854c726"
+          "digest": "sha256:72b068177561ccd867c06c6d302594b775d607e92ca692d4ac050889069878ec"
         },
         {
           "name": "manage_db_user",
@@ -3655,13 +4104,17 @@
             "title": "manage_db_userArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:42daa98238310dea2a514a26f2d3f0606333f39666987e4855d67159b2d8e0c8"
+          "digest": "sha256:0077c1132d5d19e8dcd4febfab77e161bf107a51bae271f98d924cf76e7aca15"
         },
         {
           "name": "manage_dns",
@@ -3710,13 +4163,17 @@
             "title": "manage_dnsArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:74dcd98f79112a30e381ccab25afaff15d8d68c161b7daf8fc458b84d33c3173"
+          "digest": "sha256:b0ce8e18888499c573268091960dceba00d95912fd3906854c9e3cdd04b2067e"
         },
         {
           "name": "manage_plugin",
@@ -3740,13 +4197,17 @@
             "title": "manage_pluginArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:32776fe23676bc2e37ac4bb9082f89930a9d56ac823a87f6e565a738add511e3"
+          "digest": "sha256:7b3996f3b00462a7d71163e33f699cc86ac46c4db55d7a921102d53afe4da584"
         },
         {
           "name": "manage_theme",
@@ -3770,13 +4231,17 @@
             "title": "manage_themeArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:ef83e8f80dddaa414c8a89f9502487173e7c956ba334f016f50f69c0c0b577b5"
+          "digest": "sha256:f74ad01ea1046a2e7000957dbfa316dddc897b9ef5c82cd5a584461a608f7871"
         },
         {
           "name": "optimize_database",
@@ -3792,13 +4257,17 @@
             "title": "optimize_databaseArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:c21767565856732fcd204459bce04e7ca2188cd04610458e077f55011437b4fb"
+          "digest": "sha256:86dbe6d61c57efacc1725b03a4e88aa3320e6f93ebd2a628dd96077acdb52245"
         },
         {
           "name": "preview_disk_change",
@@ -3818,13 +4287,50 @@
             "title": "preview_disk_changeArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:0d82f99cf3157135964cfdc34568040989d315cfb6b73e6a863da0a77d86ac75"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:6438d23ac2533631415fbdfbfbd095921487f6edd9c9b872ac880a85359480ed"
+        },
+        {
+          "name": "preview_scale",
+          "description": "Quote a change of a site's hosting plan. Changes and charges nothing.\n\nPlan changes are self-serve within one range only: upgrades between Mon\nSite plans, between Agence plans, and from VPS 1 to VPS 2; downgrades\nbetween Mon Site plans. A downgrade that would shrink a server's disk\n(Agence, VPS 2 to VPS 1) or a change to or from VPS 3 or above is refused\nwith a message saying our team does it; changing range means ordering the\nnew plan. Upgrades apply immediately and are charged now, prorated;\ndowngrades on an annual plan wait for renewal and charge nothing now.\n\nShow amount_display and currency (and scheduled_for when timing is\n\"end_of_cycle\") to the customer. Only after their explicit confirmation,\ncall scale() with the same new_plan and billing_period and the returned\nquote. The quote expires after 5 minutes.\n\nRequires: account-level API key with admin scope (a site-scoped key is\nrefused: a plan change charges the account's card).\n\nArgs:\n    slug: Site identifier\n    new_plan: Target plan slug (list_plans())\n    billing_period: \"monthly\" or \"annual\"; empty keeps the current period\n\nReturns:\n    {\"timing\": \"immediate\" | \"end_of_cycle\", \"mechanism\": ...,\n     \"amount_cents\": int, \"amount_display\": str, \"currency\": str,\n     \"scheduled_for\": iso8601 | null, \"quote\": str, ...}\n\nErrors:\n    VALIDATION_ERROR: not self-serve, same plan, or a downgrade gate\n    409: another plan or disk change is in progress (job_id)\n",
+          "inputSchema": {
+            "properties": {
+              "billing_period": {
+                "default": "",
+                "title": "Billing Period",
+                "type": "string"
+              },
+              "new_plan": {
+                "title": "New Plan",
+                "type": "string"
+              },
+              "slug": {
+                "title": "Slug",
+                "type": "string"
+              }
+            },
+            "required": ["new_plan", "slug"],
+            "title": "preview_scaleArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:16d119e611fd8dfbe51cb66598f555293d28de49007dfe7bde14b01b6880a977"
         },
         {
           "name": "read_file",
@@ -3844,13 +4350,16 @@
             "title": "read_fileArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:463be67cd51eefd942d086f2aec466a6c818d1b2e4d2998b32260895f5e35ead"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c22a23c063c36d87c3139215b048bbdf72b7bbfdce47ba013455027c2d4cbb8c"
         },
         {
           "name": "reboot_compute_instance",
@@ -3866,17 +4375,21 @@
             "title": "reboot_compute_instanceArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:8db8a92476cc25a76ee32a713624ba91da6cd700da485bac97cf0c53e9fc76de"
+          "digest": "sha256:0899247df987f443840ada68f9be5f3c8cf38a0a11b519085dd5ca8150a70414"
         },
         {
           "name": "recover_backup_database",
-          "description": "Recover exactly one absent database from a completed backup.\n\nThe operation refuses an existing database and can never select ``all``.\nIt returns immediately; poll ``get_database_recovery`` with its durable ID.\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    backup_id: UUID of a completed backup\n    database: One database name, never ``all``\n",
+          "description": "Recover exactly one absent database from a completed backup.\n\nCreate-missing only: a database that already exists is refused, never\noverwritten, and ``all`` can never be selected. This is the self-serve way\nto get a database back; to replace a live database, contact support.\nIt returns immediately; poll ``get_database_recovery`` with its durable ID.\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    backup_id: UUID of a completed backup\n    database: One database name, never ``all``\n",
           "inputSchema": {
             "properties": {
               "backup_id": {
@@ -3896,17 +4409,21 @@
             "title": "recover_backup_databaseArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:9a1e04b23fedf1f80a9aaf516f4378960c85c01899cbef29c97e9e857f4a03fe"
+          "digest": "sha256:d8ce95db17e4cf1960d2993d608d9f48b8b8d3d33c76103c8cb98cdc412f4cdc"
         },
         {
           "name": "recover_backup_files",
-          "description": "Start a selected-file recovery and return its durable ID immediately.\n\nExisting destination paths are never replaced. The operation is\nasynchronous; poll ``get_file_recovery`` with the returned ID.\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    backup_id: UUID of a completed backup\n    paths: One or more absolute paths from that backup\n\nReturns:\n    {\"id\": \"uuid\", \"backup_id\": \"uuid\", \"status\": \"running\",\n     \"paths\": [\"/absolute/path\"], ...}\n",
+          "description": "Start a selected-file recovery and return its durable ID immediately.\n\nCreate-missing only: a path that already exists at the destination is\nrefused and never replaced. This is the self-serve way to get files back\nfrom a backup. The operation is asynchronous; poll ``get_file_recovery``\nwith the returned ID.\n\nRequires: API key with write scope.\n\nArgs:\n    slug: Site identifier\n    backup_id: UUID of a completed backup\n    paths: One or more absolute paths from that backup\n\nReturns:\n    {\"id\": \"uuid\", \"backup_id\": \"uuid\", \"status\": \"running\",\n     \"paths\": [\"/absolute/path\"], ...}\n",
           "inputSchema": {
             "properties": {
               "backup_id": {
@@ -3929,13 +4446,17 @@
             "title": "recover_backup_filesArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:16fc349242e1589e1829961872b3a39986a6213bf69174bbc12f3fbf0c3eef0d"
+          "digest": "sha256:3d899624a1caf3c1206aef9b8cedc0a0b17b8489c9f6f42913f333b7ad26e838"
         },
         {
           "name": "register_domain",
@@ -4046,13 +4567,17 @@
             "title": "register_domainArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:51dd314590752be3669590b5887db163fb4167fea6f6803b868e9950820e2507"
+          "digest": "sha256:d135bd367a082d6c45dce7790f5c8ffebd41acf33f6ca68256ad87af06d39d28"
         },
         {
           "name": "remove_firewall_rule",
@@ -4072,13 +4597,17 @@
             "title": "remove_firewall_ruleArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:4975caa6942a514b46edae47ba4b5df1d95da23b6c1f57a33fde4f54dd86735f"
+          "digest": "sha256:833fd5bc0222ead17199f94daf3fd13cebdf5f359c8aa393b022626039790f83"
         },
         {
           "name": "remove_ftp_account",
@@ -4098,13 +4627,17 @@
             "title": "remove_ftp_accountArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:37e7cb1207a562205e9bdfbb9bac8cb4668a7eaf5a646af1d29a6078b5b497eb"
+          "digest": "sha256:3033aeb6bb4b4cfabd50caaa32134760757b32065ba2540ea0e523eb116decfe"
         },
         {
           "name": "remove_mailbox_alias",
@@ -4134,13 +4667,17 @@
             "title": "remove_mailbox_aliasArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:3027e1137ec1eb48642ed4a5d935162a8fed49c707743b0671b568a140f94c00"
+          "digest": "sha256:279b66d5975c88229b97e95fe4aa3af3fd87de0220f0244ec7f596bc2a0a378d"
         },
         {
           "name": "remove_port_forward",
@@ -4160,13 +4697,17 @@
             "title": "remove_port_forwardArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:9f3fe6a700921dd697132b5412a5d0cbffa0b438d7f7e6ef8f6b8e6ee2f7c2ab"
+          "digest": "sha256:04218c0f046b65990dd3f0d0f7f6f119503e54bde8a3c68b81cef305d3f03054"
         },
         {
           "name": "reply_support_ticket",
@@ -4186,13 +4727,17 @@
             "title": "reply_support_ticketArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:06560bf4dd48ea129d8fb7606ae75d451c3db4c662f6bb8bab1869736d75a820"
+          "digest": "sha256:dc7e218446d5960756e8300788694a40a33503a8e56407c13edd06bc1896810e"
         },
         {
           "name": "request_api_key",
@@ -4208,13 +4753,17 @@
             "title": "request_api_keyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:8bd75ca0f3031c4a403c96342cc7a285ca385dee409f863f99cd01316da8cd10"
+          "digest": "sha256:ad2a6c12df68679cfa540860fa2adb74d27e23976202615722195a1a2c73c515"
         },
         {
           "name": "resend_registrant_verification",
@@ -4230,13 +4779,17 @@
             "title": "resend_registrant_verificationArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:601a7bf94891c4ff00620d4e6822be9e9cf04593e4eaa1b04de0941f269af289"
+          "digest": "sha256:cfc11fa7d11927a47af03cedb17dcd34f52818ce7e19d713df01de18dc2e4d1d"
         },
         {
           "name": "reset_email_mailbox_password",
@@ -4267,13 +4820,17 @@
             "title": "reset_email_mailbox_passwordArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:fa3752efd124586d25b0c19b51c09d9cdd0f1d1dd3820f1bd7863ebad42b3669"
+          "digest": "sha256:2b9752a98dad41fd56babd622b7a85ef0511e974cd2faa00d612dffe2b24c98f"
         },
         {
           "name": "reset_mailbox_password",
@@ -4298,17 +4855,21 @@
             "title": "reset_mailbox_passwordArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:859a2ff83401e445f92e4090c262fc6fafd20b5fe3fa5e855868ca03363c6324"
+          "digest": "sha256:6ce1d778a5dc653b319b2e5c2d1788b5cd2490fe898f8d817223862b3c13f828"
         },
         {
           "name": "restore_backup",
-          "description": "Restore a site from a backup.\n\nWARNING: This is destructive. The current state of the site will be\nreplaced. Runs asynchronously — may take several minutes.\n\nRequires: API key with admin scope.\n\nArgs:\n    slug: Site identifier\n    backup_id: UUID of the backup to restore from\n\nReturns:\n    {\"success\": true, \"message\": \"Restore started...\"}\n\nErrors:\n    VALIDATION_ERROR: Backup not found or not in completed state\n",
+          "description": "Whole in-place restore from a backup — REFUSED for customers.\n\nSince 2026-12-13 restoring a whole backup over a site's current data is\noperator-assisted only. For a completed backup this tool always fails with\nRESTORE_OPERATOR_ASSISTED (HTTP 409) and changes nothing. Do not retry it.\nInstead, recover what is missing: recover_backup_files() for selected\npaths, recover_backup_database() for one database. For a whole rebuild,\nthe customer contacts support.\n\nRequires: API key with admin scope.\n\nArgs:\n    slug: Site identifier\n    backup_id: UUID of a completed backup\n\nErrors:\n    RESTORE_OPERATOR_ASSISTED (409): Whole restore is operator-assisted;\n        the error names the recover routes that work.\n    NOT_FOUND: Backup not found or not in completed state\n",
           "inputSchema": {
             "properties": {
               "backup_id": {
@@ -4324,13 +4885,17 @@
             "title": "restore_backupArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:4e0844f3ba493fcab2444fab8df9094e4fea089e04da32e80acad759e6c935d6"
+          "digest": "sha256:b28c0c7fe5302dddd3547619f0b4a18fbf6683edc1249b4c5586cfd0f31b7874"
         },
         {
           "name": "restore_mailbox",
@@ -4356,13 +4921,17 @@
             "title": "restore_mailboxArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:750a2cd69543f8dd4ba14f6347c57310512342034d633b19e48572a6966918ac"
+          "digest": "sha256:449d65ce771afdb0f74946e81f2c669d867ab2a3668b2724aa3c176102ca58fd"
         },
         {
           "name": "revoke_api_key",
@@ -4378,13 +4947,17 @@
             "title": "revoke_api_keyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:c9a7e29c3bdd5e4ef0e9df94d14de7f7a2935e8adc5a0ac621cfb3e6fe7d1abb"
+          "digest": "sha256:17d8e0975f6b70cb2c0e2257e995ca9440e53877120696bd5d85aa2cb616b0de"
         },
         {
           "name": "revoke_smtp_relay",
@@ -4404,17 +4977,21 @@
             "title": "revoke_smtp_relayArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:6beb7620dfa6a02897135c2d953e0ecde16c7ab5ad6bcc12bcccd6a36f2db4f2"
+          "digest": "sha256:31cee50ec745628cb0f5d164fb67ea6abc0f7a0417b10fcf3d2abe99173bb528"
         },
         {
           "name": "rollback_snapshot",
-          "description": "Rollback a site to a previous snapshot.\n\nWARNING: This is destructive. The current state of the container will be\nreplaced with the snapshot contents.\n\nRequires: API key with admin scope.\n\nArgs:\n    slug: Site identifier\n    snapshot_id: UUID of the snapshot to rollback to\n\nReturns:\n    {\"success\": true, \"message\": \"Rolled back to snapshot ...\"}\n\nErrors:\n    NOT_FOUND: Snapshot not found or not in completed state\n",
+          "description": "Ask to roll the WHOLE container back to a snapshot (operator-assisted).\n\nA rollback replaces everything written since the snapshot, so since\n2026-12-13 it is operator-assisted: a completed snapshot is refused with\nRESTORE_OPERATOR_ASSISTED (HTTP 409) and nothing changes. Do not retry it.\nRecover what is missing instead (recover_backup_files for selected paths,\nrecover_backup_database for one database), or have the customer open a\nsupport ticket (create_support_ticket) for an operator-assisted rollback.\n\nRequires: API key with admin scope.\n\nArgs:\n    slug: Site identifier\n    snapshot_id: UUID of the snapshot\n\nErrors:\n    RESTORE_OPERATOR_ASSISTED (409): Rollback is operator-assisted; the\n        error's alternatives name the backup recovery and support routes.\n    NOT_FOUND: Snapshot not found or not in completed state\n",
           "inputSchema": {
             "properties": {
               "slug": {
@@ -4430,13 +5007,17 @@
             "title": "rollback_snapshotArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:c5d429254adefda030dd4b13e3bca0954ec30c7ca101366c885a2785a453aa9d"
+          "digest": "sha256:237d02cfdb2e990021a7f055b5d6eeda30f059c8b038f1ad94079d4e62831fe1"
         },
         {
           "name": "rotate_email_key",
@@ -4452,13 +5033,17 @@
             "title": "rotate_email_keyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:b44a0188ed643529dec001f5f6c6634ca4106d712744756ad6750e69de2b8170"
+          "digest": "sha256:f752ccc4df15bfe2e17a3c59fbc056d8c4bba496c8faf8f8f579256dd46b89d4"
         },
         {
           "name": "rotate_key",
@@ -4479,13 +5064,17 @@
             "title": "rotate_keyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:8737702e032d132c01ace152a66685cc76d38255db124f81df2fa38a93a872f7"
+          "digest": "sha256:536a2bcf44e67bff296cd99cd6ec5c3dba095a5c9ab9598e9e0e0c7a57985304"
         },
         {
           "name": "run_malware_scan",
@@ -4506,21 +5095,34 @@
             "title": "run_malware_scanArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:a87a057f6e6578709dfa0b26a82f5eb1dd1184e031582bd14f2a44735e61a92b"
+          "digest": "sha256:a394a503d537bab7f022ae197d10bb7a092f8faa893bff8330226d1ae331a18c"
         },
         {
           "name": "scale",
-          "description": "Change a site's hosting plan (upgrade or downgrade).\n\nRequires: API key with admin scope. Best practice: create a snapshot\nbefore downgrading.\n\nArgs:\n    slug: Site identifier\n    new_plan: Target plan slug (e.g. \"site_pro\", \"site_managed\").\n              Call list_plans() to see available plans.\n\nReturns:\n    {\"success\": true, \"old_plan\": \"site_starter\", \"new_plan\": \"site_pro\",\n     \"message\": \"Plan changed successfully\"}\n\nErrors:\n    NOT_FOUND: Unknown slug\n    VALIDATION_ERROR: Invalid plan slug or same plan\n",
+          "description": "Confirm a plan change the customer accepted, using its preview quote.\n\nCall preview_scale() first, show the amount, obtain explicit customer\nconfirmation, then pass its quote unchanged with the same new_plan and\nbilling_period. An immediate change charges exactly the quoted amount and\nis applied in the background (the job status is returned, not a finished\nchange); an end_of_cycle change is scheduled and charges nothing now.\nRepeating the same quote returns the same job and never charges twice.\nBest practice: create a backup (create_backup) before a downgrade.\n\nRequires: account-level API key with admin scope.\n\nArgs:\n    slug: Site identifier\n    new_plan: Same target plan used for the accepted preview\n    quote: Signed quote returned by preview_scale()\n    billing_period: Same period used for the preview; empty keeps the current one\n\nReturns:\n    {\"job_id\": ..., \"status\": \"pending\" | \"scheduled\" | ..., \"timing\": ...,\n     \"amount_cents\": int, \"currency\": str, \"scheduled_for\": ..., \"message\": ...}\n\nErrors:\n    VALIDATION_ERROR: missing, expired or changed quote (preview again), or\n                      a change that is not self-serve\n    409: another plan or disk change is in progress (job_id)\n",
           "inputSchema": {
             "properties": {
+              "billing_period": {
+                "default": "",
+                "title": "Billing Period",
+                "type": "string"
+              },
               "new_plan": {
                 "title": "New Plan",
+                "type": "string"
+              },
+              "quote": {
+                "title": "Quote",
                 "type": "string"
               },
               "slug": {
@@ -4528,9 +5130,13 @@
                 "type": "string"
               }
             },
-            "required": ["new_plan", "slug"],
+            "required": ["new_plan", "quote", "slug"],
             "title": "scaleArguments",
             "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
           },
           "behavior": {
             "destructive": true,
@@ -4538,7 +5144,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:bffeecd07fe49315b709a594c513568f8cb3e1ae7a0f9cc3c6bd5bd215a0814a"
+          "digest": "sha256:476d3bba6eebd12f4b0cfa16802424f7aec79e59d53d4c2fc3e74f4ef527bf8a"
         },
         {
           "name": "schedule_snapshot",
@@ -4563,13 +5169,17 @@
             "title": "schedule_snapshotArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:8b49ea79c1722acedd2ecc3cb4dc2ec748304bb992a4c61d798b82d032864882"
+          "digest": "sha256:39dd7f69f78c106dd83d7d514cd44151b44c02523556756b3661ebca7d17351e"
         },
         {
           "name": "search_domain",
@@ -4585,13 +5195,16 @@
             "title": "search_domainArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:f7d3c583f64ae4af6ca97b4f88cb30bb6d783d30f4e6892103b2154f915da048"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:31abb7c69f369546239b532ea836ce18de689744913511a0413c3bb73479450d"
         },
         {
           "name": "set_api_key",
@@ -4607,13 +5220,17 @@
             "title": "set_api_keyArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:84a9d4e1690ee81aff8d6df6be197da582246da73368ef0da9abefeb9aa5a9c7"
+          "digest": "sha256:4d92e09b797ddfc9054f05f348a808195e8d8bde2e1f298ede5b12f2affabb77"
         },
         {
           "name": "set_backup_retention",
@@ -4649,13 +5266,17 @@
             "title": "set_backup_retentionArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:e008e48357fdcc02da4749814c1b7b6d44d86e0e6be1abc7fa361aef0f27f4be"
+          "digest": "sha256:30b702bbc6de96d7ac838e8dc97b31a66bbf74d657a8943710798701ef2814a9"
         },
         {
           "name": "set_domain_usage",
@@ -4701,13 +5322,17 @@
             "title": "set_domain_usageArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:0132a8ccb98d1a8b8197ac7e4ebf22cfaf688173c173f96d3a13c88c57f02d4c"
+          "digest": "sha256:1183063f9ca642df34ebb56f9b468caa63e941a7ab00bdef565c96c47193c829"
         },
         {
           "name": "set_force_https",
@@ -4727,13 +5352,17 @@
             "title": "set_force_httpsArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:bd0786211369470692d167b0adb2ffe5f003fe5127bcf15ff6012dc720540768"
+          "digest": "sha256:f270e7ff4e6ea63303e5c3191d8ee7feb10272a3e8b5b0b83cc595a709cd3ce5"
         },
         {
           "name": "set_mailbox_aliases",
@@ -4766,13 +5395,17 @@
             "title": "set_mailbox_aliasesArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:71ee11dfab37ad051095d0b5a755bd627b75988ffc3afafbf7adfb5cd66f9d0a"
+          "digest": "sha256:e1055490a7ebc2d8cc27b06532901461b6166fb310df1ce305b280126c7734aa"
         },
         {
           "name": "set_site_nginx_snippet",
@@ -4792,13 +5425,17 @@
             "title": "set_site_nginx_snippetArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:e51820a9ecae3dc8027cb3560489325a29d689782834e52d3fce3592cdc0ee29"
+          "digest": "sha256:9d00a4bc2f1b0185fca33b602c1cb55942b0992726e2fb395b6fc70e6a032f7f"
         },
         {
           "name": "set_site_type",
@@ -4818,13 +5455,17 @@
             "title": "set_site_typeArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:58e169de2fc3f649dd12aeb0153734a506d2c7bd730db45211ba14ce85e5ae72"
+          "digest": "sha256:0116eaaf856b4314e89cc5b261934d933176f01aa8b0279bdcf629af621a7335"
         },
         {
           "name": "setup_email",
@@ -4844,13 +5485,17 @@
             "title": "setup_emailArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:88b610fb08b18d6d2d4b22ec9ac41755503cb4e7a8e27cb793e0cc8732f0f708"
+          "digest": "sha256:62f1f384f24058aabb0a99b3f6b68ad3f29f037803b4fb7717cb7f04726dccf7"
         },
         {
           "name": "snapshot_compute_volume",
@@ -4872,13 +5517,17 @@
             "title": "snapshot_compute_volumeArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:07b9f44e1ff3a9b0514e209f207e1713eeab8294797d2e62412efccfbed2d01e"
+          "digest": "sha256:2a57dcb6d47864a8c2d800202f2ffed58c723ad7f02549545c1aba04bc09bb09"
         },
         {
           "name": "ssl_info",
@@ -4894,13 +5543,16 @@
             "title": "ssl_infoArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:954a0aca802f1a6ca064cf04cf45b9dd814a750b9c3f96c692ed4006016314db"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7b97b4884e6336755b1e8147216bc8524659ddd78d541b51bbd967d3aebb9c6f"
         },
         {
           "name": "ssl_renew",
@@ -4916,13 +5568,17 @@
             "title": "ssl_renewArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:cf7782680c39b823550ac53308847e9b3680cc5b78de863569ff189d4a4150ef"
+          "digest": "sha256:926b69dd72a7bb49b24e2965991c16f8cc129a2cf3db05d66f0d7b95876a78e3"
         },
         {
           "name": "start_compute_instance",
@@ -4938,13 +5594,17 @@
             "title": "start_compute_instanceArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:63eb0e6f28c668a92f89eca9320f3e3540645cf9e6a9a20c57151566654f2568"
+          "digest": "sha256:9239e0d42f0cd03b2c971ac4d87c18bc99630b467b710e7ceaedad5dc1fb772b"
         },
         {
           "name": "stop_compute_instance",
@@ -4960,13 +5620,17 @@
             "title": "stop_compute_instanceArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:423fa48b04c4b75857a374bc455c762edba516bf5bcba1f898910d87989b3e7e"
+          "digest": "sha256:d7d317a17c817055c8daac2c15d4a5880b5ea0cebfff452cf86221fd418dc953"
         },
         {
           "name": "switch_php",
@@ -4986,13 +5650,17 @@
             "title": "switch_phpArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:6d570de51f04e91ee172cdd70dee94876e75c6a66478a503f757e9e60b0b242d"
+          "digest": "sha256:26914b2dcd00d6e4df2f4251a0e4bc58cd0af0b47b549433aeaba4c5c0ee1d97"
         },
         {
           "name": "terminate_compute_instance",
@@ -5008,13 +5676,17 @@
             "title": "terminate_compute_instanceArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:7370dc66a556a52c7cd0fe056273b5b95bf085ffa81426837047253cd57563c6"
+          "digest": "sha256:f39c86d53fa4b5323ab7ce253f0f925be89572d95d4f599f85a530ecf598aa2c"
         },
         {
           "name": "test_webhook",
@@ -5030,13 +5702,17 @@
             "title": "test_webhookArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:8d314993d7cf4d7f29d0117075514e401e5cf500361d4ccb0aa32e6bc7fceffd"
+          "digest": "sha256:6297e806ff9d937c87dfc9e8dfacb54ff1521c9c9981f56c6dd5a3bbff6bda35"
         },
         {
           "name": "toggle_module",
@@ -5056,13 +5732,17 @@
             "title": "toggle_moduleArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:b8825a200a9d2c92a87f8080bbe534920c32737200b089dbec5b8f868e3b63f9"
+          "digest": "sha256:695f7f504aa759e8978afc8fa62e67375f17d7120e80eff1c667e683bfc6bb58"
         },
         {
           "name": "transfer_out_domain",
@@ -5078,13 +5758,17 @@
             "title": "transfer_out_domainArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:0a819e89884ec6f3b4646a01486969f59849747c8f5156520f12580229cc5136"
+          "digest": "sha256:8c852a4907fb9bf9a20362890c038e8882a3014dc6351ec69c3c97c05fbe6e9e"
         },
         {
           "name": "update_account",
@@ -5115,13 +5799,17 @@
             "title": "update_accountArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:afc2a30af781f4847c7bf7828731e1077882966937257026ed897d9f07c6fb28"
+          "digest": "sha256:88abd4eed055d967148ec5ee3d6dfa7181a317a335dbeee54d234d09e3b47b46"
         },
         {
           "name": "update_checkout",
@@ -5152,13 +5840,17 @@
             "title": "update_checkoutArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
           "behavior": {
-            "destructive": true,
+            "destructive": false,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:7cc0d9d26c5b6fbeb656b6b21d619094dccdb4a4f7b6e79a69465e85c3c4eeef"
+          "digest": "sha256:337672aa301a5b81b6d98a761110d8019544d2a9c7d657aebd5fc64406f2213c"
         },
         {
           "name": "update_email_domain",
@@ -5189,13 +5881,17 @@
             "title": "update_email_domainArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:2a690ac970c8f24b347f9af9bf202b29c7e93c661dd8bc6282339f5db67ef346"
+          "digest": "sha256:b62ee7a7be435e32f56be26fe102f3e579043c44ae4a175191d98026c5ecf480"
         },
         {
           "name": "update_mailbox",
@@ -5226,13 +5922,17 @@
             "title": "update_mailboxArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:febd08e8d01aef8fb7bf474841718576ec47e831d236dd45930aee36ffe524b6"
+          "digest": "sha256:fd9511b88f55c9b02f68fcabe9eab4ff1dbd2c4dde146ff8e2f24c06e5678afc"
         },
         {
           "name": "upload_file",
@@ -5256,13 +5956,17 @@
             "title": "upload_fileArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:b07b8bfd28deec8fdc88b16b5417af0f4e1fa070cc05e5e8bdc3905a68911829"
+          "digest": "sha256:0488e9af7a94fb01d338802c6454881a825cfa1727a6717ecfe3972a5a6b4be9"
         },
         {
           "name": "upload_ssl_cert",
@@ -5290,13 +5994,17 @@
             "title": "upload_ssl_certArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:4cde7db18bec6f0b4b4bf3ff5fb67d925fa09e2a65c8128803b37e3591fccf64"
+          "digest": "sha256:0493f08ff41c936e1357d833d397b44bf7b7bb51ca4a86726e455e90b6de4ee4"
         },
         {
           "name": "whoami",
@@ -5306,13 +6014,16 @@
             "title": "whoamiArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:58b6ca4fd0e246886a4c25e97e5fd9869847d82e8526f906ab2c569c238b87ab"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:02fd35bb7af496301f4b7915e0b224f5c2497f4c0e6bd53a9a0aaa727e547d13"
         },
         {
           "name": "wp_check_updates",
@@ -5328,13 +6039,16 @@
             "title": "wp_check_updatesArguments",
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "readOnlyHint": true
           },
-          "digest": "sha256:0a2baab0824ecc4c5ef9544dc1fafaa5d7a263a08ae07f7f98cd2d5f4e609a75"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:669a33230b15ecb5ab16a2c6e78f2408c869e1cafee26a2c0c6c7c31b84fa6fc"
         },
         {
           "name": "wp_update_all",
@@ -5350,13 +6064,17 @@
             "title": "wp_update_allArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:7d8710bcd47d35990ef4641c8ad62f034de7f3de5b4cd0c68489eafbe9a447c9"
+          "digest": "sha256:369901d7e4046fa5ff93784390d4d3a34037b820ced8ecabf0311b25f8776d4d"
         },
         {
           "name": "write_file",
@@ -5380,13 +6098,17 @@
             "title": "write_fileArguments",
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": true,
+            "readOnlyHint": false
+          },
           "behavior": {
             "destructive": true,
             "idempotent": false,
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:8b27e7fc02ce5c8615afd6a8c88184fb618c16f1d8059f343469f720060854dd"
+          "digest": "sha256:631bdff9865796a0937fae5789ec5e0ef651dfac72caae31540367211bfb2194"
         }
       ],
       "resources": [
@@ -5487,7 +6209,7 @@
           "digest": "sha256:51244ea160c39d09eb5210d898e5a1545b5dbc4109c312691e1c0447426c42d4"
         }
       ],
-      "digest": "sha256:c2cc3a5e87c1c1cd730ef0c88e91b2265804e31473ddca9fd8bb582dbae22e39"
+      "digest": "sha256:f3c187aa998450424fb6aa96c20bfeb16a9eeca4f596b9db95956153bf4540c9"
     }
   }
 }
