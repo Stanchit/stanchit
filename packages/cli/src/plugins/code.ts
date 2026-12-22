@@ -206,7 +206,7 @@ export async function readPluginCode(entries: readonly TreeEntry[], files: Reado
       return not("could not be read again after it was pinned, so it was not read");
     }
     // The bytes just pinned, or nothing: a file in a directory can change between two reads.
-    if (hashContent(bytes) !== own(files, path)) return not("read differently from how it was just pinned, so it was not read");
+    if (hashContent(bytes, path) !== own(files, path)) return not("read differently from how it was just pinned, so it was not read");
     if (compressed(path, bytes)) return not("is compressed, so it was not read");
     if (left <= 0) return not(`was not read: ${megabytes(limits.totalBytes)} of this plugin's code had been read already, the most read of one plugin`);
     const take = Math.min(bytes.length, limits.fileBytes, left);

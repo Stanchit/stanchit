@@ -10,7 +10,41 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+
+- **A plugin's files are found and ranked whatever their case.** A client on macOS or Windows opens
+  `.mcp.json` and is given `.MCP.json`, and looks in `.claude-plugin/` and reads `.Claude-Plugin/`.
+  The servers a plugin defines, and the plugins a Devin plugin requires, are now read from such a
+  file under the name the plugin gives it, by every client's reading; a plugin holding two names for
+  one file that differ only in case has neither read, and the audit is incomplete. A file's change
+  kind is decided by its path compared ignoring case, so `.MCP.json` is `plugin.code.changed`, and a
+  file removed is ranked by what it did, as one added is: a hook, a manifest or a definitions file
+  taken away is `plugin.code.changed` (high), a skill `plugin.context.changed` (high), and anything
+  else `plugin.file.changed` (low), which was every removal's kind before.
+- **Another package behind an unchanged command is reported.** The lock holds a command as
+  written, `${VAR}` included. When the package a server runs, or its ecosystem, differs from the
+  pin while the command as written is the same, as when the command takes the package from a
+  variable, `check` now reports `server.artifact.changed` at high severity, naming both packages.
+  A command that changed as well is reported by `server.transport.changed`, as before.
+- **A file named `__proto__` is pinned like any other.** A preload a server loads from a file of that
+  name is now recorded in `launch.files` and compared, and survives the lock being written and read
+  back, as a plugin's file of that name now does too, so its plugin's stored digest still matches.
+- **`check` says when the lock records no artifact for a server whose artifact it established.**
+  Provenance is outside every digest, so a lock without it reads back cleanly, and what runs behind
+  that server was not compared. `check` now prints a notice naming such servers on every run,
+  without changing the exit code, and `review` shows what would be recorded and records it when you
+  agree, as it does for a lock that predates `launch`.
+- **A widened input schema keeps its severity beside a narrowing.** A tool whose input schema
+  widens in one place and narrows in another was one `tool.input_schema.changed` (medium). It is
+  now a `tool.input_schema.widened` (high) and a `tool.input_schema.narrowed` (low), each its own
+  finding; `tool.input_schema.changed` is left for a change that goes neither way.
+- **A script a shell runs is pinned as its bytes.** A shell reads the CR of a CRLF as part of the
+  line, so the same script with other line endings does something else. A file whose name ends in
+  `.sh`, `.bash`, `.zsh`, `.ksh` or `.dash`, or whose `#!` line names a shell, is now hashed as its
+  bytes, as a `file` pin, a preload and a plugin's file, so a change to its line endings alone is a
+  change. Other text is still hashed with CRLF read as LF. A lock that holds such a script with CRLF
+  reports it changed at the next `check`, until `review` records it as it is; the lock format and
+  `lockfileVersion` are unchanged.
 
 ## [0.31.0] - 2026-12-18
 

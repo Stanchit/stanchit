@@ -12,6 +12,16 @@ import type { JsonObject, JsonValue } from "../lock/types";
 
 export type SchemaVerdict = "widened" | "narrowed" | "changed" | "same";
 
+/**
+ * Which ways a schema changed: either, both, or neither, which is a change in a keyword this
+ * heuristic does not model, or in an annotation. Both at once is two findings in the diff, so that
+ * a widening keeps its severity beside a narrowing (`compareTool`).
+ */
+export interface SchemaDirections {
+  widened: boolean;
+  narrowed: boolean;
+}
+
 /** What one node accepts, read from its effective schema. Shared by every route that reaches the node. */
 interface Constraints {
   /** `additionalProperties`: `false`, a schema, or anything -- in order of how much each lets through. */
@@ -405,7 +415,18 @@ function compareConstraints(a: Constraints, b: Constraints): Direction {
   return { widened, narrowed };
 }
 
+/** One word for a schema change: `changed` when it goes both ways, or neither (`schemaDirections`). */
 export function classifySchemaChange(before: JsonValue, after: JsonValue): SchemaVerdict {
+  const directions = schemaDirections(before, after);
+  if (directions === "same") return "same";
+  if (directions.widened && !directions.narrowed) return "widened";
+  if (directions.narrowed && !directions.widened) return "narrowed";
+  // Both directions at once, or a change in a keyword this heuristic does not model.
+  return "changed";
+}
+
+/** Which ways one schema differs from another, or `same`. */
+export function schemaDirections(before: JsonValue, after: JsonValue): SchemaDirections | "same" {
   if (stableKey(before) === stableKey(after)) return "same";
 
   const routes = new Routes();
@@ -467,12 +488,10 @@ export function classifySchemaChange(before: JsonValue, after: JsonValue): Schem
         if (direction.narrowed) narrowed = true;
       }
     }
-    if (widened && narrowed) return "changed";
+    // Both known: nothing further can change the answer.
+    if (widened && narrowed) return { widened, narrowed };
   }
   for (const [id, b] of next) if (!previous.has(id)) oneSided(b, true);
 
-  if (widened && !narrowed) return "widened";
-  if (narrowed && !widened) return "narrowed";
-  // Both directions at once, or a change in a keyword this heuristic does not model.
-  return "changed";
+  return { widened, narrowed };
 }

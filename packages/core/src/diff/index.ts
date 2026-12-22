@@ -14,7 +14,7 @@ import type {
 import { isMcpServer, isPlugin } from "../lock/types";
 import { comparePlugin, pluginAdded, pluginRemoved } from "./plugins";
 import { toolCapabilities, type CapabilitySeverity } from "../risk/capability";
-import { classifySchemaChange } from "./schema";
+import { schemaDirections } from "./schema";
 import type { Change, ChangeKind, Severity } from "./types";
 import { SEVERITY, sortChanges } from "./types";
 
@@ -206,11 +206,19 @@ function compareTool(name: string, before: LockedTool, after: LockedTool): Chang
     );
   }
 
-  const inputVerdict = classifySchemaChange(before.inputSchema, after.inputSchema);
-  if (inputVerdict !== "same") {
-    const kind = (`tool.input_schema.${inputVerdict}` satisfies ChangeKind) as ChangeKind;
-    const wording = inputVerdict === "widened" ? "accepts input it did not before" : inputVerdict === "narrowed" ? "accepts less input than before" : "input schema changed";
-    changes.push(change(kind, name, wording, { ...at, before: before.inputSchema, after: after.inputSchema }));
+  /*
+   * Each direction its own finding. One verdict for the schema made a widening beside any narrowing
+   * `tool.input_schema.changed`, medium, which a policy that blocks on high lets through: a guard
+   * lifted from one property hid behind a bound added to another. Found in a security review.
+   * `changed` is left for a change that goes neither way this heuristic can tell.
+   */
+  const input = schemaDirections(before.inputSchema, after.inputSchema);
+  if (input !== "same") {
+    const schemas = { ...at, before: before.inputSchema, after: after.inputSchema };
+    const both = input.widened && input.narrowed;
+    if (input.widened) changes.push(change("tool.input_schema.widened", name, both ? "accepts input it did not before, beside the input it no longer accepts" : "accepts input it did not before", schemas));
+    if (input.narrowed) changes.push(change("tool.input_schema.narrowed", name, both ? "accepts less input than before, beside the input it now accepts" : "accepts less input than before", schemas));
+    if (!input.widened && !input.narrowed) changes.push(change("tool.input_schema.changed", name, "input schema changed", schemas));
   }
 
   if (!same(before.outputSchema, after.outputSchema)) {
@@ -406,16 +414,6 @@ function compareMembers<T extends { digest: string }>(
   return changes;
 }
 
-/**
- * Whether the code behind the server is the code that was pinned.
- *
- * Absence on either side says nothing. A lock written before provenance existed, or a run that
- * could not reach a registry, has none, and reporting that would turn every upgrade of this tool
- * and every offline run into drift against servers nobody touched. Neither does a change of
- * package name: that only happens when the command or its arguments changed, which
- * `server.transport.changed` already reports, and saying it twice is how a reviewer learns to
- * skim.
- */
 /** What differs between two lists of a release's files, said briefly, or nothing when they match. */
 function filesMoved(was: Record<string, string> | undefined, now: Record<string, string> | undefined): string | undefined {
   if (was === undefined || now === undefined) return undefined;
@@ -433,11 +431,31 @@ function filesMoved(was: Record<string, string> | undefined, now: Record<string,
     .join("; ");
 }
 
+/** `npm @acme/files-mcp@1.2.0`, for a summary. */
+function describePackage(provenance: LockedProvenance): string {
+  return `${provenance.ecosystem} ${provenance.name}${provenance.version !== undefined ? `@${provenance.version}` : ""}`;
+}
+
+/**
+ * Whether the code behind the server is the code that was pinned.
+ *
+ * Absence on either side says nothing here. A lock written before provenance existed, or a run that
+ * could not reach a registry, has none, and reporting that would turn every upgrade of this tool
+ * and every offline run into drift against servers nobody touched; `check` says when the lock is
+ * the side without one.
+ *
+ * A change of package name, or of ecosystem, is said here only when the command as the lock holds
+ * it is the same. Where the command changed too, `server.transport.changed` already reports it, and
+ * saying it twice is how a reviewer learns to skim. Where it did not, nothing else would: the lock
+ * holds the command as written, and one that takes its package from a variable (`npx -y
+ * ${MCP_PKG}`) names another on the next run with every written word the same. That was left
+ * clean, on the assumption that only an edited command could name another package. Found in a
+ * security review.
+ */
 function compareProvenance(name: string, before: LockedMcpServer, after: LockedMcpServer): Change[] {
   const was = before.provenance;
   const now = after.provenance;
   if (!was || !now) return [];
-  if (was.ecosystem !== now.ecosystem || was.name !== now.name) return [];
 
   const surfaceHeld = before.digest === after.digest;
 
@@ -447,6 +465,23 @@ function compareProvenance(name: string, before: LockedMcpServer, after: LockedM
    * changed only its code is described by this line and nothing else.
    */
   const unexplained = surfaceHeld ? ", and the declared surface did not change: nothing else in this report describes what the new code does" : "";
+
+  if (was.ecosystem !== now.ecosystem || was.name !== now.name) {
+    // Against what the lock would hold today, as the transport is compared: a credential left out since is not a change of command.
+    if (!same(redactTransport(before.transport), after.transport)) return [];
+    /*
+     * High, as a changed command is: a different package is a different server, not a new release
+     * of the one pinned, and naming it through a variable must not make it the milder finding.
+     */
+    return [
+      change(
+        "server.artifact.changed",
+        name,
+        `${describePackage(now)} runs behind this server, not the ${describePackage(was)} that was pinned, though the command as written is the same: something it reads when it starts, such as a variable, now names another package${unexplained}`,
+        { severity: "high", before: was, after: now },
+      ),
+    ];
+  }
   const integrityMoved = was.integrity !== undefined && now.integrity !== undefined && was.integrity !== now.integrity;
 
   if (was.version !== undefined && was.version === now.version) {

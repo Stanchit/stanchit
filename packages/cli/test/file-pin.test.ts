@@ -16,9 +16,10 @@ import { captureAll } from "../src/audit";
 import { runCheck } from "../src/commands/check";
 import { runInit } from "../src/commands/init";
 import type { CommonOptions } from "../src/commands/options";
+import { runReview } from "../src/commands/review";
 import { EXIT_CLEAN, EXIT_DRIFT } from "../src/lib/exit";
 import { hashRegularFile, readRegularFileSync } from "../src/lock/files";
-import { readLockfile } from "../src/lock/io";
+import { readLockfile, writeLockfile } from "../src/lock/io";
 import { serverIn } from "./helpers";
 
 const SERVER = fileURLToPath(new URL("./fixtures/servers/wire-server.mjs", import.meta.url));
@@ -166,5 +167,45 @@ describe("reading a file the configuration names", () => {
       expect(result.unreachable).toEqual([expect.objectContaining({ server: "local", reason: expect.stringContaining("is not a regular file") })]);
     },
     TIMEOUT_MS,
+  );
+});
+
+/*
+ * Provenance is outside every digest, so a lock with a server's `provenance` taken out reads back
+ * cleanly, and the comparison of what runs had nothing to compare against: a different file behind
+ * the server passed `check` and nothing said why. Found in a security review. Said, as a lock that
+ * predates `launch` is, until `review` records what runs.
+ */
+describe("a lock that records no artifact for a server whose artifact this run established", () => {
+  it(
+    "is said by check on every run, and review records what runs",
+    async () => {
+      const root = await workspace();
+      await writeFile(join(root, "server.js"), importsFixture, "utf8");
+      await configure(root, { local: { command: process.execPath, args: ["./server.js"] } });
+      expect((await run(root, () => runInit(options(root)))).result).toBe(EXIT_CLEAN);
+      const lock = await readLockfile(join(root, "mcp.lock"));
+      const { provenance: _taken, ...without } = serverIn(lock, "local")!;
+      await writeLockfile(join(root, "mcp.lock"), { ...lock, subjects: { local: without } });
+      await writeFile(join(root, "server.js"), `// another file\n${importsFixture}`, "utf8");
+
+      const noted = await run(root, () => runCheck(options(root)));
+      expect(noted.output).toContain("mcp.lock records no artifact for 1 server(s) this run established one for (local)");
+
+      const review = await run(root, () => runReview({ ...options(root), acceptAll: true }));
+      expect(review.result).toBe(EXIT_CLEAN);
+      expect(review.output).toContain("file server.js");
+      expect(review.output).toContain("recorded what 1 server(s) run");
+      expect(serverIn(await readLockfile(join(root, "mcp.lock")), "local")?.provenance).toMatchObject({ ecosystem: "file", name: "server.js" });
+
+      const clean = await run(root, () => runCheck(options(root)));
+      expect(clean.result).toBe(EXIT_CLEAN);
+      expect(clean.output).not.toContain("records no artifact");
+      await writeFile(join(root, "server.js"), `// a third file\n${importsFixture}`, "utf8");
+      const changed = await run(root, () => runCheck(options(root)));
+      expect(changed.result).toBe(EXIT_DRIFT);
+      expect(changed.output).toContain("server.artifact.changed");
+    },
+    TIMEOUT_MS * 5,
   );
 });

@@ -86,10 +86,13 @@ describe("schema widening", () => {
     expect(changes[0]?.severity).toBe("low");
   });
 
-  it("falls back to `changed` when a schema both grows and shrinks", () => {
+  // Each its own finding, so the widening keeps its severity: one `changed`, medium, passed a policy that blocks on high.
+  it("reports a schema that both grows and shrinks as a widening and a narrowing", () => {
     const before = lockOfTools([makeTool({ name: "t", inputSchema: { type: "object", properties: { a: { type: "string" } } } })]);
     const after = lockOfTools([makeTool({ name: "t", inputSchema: { type: "object", properties: { b: { type: "string" } } } })]);
-    expect(kinds(diffLockfiles(before, after))).toEqual(["tool.input_schema.changed"]);
+    const changes = diffLockfiles(before, after);
+    expect(kinds(changes)).toEqual(["tool.input_schema.widened", "tool.input_schema.narrowed"]);
+    expect(changes.map((change) => change.severity)).toEqual(["high", "low"]);
   });
 
   it("widens on a loosened numeric bound", () => {

@@ -2,7 +2,9 @@
  * Comparing a pinned plugin with the plugin as it is now.
  *
  * A plugin is pinned as the hash of every file in it, so a change is a file: added, changed or
- * removed, named by its path (`member`), and ranked by what that path does (`pluginFileRole`).
+ * removed, named by its path (`member`), and ranked by what that path does (`pluginFileRole`), a
+ * removal as well: a hook or a definitions file taken away changes what runs, and one renamed to
+ * another case is a removal beside an addition.
  * Where the files came from -- the marketplace's commit, the plugin's commit, the npm version --
  * is outside the digest and is not drift when it moves on its own. It is used for a link the
  * reviewer can follow to the lines, since the lock does not hold them, and for one check: an npm
@@ -105,6 +107,7 @@ function whereToRead(path: string, before: LockedPlugin, after: LockedPlugin): s
 
 const ROLE_KIND = { context: "plugin.context.changed", code: "plugin.code.changed", other: "plugin.file.changed" } as const satisfies Record<string, ChangeKind>;
 const ROLE_WORDS = { context: "it reaches the model", code: "it runs, or decides what runs", other: "" } as const;
+const ROLE_GONE = { context: "it reached the model", code: "it ran, or decided what ran", other: "" } as const;
 
 function compareFiles(name: string, before: LockedPlugin, after: LockedPlugin): Change[] {
   const changes: Change[] = [];
@@ -116,11 +119,17 @@ function compareFiles(name: string, before: LockedPlugin, after: LockedPlugin): 
     if (was === now) continue;
     const link = whereToRead(path, before, after);
     const tail = link ? `; ${link}` : "";
+    const role = pluginFileRole(path);
+    /*
+     * Ranked by what it did, as an addition is by what it does. Every removal was low, so an update
+     * that renamed `.mcp.json` to `.MCP.json` read as a low "removed" beside the addition, and a
+     * hook that guarded something could be taken away at the severity of a README.
+     */
     if (now === undefined) {
-      changes.push(change("plugin.file.changed", name, `${path} removed${tail}`, { member: path, before: was }));
+      const why = ROLE_GONE[role] ? `, and ${ROLE_GONE[role]}` : "";
+      changes.push(change(ROLE_KIND[role], name, `${path} removed${why}${tail}`, { member: path, before: was }));
       continue;
     }
-    const role = pluginFileRole(path);
     const what = was === undefined ? "added" : "changed";
     const why = ROLE_WORDS[role] ? `, and ${ROLE_WORDS[role]}` : "";
     changes.push(change(ROLE_KIND[role], name, `${path} ${what}${why}${tail}`, { member: path, ...(was === undefined ? {} : { before: was }), after: now }));

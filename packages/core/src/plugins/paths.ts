@@ -31,6 +31,11 @@
  * (`runtime/locks/linux.txt`): the lock holds hashes, so nothing here can read the file for a
  * `#!` line or a magic number. The definition that runs one is `code`, so the change that starts
  * running it is high; a later change to the file itself is low.
+ *
+ * A path is ranked whatever its case. A client on macOS or Windows, whose filesystem ignores case,
+ * opens `.mcp.json` and is given `.MCP.json`, and looks in `.claude-plugin/` and reads
+ * `.Claude-Plugin/`. Ranked by its exact case, an update that renamed one of them and added a
+ * server or a hook there was `other`, low, on both sides of the rename. Found in a security review.
  */
 
 export type PluginFileRole = "context" | "code" | "other";
@@ -197,16 +202,28 @@ function codeByName(path: string): boolean {
   const dot = inner.lastIndexOf(".");
   return dot > 0 && CODE_EXTENSIONS.has(inner.slice(dot));
 }
-/** A skill anywhere: a manifest's `skills` key adds folders beside `skills/`, and each holds SKILL.md files. */
-const SKILL_FILE = /(?:^|\/)SKILL\.md$/;
+/** A skill anywhere: a manifest's `skills` key adds folders beside `skills/`, and each holds SKILL.md files. Folded. */
+const SKILL_FILE = /(?:^|\/)skill\.md$/;
+
+/**
+ * A path as a filesystem that ignores case compares it, near enough: composed, and case folded both
+ * ways, as the CLI's `lib/case-paths.ts` finds a file. Every pattern here is compared folded.
+ */
+function folded(path: string): string {
+  return path.normalize("NFC").toUpperCase().toLowerCase();
+}
+
+const CODE_PATHS = PLUGIN_CODE_PATHS.map(folded);
+const CONTEXT_PATHS = PLUGIN_CONTEXT_PATHS.map(folded);
 
 function matches(path: string, patterns: readonly string[]): boolean {
   return patterns.some((pattern) => (pattern.endsWith("/") ? path.startsWith(pattern) : path === pattern));
 }
 
-/** What the file at this path inside a plugin does. The path uses `/` and has no leading `./`. */
+/** What the file at this path inside a plugin does, whatever its case. The path uses `/` and has no leading `./`. */
 export function pluginFileRole(path: string): PluginFileRole {
-  if (matches(path, PLUGIN_CODE_PATHS) || skillScript(path) || codeByName(path)) return "code";
-  if (matches(path, PLUGIN_CONTEXT_PATHS) || SKILL_FILE.test(path)) return "context";
+  const compared = folded(path);
+  if (matches(compared, CODE_PATHS) || skillScript(compared) || codeByName(compared)) return "code";
+  if (matches(compared, CONTEXT_PATHS) || SKILL_FILE.test(compared)) return "context";
   return "other";
 }

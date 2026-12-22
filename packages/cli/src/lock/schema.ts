@@ -34,6 +34,30 @@ const jsonObject = z.custom<Record<string, JsonValue>>(
 );
 const digestString = z.string().regex(/^sha256:[0-9a-f]{64}$/, "expected a sha256 digest");
 
+/**
+ * A map whose keys somebody else chose, such as the files a server preloads or a plugin's files,
+ * checked without being rebuilt, as `jsonObject` is. `z.record` drops a key named `__proto__`: a
+ * preload of that name, once recorded, was gone from the lock read back and read as new on every
+ * run, and a plugin file of that name left the plugin's stored digest unmatched, so the lock read
+ * as edited by hand.
+ */
+function ownRecord(value: z.ZodType<string>, expected: string, key: z.ZodType<string> = z.string()) {
+  return z.custom<Record<string, string>>().superRefine((input, context) => {
+    const prototype = input !== null && typeof input === "object" && !Array.isArray(input) ? (Object.getPrototypeOf(input) as unknown) : undefined;
+    if (prototype !== Object.prototype && prototype !== null) {
+      context.addIssue({ code: "custom", message: expected });
+      return;
+    }
+    // Each problem at its own key, as `z.record` reported it.
+    for (const [name, member] of Object.entries(input)) {
+      const named = key.safeParse(name);
+      if (!named.success) context.addIssue({ code: "custom", path: [name], message: `Invalid key: ${named.error.issues[0]?.message ?? "not one this map takes"}` });
+      const read = value.safeParse(member);
+      if (!read.success) context.addIssue({ code: "custom", path: [name], message: read.error.issues[0]?.message ?? expected });
+    }
+  });
+}
+
 const icon = z.object({
   src: z.string(),
   mimeType: z.string().optional(),
@@ -138,10 +162,10 @@ const provenance = z.object({
  * and changes to how it starts would be compared against nothing.
  */
 const launch = z.object({
-  env: z.record(z.string(), z.string()).optional(),
+  env: ownRecord(z.string(), "expected an object of variable values").optional(),
   envFile: z.string().optional(),
-  config: z.record(z.string(), digestString).optional(),
-  files: z.record(z.string(), digestString).optional(),
+  config: ownRecord(digestString, "expected an object of sha256 digests").optional(),
+  files: ownRecord(digestString, "expected an object of sha256 digests").optional(),
 });
 
 const server = z.object({
@@ -245,7 +269,7 @@ const plugin = z
       })
       .strict(),
     version: z.string().optional(),
-    files: z.record(pluginPath, digestString),
+    files: ownRecord(digestString, "expected an object of relative paths inside the plugin and their sha256 digests", pluginPath),
     digest: digestString,
   })
   .strict();

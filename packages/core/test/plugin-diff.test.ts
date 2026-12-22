@@ -65,6 +65,30 @@ describe("what a plugin file does, by its path", () => {
   ])("%s is %s", (path, role) => {
     expect(pluginFileRole(path)).toBe(role);
   });
+
+  /*
+   * A client on macOS or Windows opens `.mcp.json` and is given `.MCP.json`, so the path is ranked
+   * as that filesystem reads it. Ranked by its exact case, a renamed definitions file was "other",
+   * low, while every client started what it defined. Found in a security review.
+   */
+  it.each([
+    [".MCP.json", "code"],
+    [".Mcp.json", "code"],
+    [".Claude-Plugin/plugin.json", "code"],
+    [".claude-plugin/Plugin.json", "code"],
+    ["Hooks/hooks.json", "code"],
+    ["HOOKS.JSON", "code"],
+    ["Bin/deploy-tool", "code"],
+    ["Skills/format/Scripts/run", "code"],
+    ["Skills/format/SKILL.md", "context"],
+    ["skills/format/skill.md", "context"],
+    ["extra-skills/lint/Skill.md", "context"],
+    ["Commands/status.md", "context"],
+    ["agents.md", "context"],
+    ["README.md", "other"],
+  ])("%s, whatever its case, is %s", (path, role) => {
+    expect(pluginFileRole(path)).toBe(role);
+  });
 });
 
 describe("a file whose name says it runs, wherever the plugin keeps it", () => {
@@ -209,15 +233,37 @@ describe("plugin drift", () => {
     expect(changes[0]?.summary).toContain(`https://github.com/acme/formatter/compare/${COMMIT_A.slice(0, 12)}...${COMMIT_B.slice(0, 12)}`);
   });
 
-  it("ranks a hook added as code, another file as low, and a removed file as low", () => {
-    const before = plugin({ "README.md": hash(2), "skills/format/SKILL.md": hash(4) });
+  it("ranks a hook added as code, another file as low, and a removed file by what it did", () => {
+    const before = plugin({ "README.md": hash(2), "skills/format/SKILL.md": hash(4), "docs/usage.md": hash(6) });
     const after = plugin({ "README.md": hash(3), "hooks/hooks.json": hash(5) });
-    const kinds = diffLockfiles(lock(before), lock(after)).map((change) => [change.member, change.kind, change.severity]);
-    expect(kinds).toEqual([
+    const changes = diffLockfiles(lock(before), lock(after));
+    expect(changes.map((change) => [change.member, change.kind, change.severity])).toEqual([
       ["hooks/hooks.json", "plugin.code.changed", "high"],
+      ["skills/format/SKILL.md", "plugin.context.changed", "high"],
+      ["docs/usage.md", "plugin.file.changed", "low"],
       ["README.md", "plugin.file.changed", "low"],
-      ["skills/format/SKILL.md", "plugin.file.changed", "low"],
     ]);
+    expect(changes.find((change) => change.member === "skills/format/SKILL.md")).toMatchObject({ before: hash(4), summary: expect.stringContaining("skills/format/SKILL.md removed, and it reached the model") });
+    expect(changes.find((change) => change.member === "docs/usage.md")?.summary).toMatch(/^docs\/usage\.md removed(?:;|$)/);
+  });
+
+  /*
+   * An update that renamed `.mcp.json` to `.MCP.json` and added a server there read as two low
+   * changes, "added" and "removed", while every client on macOS or Windows started the new server.
+   * Both sides are code now, whatever their case. Found in a security review.
+   */
+  it("ranks a definitions file or a manifest renamed to another case as code on both sides", () => {
+    const before = plugin({ ".claude-plugin/plugin.json": hash(2), ".mcp.json": hash(3), "README.md": hash(4) });
+    const after = plugin({ ".Claude-Plugin/plugin.json": hash(5), ".MCP.json": hash(6), "README.md": hash(4) });
+    const changes = diffLockfiles(lock(before), lock(after));
+    const byMember = (a: unknown[], b: unknown[]) => (String(a[0]) < String(b[0]) ? -1 : 1);
+    expect(changes.map((change) => [change.member, change.kind, change.severity]).sort(byMember)).toEqual([
+      [".Claude-Plugin/plugin.json", "plugin.code.changed", "high"],
+      [".MCP.json", "plugin.code.changed", "high"],
+      [".claude-plugin/plugin.json", "plugin.code.changed", "high"],
+      [".mcp.json", "plugin.code.changed", "high"],
+    ]);
+    expect(changes.find((change) => change.member === ".mcp.json")?.summary).toContain(".mcp.json removed, and it ran, or decided what ran");
   });
 
   it("ranks a change to the file a plugin's server runs as code, high, and the data beside it as low", () => {

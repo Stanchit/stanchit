@@ -7,7 +7,7 @@
  */
 import { createInterface } from "node:readline/promises";
 import { steeringSignals, surfaceCapabilities, surfaceText } from "@stanchit/core";
-import { agreeable, captureAll, compareWithLock, describeLaunch, LaunchesNotStarted, pluginSteering, type CaptureResult, unagreedFailures, unrecordedLaunch } from "../audit";
+import { agreeable, captureAll, compareWithLock, describeLaunch, describeProvenance, LaunchesNotStarted, pluginSteering, type CaptureResult, unagreedFailures, unrecordedLaunch, unrecordedProvenance } from "../audit";
 import type { Change } from "../diff/types";
 import { newReaderNotice, readLockfile, writeLockfile, writtenReader } from "../lock/io";
 import type { Lockfile } from "../lock/types";
@@ -207,7 +207,8 @@ export async function runReview(options: ReviewOptions): Promise<ExitCode> {
 
   const changes = compareWithLock(committed, result);
   const unrecorded = unrecordedLaunch(committed, result);
-  if (changes.length === 0 && unrecorded.length === 0) {
+  const unestablished = unrecordedProvenance(committed, result);
+  if (changes.length === 0 && unrecorded.length === 0 && unestablished.length === 0) {
     process.stdout.write(`${green(`✓ nothing to review; ${options.lockPath} is up to date`)}\n`);
     return (unagreedFailures(committed, result).length > 0 && !options.allowUnreachable) || (result.partial.length > 0 && !options.allowPartial) ? EXIT_INCOMPLETE : EXIT_CLEAN;
   }
@@ -241,6 +242,7 @@ export async function runReview(options: ReviewOptions): Promise<ExitCode> {
   let acceptedPlugins = 0;
   let declined = 0;
   let recorded = 0;
+  let recordedArtifacts = 0;
 
   try {
     for (const [serverName, serverChanges] of grouped) {
@@ -351,13 +353,44 @@ export async function runReview(options: ReviewOptions): Promise<ExitCode> {
         process.stdout.write(`  ${yellow("not recorded; `check` will keep saying these are not compared.")}\n`);
       }
     }
+
+    /*
+     * Servers whose pin records no artifact while this run established one, with nothing else to
+     * review (`unrecordedProvenance`). Shown and agreed to like a change, for the same reason: what
+     * is recorded is what every later run compares against, and the lock may be without it because
+     * somebody took it out. Servers with changes of their own get it with those.
+     */
+    const artifacts = unestablished.filter((name) => !grouped.has(name) && isMcpServer(own(next.subjects, name)) && isMcpServer(own(result.lock.subjects, name)));
+    if (artifacts.length > 0) {
+      process.stdout.write(`\n${bold(`${options.lockPath} records no artifact for ${artifacts.length} server(s) whose artifact this run established. This is what would be recorded:`)}\n`);
+      for (const name of artifacts) {
+        const read = own(result.lock.subjects, name);
+        const line = isMcpServer(read) && read.provenance ? describeProvenance(read.provenance) : "";
+        process.stdout.write(`  ${bold(visibleControls(name))}\n      ${dim(visibleControls(line))}\n`);
+      }
+      let take = options.acceptAll;
+      if (readline) {
+        const answer = (await readline.question(`\n  Record what these ${artifacts.length} server(s) run? [y/N] `)).trim().toLowerCase();
+        take = answer === "y" || answer === "yes";
+      }
+      if (take) {
+        for (const name of artifacts) {
+          const held = own(next.subjects, name);
+          const read = own(result.lock.subjects, name);
+          if (isMcpServer(held) && isMcpServer(read)) setOwn(next.subjects, name, { ...held, provenance: read.provenance });
+        }
+        recordedArtifacts = artifacts.length;
+      } else {
+        process.stdout.write(`  ${yellow("not recorded; `check` will keep saying what runs behind these is not compared.")}\n`);
+      }
+    }
   } finally {
     readline?.close();
   }
 
   const dropped = dropStaleMeasurements(committed, next, result);
 
-  if (accepted > 0 || recorded > 0 || dropped > 0) {
+  if (accepted > 0 || recorded > 0 || recordedArtifacts > 0 || dropped > 0) {
     const before = await writtenReader(options.lockPath);
     await writeLockfile(options.lockPath, next);
     const notice = newReaderNotice(before, next.subjects, next.unaudited);
@@ -365,6 +398,7 @@ export async function runReview(options: ReviewOptions): Promise<ExitCode> {
     const what = acceptedPlugins === 0 ? `${accepted} server(s)` : acceptedPlugins === accepted ? `${accepted} plugin(s)` : `${accepted - acceptedPlugins} server(s) and ${acceptedPlugins} plugin(s)`;
     if (accepted > 0) process.stdout.write(`\n${green(`✓ accepted ${what} into ${options.lockPath}`)}\n`);
     if (recorded > 0) process.stdout.write(`${green(`✓ recorded how ${recorded} server(s) start in ${options.lockPath}`)}\n`);
+    if (recordedArtifacts > 0) process.stdout.write(`${green(`✓ recorded what ${recordedArtifacts} server(s) run in ${options.lockPath}`)}\n`);
   }
   if (declined > 0) process.stdout.write(`${yellow(`${declined} server(s) left unaccepted; \`check\` will still fail on them.`)}\n`);
 

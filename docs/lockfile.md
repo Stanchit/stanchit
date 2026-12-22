@@ -251,14 +251,14 @@ rule ids, and as the `kind` field in opt-in telemetry.
 | `server.renamed` | See §7. |
 | `server.transport.changed` | Same name, different command or URL. Treated as identity, not a field edit. High, except a command that now names an exact release of the same package, which is low. See §9. |
 | `server.identity.changed` | `serverInfo` moved, the postmark-mcp signal. |
-| `server.artifact.changed` | The package, image or file behind the server is a different release. Medium. See §9. |
+| `server.artifact.changed` | The package, image or file behind the server is a different release. Medium. High when it is another package, or another ecosystem's, under a command the lock holds unchanged, as when the command takes it from a variable. See §9. |
 | `server.artifact.substituted` | The same npm version now has different bytes. High: npm never republishes a version. See §9. |
 | `server.protocol.changed` | Era or revision changed between runs. |
 | `server.instructions.changed` | |
 | `server.capabilities.widened` / `.narrowed` / `.changed` | `widened` and `narrowed` name the capabilities (and `extensions` ids) gained or lost. One kept with different settings, such as `tools.listChanged`, is a `.changed` of its own beside them. |
 | `tool.added` / `tool.removed` | |
 | `tool.description.changed` | |
-| `tool.input_schema.widened` / `.narrowed` / `.changed` | |
+| `tool.input_schema.widened` / `.narrowed` / `.changed` | A schema that widens in one place and narrows in another is a `.widened` and a `.narrowed`, each of its own. `.changed` is a change that goes neither way the heuristic can tell. |
 | `tool.output_schema.changed` | |
 | `tool.behavior.escalated` / `.relaxed` | Computed from `behavior`, not `annotations`. |
 | `tool.header_params.changed` | |
@@ -267,18 +267,20 @@ rule ids, and as the `kind` field in opt-in telemetry.
 | `resource.*`, `resource_template.*`, `prompt.*` | `added`, `removed`, `changed`. Resources are keyed by `uri` and templates by `uriTemplate`, so a changed URI is reported as an add plus a remove, the URI *is* the capability, and pretending otherwise would hide a widened template. |
 | `plugin.added` / `plugin.removed` | A plugin enabled in a settings file and not in the lock, and one in the lock no longer enabled. Medium and low. See §15. |
 | `plugin.source.changed` | The marketplace or the plugin's source points somewhere else, or its npm tarball or archive is not the one pinned while every file hashes the same. High. |
-| `plugin.context.changed` | A file that reaches the model (a skill, command, agent or output style) was added or changed. High. `member` is the file's path. Which kind a file is follows `pluginFileRole` (§15). |
-| `plugin.code.changed` | A file that runs or decides what runs (a hook, an MCP or LSP definition, a manifest, a script, the marketplace entry, the code a plugin's own MCP server runs) was added or changed. High. A file whose name says it runs or decides what is installed is code wherever it sits (§15). |
-| `plugin.file.changed` | Any other file was added or changed, or any file was removed. Low. |
+| `plugin.context.changed` | A file that reaches the model (a skill, command, agent or output style) was added, changed or removed. High. `member` is the file's path. Which kind a file is follows `pluginFileRole` (§15). |
+| `plugin.code.changed` | A file that runs or decides what runs (a hook, an MCP or LSP definition, a manifest, a script, the marketplace entry, the code a plugin's own MCP server runs) was added, changed or removed. High. A file whose name says it runs or decides what is installed is code wherever it sits (§15). |
+| `plugin.file.changed` | Any other file was added, changed or removed. Low. |
 
 **Every kind fails `check`.** The labels rank output and feed SARIF severity; they never
 decide pass or fail. That distinction matters for `widened` in particular: deciding whether
 one JSON Schema accepts a superset of another is not tractable in general, so `widened` is
 a conservative heuristic, a new property, a dropped `required` entry, a relaxed `enum`, a
 loosened bound, `additionalProperties` going from `false` to `true`, a tuple entry
-(`prefixItems`) taken off an array that allows more items. When the heuristic
-cannot tell, the change is reported as `.changed`. A heuristic is fine for sorting a list;
-it would not be fine for deciding whether CI goes green, which is why it does not.
+(`prefixItems`) taken off an array that allows more items. A schema that widens in one place
+and narrows in another is reported both ways, each its own finding, so that a narrowing beside
+it never lowers the widening's severity. When the heuristic cannot tell either way, the change
+is reported as `.changed`. A heuristic is fine for sorting a list; it would not be fine for
+deciding whether CI goes green, which is why it does not.
 
 **Copies that share a name are each compared, and each different one is said once.** Identical
 copies pair off first, so reordering compares clean. A further copy of an approved definition is
@@ -350,7 +352,7 @@ a stdio invocation, by content address.
 | `npm` | `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `npm exec` | The registry's `dist.integrity` for that version |
 | `pypi` | `uvx`, `uv tool run`, `pipx run` | sha256 of the source distribution, else the first universal wheel; and `files`, every file in the release with its sha256 |
 | `oci` | `docker run`, `podman run` | The manifest digest the tag resolves to, read anonymously; the audit then runs the image by that digest |
-| `file` | `node index.js`, `python server.py`, `./bin/server` | sha256 of the file, text with CRLF read as LF (see below) |
+| `file` | `node index.js`, `python server.py`, `./bin/server` | sha256 of the file, text with CRLF read as LF unless a shell runs it (see below) |
 
 **Outside the server digest, compared on its own.** A lock written before this field existed,
 or a run that could not reach a registry, has no provenance. Folding it into the digest would
@@ -358,9 +360,20 @@ turn every upgrade of this tool, and every offline run, into drift against serve
 touched. It is compared separately instead -- *before* the digest short-circuit, because the
 case it exists for is new code behind a surface whose digest has not moved.
 
+**Another package under the same command is a different server.** The lock holds the command as
+written, `${VAR}` included, and provenance names what it reached once expanded. When the command
+as written changed, `server.transport.changed` reports the new package. When it did not and the
+package's name or ecosystem moved anyway (`npx -y ${MCP_PKG}` with the variable set to something
+else), that is `server.artifact.changed` at high severity, as a changed command is, naming both
+packages.
+
 **Absence is not a change.** A missing record on either side produces nothing. A run that
 could not establish what a server runs lists it as unverified beside the verdict, without
-affecting the exit code: a registry being down is not the server's fault.
+affecting the exit code: a registry being down is not the server's fault. When the lock is the
+side without one (written while a registry was out of reach, or with `provenance` taken out,
+which no digest covers) and this run established what runs, `check` prints a notice naming those
+servers on every run, since nothing compares what runs behind them, and `review` shows what would
+be recorded and records it when you agree (`--accept-all` records it without asking).
 
 **Except a pinned file that can no longer be read.** A file is read, not asked about, so a
 failure says something about the file. The path as written has to be a regular file: when it is
@@ -646,6 +659,17 @@ never converts, is hashed as its bytes. A file without CRLF hashes as its bytes 
 before this from an LF checkout still matches; one made from a CRLF checkout is kept by `check`
 while the file's bytes still match it, and the next `review` writes it in the new form.
 
+**Except a script a shell runs, which is hashed as its bytes.** A shell keeps the CR of a CRLF as
+part of the line, so `break\r` is a command that does not exist and `fi\r` leaves an `if` open:
+the same script with other line endings does something else. A file whose name ends in `.sh`,
+`.bash`, `.zsh`, `.ksh` or `.dash`, or whose `#!` line names `sh`, `bash`, `zsh`, `ksh`, `mksh`,
+`dash`, `ash` or `busybox` (directly or through `env`), is hashed as its bytes, here and in a
+plugin, and a change to its line endings alone is a change. A script a shell runs under another
+name and with no `#!` line (`bash ./start`) is not told apart. A lock written before this holds such
+a script with CRLF read as LF; if the script has CRLF, the next `check` reports it changed, and
+`review` records it as it is. To keep Windows and Linux checkouts the same, have Git keep shell
+scripts at LF (`*.sh text eol=lf` in `.gitattributes`), which is what the shell needs anyway.
+
 **A runner's script is found only where it can be found with certainty.** The flags each runner
 takes before its script are listed; an unknown one might take a value, and reading that value as
 the script would pin the wrong file. So `npx tsx --unknown x server.ts`, code given on the
@@ -815,7 +839,7 @@ of version 3 or later sees a plugin subject, and every one reads any client name
   `marketplace-entry.json`, the marketplace's entry for the plugin as RFC 8785 canonical JSON. An
   entry under strict mode can add commands, agents, skills and hooks, so a hook added in the
   marketplace is a change to that file. Text is hashed with CRLF read as LF; a file with a NUL
-  byte as its bytes. A symbolic link hashes as `symlink <target>` and is never followed, so a file
+  byte, or a script a shell runs (§12), as its bytes. A symbolic link hashes as `symlink <target>` and is never followed, so a file
   whose text happens to be a path cannot pass for a link to it; one that points out of the plugin
   is reported as a gap. A git submodule hashes as `submodule <commit>`, is never fetched, and is
   reported as a gap.
@@ -835,7 +859,10 @@ of version 3 or later sees a plugin subject, and every one reads any client name
 Which change kind a file's change is depends on its path, by the layout the clients load. The
 rules are `pluginFileRole` in `packages/core/src/plugins/paths.ts`, shared with the control plane.
 A component a manifest keeps outside its default folder is ranked by its path; the manifest change
-that moved it is `plugin.code.changed`, and every kind fails `check` whatever its severity.
+that moved it is `plugin.code.changed`, and every kind fails `check` whatever its severity. A file
+removed is ranked by what it did, as one added is by what it does. Every path is compared ignoring
+case, as a client on macOS or Windows opens it: `.MCP.json` and `.Claude-Plugin/plugin.json` are
+code, and a definitions file renamed to another case is `plugin.code.changed` on both sides.
 
 A plugin's own MCP server often runs a file outside those folders
 (`node ${CLAUDE_PLUGIN_ROOT}/server/index.mjs`), so a file whose name says it runs is
@@ -896,7 +923,10 @@ nothing new downloaded. Each client that enables the plugin has its own reading:
 | Devin | `.mcp.json` (unless the manifest's `paths` are `exclusive`), then the `mcpServers` of `.devin-plugin/plugin.json` or `.claude-plugin/plugin.json` | the first wins |
 
 An Agent Plugins plugin (a root `plugin.json` naming the spec's `$schema`, or any root `plugin.json`
-for Devin) keeps its servers in a root `mcp.json`, for Copilot, Codex and Devin. A file holds the
+for Devin) keeps its servers in a root `mcp.json`, for Copilot, Codex and Devin. Every file in the
+table is found whatever its case, as a client on macOS or Windows opens it, and recorded under the
+name the plugin gives it; a plugin with two names for one file that differ only in case has
+neither read, and the file is reported as an unfinished audit. A file holds the
 map under `mcpServers`, or is the map. Where a client's documentation leaves something open, the
 reading that audits more is taken: Copilot's three sources are all read rather than the first that
 exists, the first definition of a name kept, as VS Code's parser keeps the manifest's over the

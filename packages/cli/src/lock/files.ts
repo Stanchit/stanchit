@@ -90,6 +90,39 @@ class TextHash {
   }
 }
 
+/** A shell's own extension. Lowercase; a name is compared in lowercase. */
+const SHELL_FILE = /\.(?:sh|bash|zsh|ksh|dash)$/;
+/** The shells a `#!` line can name, by the name of the program. */
+const SHELLS = new Set(["sh", "bash", "zsh", "ksh", "mksh", "dash", "ash", "busybox"]);
+/** As much of a file as the kernel reads for its `#!` line (Linux's `BINPRM_BUF_SIZE`). */
+const SHEBANG_BYTES = 256;
+
+/**
+ * Whether a shell runs this file: its name ends in a shell's extension, or its `#!` line names a
+ * shell, directly or through `env` (`#!/usr/bin/env -S bash -e`). `head` is the file's start.
+ *
+ * A shell keeps the CR of a CRLF as part of the line, so for such a file the line endings are part
+ * of what it means: `break\r` is a command that does not exist, and `fi\r` leaves an `if` open. It
+ * is hashed as its bytes, never as text with CRLF read as LF. A script a shell runs under another
+ * name and with no `#!` line (`bash ./start`) is not told apart, as the lock holds only hashes.
+ */
+export function runByShell(path: string, head: Buffer): boolean {
+  if (SHELL_FILE.test(path.toLowerCase())) return true;
+  if (head[0] !== 0x23 || head[1] !== 0x21) return false;
+  const end = head.indexOf(LF);
+  const line = head.subarray(2, Math.min(end < 0 ? head.length : end, SHEBANG_BYTES)).toString("latin1");
+  // The CR a CRLF line ends in is a separator here, as it is not to the kernel: either way the line names a shell.
+  const words = line.split(/[ \t\r]+/).filter((word) => word !== "");
+  const program = (word: string | undefined) => (word === undefined ? "" : word.slice(word.lastIndexOf("/") + 1));
+  let at = 0;
+  if (program(words[0]) === "env") {
+    at = 1;
+    // `env`'s own options and the variables it sets come before the program it runs.
+    while (at < words.length && (words[at]!.startsWith("-") || words[at]!.includes("="))) at += 1;
+  }
+  return SHELLS.has(program(words[at]));
+}
+
 /**
  * The sha256 of a regular file, streamed, or why it is not one this tool will read.
  *
@@ -97,7 +130,9 @@ class TextHash {
  * (`core.autocrlf=true`), so a lock made there pinned bytes a Linux checkout of the same commit
  * does not have, and CI failed with `server.artifact.changed` on code nobody touched. Git converts
  * only what it takes for text, and never a file with a NUL byte in it; a file with one is hashed as
- * its bytes, since a CR changed in a binary is a real change. A file with no CRLF in it hashes as
+ * its bytes, since a CR changed in a binary is a real change. So is a script a shell runs
+ * (`runByShell`), for which a CR is a change of meaning: its line endings changed alone compared
+ * clean, and are now a change. Found in a security review. A file with no CRLF in it hashes as
  * before, so every pin of an LF file keeps matching.
  *
  * `pinned` is what a lock holds for this file. When the file's own bytes hash to it, as for a lock
@@ -118,6 +153,8 @@ export async function hashRegularFile(path: string, max = MAX_ARTIFACT_BYTES, pi
     let binary = false;
     const buffer = Buffer.allocUnsafe(CHUNK);
     let total = 0;
+    // A copy: the buffer is read into again.
+    let head = Buffer.alloc(0);
     for (;;) {
       const { bytesRead } = await handle.read(buffer, 0, CHUNK, null);
       if (bytesRead === 0) break;
@@ -125,12 +162,13 @@ export async function hashRegularFile(path: string, max = MAX_ARTIFACT_BYTES, pi
       // A file still growing past the limit is refused as one that started past it.
       if (total > max) return tooLarge(max);
       const chunk = buffer.subarray(0, bytesRead);
+      if (head.length < SHEBANG_BYTES) head = Buffer.concat([head, chunk.subarray(0, SHEBANG_BYTES - head.length)]);
       bytes.update(chunk);
       if (!binary && chunk.includes(0)) binary = true;
       if (!binary) text.update(chunk);
     }
     const raw = `sha256:${bytes.digest("hex")}`;
-    if (binary || !text.crlf) return { integrity: raw };
+    if (binary || !text.crlf || runByShell(path, head)) return { integrity: raw };
     return { integrity: pinned === raw ? raw : text.digest() };
   } catch (error) {
     return openProblem(error);
@@ -236,12 +274,14 @@ export function sha256(bytes: Buffer): string {
 
 /**
  * The sha256 of bytes already in memory, by the rule `hashRegularFile` applies to a file: text with
- * CRLF read as LF, and anything with a NUL byte in it as its bytes. For content that never touches
- * the disk, such as a blob read out of git or an entry read out of an archive, so a plugin hashes
- * the same whether it was checked out on Windows or Linux and however it was fetched.
+ * CRLF read as LF, and anything with a NUL byte in it, or that a shell runs (`runByShell`, by
+ * `path` and the bytes' `#!` line), as its bytes. For content that never touches the disk, such as
+ * a blob read out of git or an entry read out of an archive, so a plugin hashes the same whether it
+ * was checked out on Windows or Linux and however it was fetched. `path` is the file's, in the
+ * plugin: every reader of a pin hashes with the one its pin was hashed with.
  */
-export function hashContent(bytes: Buffer): string {
-  if (bytes.includes(0)) return sha256(bytes);
+export function hashContent(bytes: Buffer, path: string): string {
+  if (bytes.includes(0) || runByShell(path, bytes)) return sha256(bytes);
   const text = new TextHash();
   text.update(bytes);
   return text.crlf ? text.digest() : sha256(bytes);

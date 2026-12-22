@@ -3,7 +3,7 @@ import { lockLinesOf, renderCodeQualityReport } from "../report/code-quality";
 import { renderJunitReport } from "../report/junit";
 import { capabilityViolations, newSteering } from "@stanchit/core";
 import { dim, visibleControls, yellow } from "../lib/ui";
-import { agreedFailure, captureAll, compareWithLock, pluginSteering, unrecordedLaunch } from "../audit";
+import { agreedFailure, captureAll, compareWithLock, pluginSteering, unrecordedLaunch, unrecordedProvenance } from "../audit";
 import { scanInstructionFiles } from "../instructions/scan";
 import { scanOutsideSources } from "../outside/scan";
 import { mcpServers, plugins } from "../lock/types";
@@ -47,6 +47,8 @@ export async function buildReport(options: CommonOptions): Promise<{ report: Aud
   for (const note of result.pluginNotes) process.stderr.write(`${yellow("note:")} ${visibleControls(note)}\n`);
   const unrecorded = unrecordedLaunch(committed, result);
   if (unrecorded.length > 0) process.stderr.write(`${yellow("note:")} ${unrecordedLine(unrecorded)}\n`);
+  const unestablished = unrecordedProvenance(committed, result);
+  if (unestablished.length > 0) process.stderr.write(`${yellow("note:")} ${unrecordedArtifactLine(unestablished)}\n`);
 
   /*
    * Known advisories for the releases this run read, judged by the committed policy. A lookup that
@@ -146,6 +148,18 @@ export function unrecordedLine(names: string[]): string {
   return (
     `mcp.lock predates pinning how ${names.length} server(s) start (${listed}): the environment that decides what code loads, ` +
     `the launcher's config in the project and preloaded files are not compared for them yet. Run \`stanchit review\` to record them.`
+  );
+}
+
+/**
+ * The notice for servers whose pin records no artifact this run established. Names escaped, as
+ * above. Said beside the verdict, never part of it: see `unrecordedProvenance`.
+ */
+export function unrecordedArtifactLine(names: string[]): string {
+  const listed = `${names.slice(0, 5).map((name) => visibleControls(name)).join(", ")}${names.length > 5 ? ` +${names.length - 5}` : ""}`;
+  return (
+    `mcp.lock records no artifact for ${names.length} server(s) this run established one for (${listed}): the package, image or file behind them ` +
+    `is not compared, so a different one would pass. Run \`stanchit review\` to record what they run.`
   );
 }
 
