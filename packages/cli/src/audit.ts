@@ -1009,6 +1009,31 @@ export function unrecordedLaunch(committed: Lockfile, result: CaptureResult): st
     .sort();
 }
 
+/**
+ * Pinned stdio servers whose entry records no artifact while this run established one: a lock
+ * written while a registry was out of reach, or one whose `provenance` was taken out. Provenance is
+ * outside every digest, so a lock without it reads back cleanly, and the comparison of what runs
+ * says nothing when a side has none (`compareProvenance`): a different package or file behind the
+ * server passed `check`, and nothing said why. Found in a security review. Said on every run until
+ * `review` records it, as for `launch`, rather than failed: a run that could not reach a registry
+ * when the lock was written is not a change to the server.
+ */
+export function unrecordedProvenance(committed: Lockfile, result: CaptureResult): string[] {
+  return Object.keys(result.lock.subjects)
+    .filter((name) => {
+      const pinned = own(committed.subjects, name);
+      const now = own(result.lock.subjects, name);
+      return isMcpServer(pinned) && isMcpServer(now) && pinned.provenance === undefined && now.provenance !== undefined;
+    })
+    .sort();
+}
+
+/** What a provenance record says runs, for the screen where somebody agrees to it: `npm name@1.2.3 sha512-…`. */
+export function describeProvenance(provenance: LockedProvenance): string {
+  const version = provenance.version !== undefined ? `@${provenance.version}` : provenance.requested !== undefined ? `:${provenance.requested}` : "";
+  return `${provenance.ecosystem} ${provenance.name}${version}${provenance.integrity !== undefined ? ` ${provenance.integrity}` : ""}`;
+}
+
 /** What a launch record holds, one line each, for the screen where somebody agrees to it. */
 export function describeLaunch(launch: LockedLaunch): string[] {
   return [
@@ -1109,6 +1134,9 @@ export function withoutSecrets(reason: string, server: ConfiguredServer): string
   if (transport.type === "stdio") {
     for (const [name, value] of Object.entries(transport.env)) {
       if (isCredentialName(name) || (value.length >= 16 && !/[\s/\\]/.test(value))) secrets.push(value);
+      // A credential inside a value, as the launch record leaves it out: a key in a package index's address.
+      const kept = redactArgs([value])[0];
+      if (kept !== undefined && kept !== value) secrets.push(...replacedParts(value, kept));
     }
     // A credential written into the arguments themselves, which the lock leaves out (redactArgs).
     const redacted = redactArgs(transport.args);

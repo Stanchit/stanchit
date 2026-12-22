@@ -25,6 +25,7 @@ import { isCredentialName, redactArgs } from "@stanchit/core";
 import type { ConfiguredStdio } from "../config/types";
 import { portablePath } from "../config/discover";
 import { readNodeEnvFile } from "../config/envfile";
+import { own, setOwn } from "../lib/own";
 import { hashRegularFile, readRegularFileSync, sha256 } from "./files";
 import { ENV_FILE_FLAGS, PRELOAD_FLAGS, flagValues, nodeEnvFiles, preloadPath, splitOptions } from "./node-options";
 import {
@@ -234,17 +235,23 @@ export async function launchOf(
 ): Promise<LaunchRecord> {
   const base = transport.cwd ?? projectRoot;
   const gaps: string[] = [];
+  /*
+   * Keyed by names the configuration under audit chooses: a file's path, a variable's name. Written
+   * with `setOwn`, as `hashTree` writes a plugin's files. A preload at the project's root named
+   * `__proto__` was hashed and then assigned with `files[shown] = ...`, which the prototype setter
+   * takes, so the record went without it and nothing said so. Found in a security review.
+   */
   const env: Record<string, string> = {};
   const files: Record<string, string> = {};
   const config: Record<string, string> = {};
 
-  for (const name of Object.keys(transport.env).sort()) if (recordsValue(name)) env[name] = writtenValue(transport, name);
+  for (const name of Object.keys(transport.env).sort()) if (recordsValue(name)) setOwn(env, name, writtenValue(transport, name));
 
   const hash = async (written: string, why: string): Promise<void> => {
     const path = resolve(base, written);
     const shown = portablePath(path, projectRoot);
-    const read = await hashRegularFile(path, undefined, pinned?.files !== undefined && Object.hasOwn(pinned.files, shown) ? pinned.files[shown] : undefined);
-    if ("integrity" in read) files[shown] = read.integrity;
+    const read = await hashRegularFile(path, undefined, own(pinned?.files, shown));
+    if ("integrity" in read) setOwn(files, shown, read.integrity);
     else gaps.push(`${why} ${shown}, which ${read.problem}`);
   };
 
@@ -274,7 +281,7 @@ export async function launchOf(
     }
   }
   for (const [key, value] of fromEnvFiles) {
-    if (recordsValue(key) && !Object.hasOwn(transport.env, key)) env[key] = redactArgs([value])[0] ?? value;
+    if (recordsValue(key) && !Object.hasOwn(transport.env, key)) setOwn(env, key, redactArgs([value])[0] ?? value);
   }
 
   // Preloads on the interpreter's own command line.
@@ -316,7 +323,7 @@ export async function launchOf(
     const shown = portablePath(file, projectRoot);
     if (Buffer.isBuffer(read)) {
       const settings = configSettings(file, read.toString("utf8"));
-      if (settings.length > 0) config[shown] = sha256(Buffer.from(settings.join("\n"), "utf8"));
+      if (settings.length > 0) setOwn(config, shown, sha256(Buffer.from(settings.join("\n"), "utf8")));
     } else if (read.problem !== "does not exist") {
       gaps.push(`the launcher reads ${shown}, which ${read.problem}`);
     }

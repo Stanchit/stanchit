@@ -39,7 +39,7 @@ const link = (path: string, target: string): TreeEntry => ({ path, kind: "symlin
 async function pinned(entries: readonly TreeEntry[]): Promise<Record<string, string>> {
   const files: Record<string, string> = { "marketplace-entry.json": sha256(Buffer.from("{}")) };
   for (const entry of entries) {
-    if (entry.kind === "file") files[entry.path] = hashContent(await entry.read());
+    if (entry.kind === "file") files[entry.path] = hashContent(await entry.read(), entry.path);
     if (entry.kind === "symlink") files[entry.path] = sha256(Buffer.from(`symlink ${entry.target}`, "utf8"));
     if (entry.kind === "submodule") files[entry.path] = sha256(Buffer.from(`submodule ${entry.commit}`, "utf8"));
   }
@@ -80,10 +80,16 @@ describe("pluginTar", () => {
   });
 
   it("writes the bytes fetched, which may have CRLF where the pin hashed LF", async () => {
-    const crlf = [file("run.sh", "echo a\r\necho b\r\n")];
-    const written = await pluginTar(crlf, await pinned([file("run.sh", "echo a\necho b\n")]));
+    const crlf = [file("server.mjs", "console.log(1);\r\nconsole.log(2);\r\n")];
+    const written = await pluginTar(crlf, await pinned([file("server.mjs", "console.log(1);\nconsole.log(2);\n")]));
     if (!written.ok) throw new Error(written.reason);
-    expect(readTar(written.tar).find((entry) => entry.path === "run.sh")?.body.toString("utf8")).toBe("echo a\r\necho b\r\n");
+    expect(readTar(written.tar).find((entry) => entry.path === "server.mjs")?.body.toString("utf8")).toBe("console.log(1);\r\nconsole.log(2);\r\n");
+  });
+
+  // A shell keeps the CR, so a script it runs is pinned as its bytes: CRLF is not the LF that was pinned.
+  it("refuses a shell script fetched with CRLF where the pin has LF", async () => {
+    const written = await pluginTar([file("run.sh", "echo a\r\necho b\r\n")], await pinned([file("run.sh", "echo a\necho b\n")]));
+    expect(written).toEqual({ ok: false, reason: "run.sh reads differently from its pin" });
   });
 
   it("names a path longer than the ustar field, or not ASCII, in an extended header", async () => {

@@ -10,8 +10,9 @@
  * - two or more, which only a filesystem where case matters can hold, are a problem to report: a
  *   checkout on macOS or Windows keeps one of them, and which one is not the repository's to say.
  *
- * Only for files in the repository. A file in a person's home directory is opened by their client
- * on the same filesystem this reads it on, so it is read as written.
+ * Only for files in the repository, and for a plugin's files (`listedLocator`), which a client
+ * reads from its own copy on its own filesystem. A file in a person's home directory is opened by
+ * their client on the same filesystem this reads it on, so it is read as written.
  */
 import { readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
@@ -25,7 +26,7 @@ export type Located =
   | { found: "several"; paths: string[] };
 
 /** A name as a case-insensitive filesystem compares it, near enough: composed, and case folded both ways. */
-function folded(name: string): string {
+export function folded(name: string): string {
   return name.normalize("NFC").toUpperCase().toLowerCase();
 }
 
@@ -74,14 +75,47 @@ export function caseLocator(): (root: string, relativePath: string) => Promise<L
   };
 }
 
+/**
+ * The same lookup over paths already listed rather than on disk: a plugin's files, which are read
+ * out of a git tree, an npm tarball or an archive and never written anywhere here. A client on
+ * macOS or Windows opens them from its own copy, where `.MCP.json` is the `.mcp.json` it asked for
+ * and `.Claude-Plugin/` the folder it looked in, so every part of the path is compared folded. A
+ * path found is the one listed, relative as the list holds it. The list is folded once.
+ */
+export function listedLocator(paths: Iterable<string>): (relativePath: string) => Located {
+  const byFolded = new Map<string, string[]>();
+  for (const path of paths) {
+    const key = folded(path);
+    const found = byFolded.get(key);
+    if (found === undefined) byFolded.set(key, [path]);
+    else found.push(path);
+  }
+  return (relativePath) => {
+    const found = byFolded.get(folded(relativePath));
+    if (found === undefined) return { found: "none", path: relativePath };
+    if (found.length === 1) return { found: "one", path: found[0]! };
+    return { found: "several", paths: [...found].sort() };
+  };
+}
+
 /** One lookup, for a caller that makes only one. */
 export function locateIgnoringCase(root: string, relativePath: string): Promise<Located> {
   return caseLocator()(root, relativePath);
 }
 
+/** `"a" and "b"`, or `"a", "b" and "c"`, each quoted. */
+function quotedList(paths: readonly string[]): string {
+  const names = paths.map((path) => JSON.stringify(path));
+  return names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
 /** The end of a sentence about a path that matches several committed names, each from `root`. */
 export function severalReason(paths: readonly string[], root: string): string {
-  const names = paths.map((path) => JSON.stringify(relative(root, path).split(sep).join("/")));
-  const listed = names.length === 2 ? `${names[0]} and ${names[1]}` : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  const listed = quotedList(paths.map((path) => relative(root, path).split(sep).join("/")));
   return `is ${listed} in this checkout, names that differ only in case. A checkout on macOS or Windows keeps one of them, and which one is not up to the repository, so none of them is read; keep one`;
+}
+
+/** The same, of a path that several of a plugin's files claim (`listedLocator`). */
+export function severalInPluginReason(paths: readonly string[]): string {
+  return `is ${quotedList(paths)} in the plugin, names that differ only in case. A client on macOS or Windows is given one of them, and which one is not up to the plugin, so none of them was read`;
 }

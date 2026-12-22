@@ -20,6 +20,7 @@ import type { CommonOptions } from "../src/commands/options";
 import { EXIT_CLEAN, EXIT_DRIFT } from "../src/lib/exit";
 import { hashRegularFile } from "../src/lock/files";
 import { readLockfile, writeLockfile } from "../src/lock/io";
+import { hashTree } from "../src/plugins/tree";
 import { serverIn } from "./helpers";
 
 const SERVER = fileURLToPath(new URL("./fixtures/servers/wire-server.mjs", import.meta.url));
@@ -82,6 +83,51 @@ describe("hashing a file", () => {
     const text = crlf("a\nb\n");
     expect(await hashOf(root, "x.js", text, sha256(text))).toBe(sha256(text));
     expect(await hashOf(root, "x.js", text, sha256("something else"))).toBe(sha256("a\nb\n"));
+  });
+});
+
+/*
+ * A shell keeps the CR of a CRLF as part of the line: `break\r` is a command that does not exist,
+ * and `fi\r` leaves the `if` open. So a script a shell runs means something else once only its line
+ * endings change, and it was hashed as though it did not: an edit to its line endings alone
+ * compared clean, for a file pin and for a plugin's file alike. Found in a security review.
+ */
+describe("a script a shell runs", () => {
+  const script = "#!/bin/bash\nfor f in a b; do echo \"$f\"; break\ndone\n";
+
+  it.each([
+    ["run.sh", script],
+    ["run.SH", script],
+    ["start.bash", "for f in a b; do break\ndone\n"],
+    ["start", script],
+    ["start", "#!/usr/bin/env bash\nbreak\n"],
+    ["start", "#!/usr/bin/env -S bash -e\nbreak\n"],
+    ["start", "#! /bin/sh\nexit 0\n"],
+  ])("%s is hashed as its bytes, so CRLF and LF differ", async (name, text) => {
+    const root = await workspace();
+    expect(await hashOf(root, name, crlf(text))).toBe(sha256(crlf(text)));
+    expect(await hashOf(root, name, crlf(text))).not.toBe(await hashOf(root, name, text));
+  });
+
+  it("is not matched to a pin of its text with LF, as a lock from before holds", async () => {
+    const root = await workspace();
+    expect(await hashOf(root, "run.sh", crlf(script), sha256(script))).toBe(sha256(crlf(script)));
+  });
+
+  it("leaves a file another program runs hashed as text", async () => {
+    const root = await workspace();
+    for (const [name, text] of [["server.js", "#!/usr/bin/env node\nconsole.log(1)\n"], ["start", "#!/usr/bin/env python3\nprint(1)\n"], ["bashful.txt", "#!/bin/bashful\n"]] as const) {
+      expect(await hashOf(root, name, crlf(text))).toBe(sha256(text));
+    }
+  });
+
+  it("is pinned in a plugin by its bytes, by its name or its #! line", async () => {
+    const file = (path: string, text: string) => ({ path, kind: "file" as const, size: Buffer.byteLength(text), read: async () => Buffer.from(text) });
+    const lf = await hashTree([file("scripts/run.sh", script), file("hooks/check", script), file("skills/x/SKILL.md", "a\nb\n")]);
+    const windows = await hashTree([file("scripts/run.sh", crlf(script)), file("hooks/check", crlf(script)), file("skills/x/SKILL.md", crlf("a\nb\n"))]);
+    expect(windows.files["scripts/run.sh"]).not.toBe(lf.files["scripts/run.sh"]);
+    expect(windows.files["hooks/check"]).not.toBe(lf.files["hooks/check"]);
+    expect(windows.files["skills/x/SKILL.md"]).toBe(lf.files["skills/x/SKILL.md"]);
   });
 });
 

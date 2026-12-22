@@ -1,5 +1,5 @@
 /** Turning what a server sent into the stable, reviewable form the lock stores. */
-import { redactArgs, redactCommand, redactCwd, redactPath, splitUrl } from "./credentials";
+import { pathOptions, redactArgs, redactCommand, redactCwd, redactPath, splitUrl } from "./credentials";
 import { alternatives, asObject, beginWalk, effectiveSchema, entriesOf, MAX_VISIT_DEPTH } from "./jsonschema";
 import type { JsonObject, JsonValue, LockedAnnotations, LockedBehavior, LockedTransport } from "./types";
 
@@ -196,7 +196,8 @@ export function sanitizeUrl(raw: string): string {
     url.username = "";
     url.password = "";
     // A hosted server whose address embeds the key keeps it in the path, past both of the above.
-    url.pathname = redactPath(url.pathname);
+    // On a code host or a disk, a segment shaped like one is read as it is in an argument (pathOptions).
+    url.pathname = redactPath(url.pathname, pathOptions(url.protocol, url.hostname));
     return url.toString();
   } catch {
     return sanitizeText(raw);
@@ -213,7 +214,7 @@ export function sanitizeUrl(raw: string): string {
 function sanitizeText(raw: string): string {
   const parts = splitUrl(raw);
   if (!parts) return raw.split(/[?#]/)[0] ?? raw;
-  return `${parts.scheme}${parts.host}${parts.path ? redactPath(parts.path) : ""}`;
+  return `${parts.scheme}${parts.host}${parts.path ? redactPath(parts.path, pathOptions(parts.scheme, parts.host)) : ""}`;
 }
 
 /**

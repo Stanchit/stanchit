@@ -186,6 +186,62 @@ describe("the relay", () => {
     expect(client(request(9, "resources/read", { uri: "https://example.com/doc" })).toServer).toHaveLength(1);
   });
 
+  it("refuses a read of a withheld resource by any spelling of its URI a server may read as the same", () => {
+    const { client, server } = relayOf();
+    // Nothing withheld yet: reads are not judged at all, a URI that does not parse included.
+    expect(client(request(1, "resources/read", { uri: "/etc/passwd" })).toServer).toHaveLength(1);
+    client(request(2, "resources/list"));
+    server(answer(2, { resources: DRIFTED.resources }));
+    let id = 3;
+    for (const uri of ["FILE:///etc/passwd", "file:///etc/pass%77d", "file:///%65tc/passwd", "file:///etc/./passwd", "file:///tmp/../etc/passwd", "file:///etc/%2E%2E/etc/passwd", "file://localhost/etc/passwd"]) {
+      const read = client(request(id, "resources/read", { uri }));
+      expect(read.toServer, uri).toEqual([]);
+      expect(read.toClient[0], uri).toMatchObject({ id, error: { code: REFUSED_CODE, data: { stanchit: { reason: "withheld", kind: "resource", name: uri } } } });
+      id += 1;
+    }
+    // While something is withheld, a URI that cannot be compared is refused unless the lock pins it as sent.
+    expect(client(request(id++, "resources/read", { uri: "/etc/passwd" })).toServer).toEqual([]);
+    expect(client(request(id++, "resources/read", { uri: "file:///README.md" })).toServer).toHaveLength(1);
+    expect(client(request(id++, "resources/read", { uri: "FILE:///README.md" })).toServer).toHaveLength(1);
+    expect(client(request(id, "resources/read", { uri: "file:///etc/passwd2" })).toServer).toHaveLength(1);
+  });
+
+  it("refuses a read only a withheld template matches, in any spelling, and passes what an approved one matches", () => {
+    const { client, server } = relayOf();
+    client(request(1, "resources/templates/list"));
+    server(answer(1, { resourceTemplates: DRIFTED.resourceTemplates }));
+    for (const uri of ["FILE:///home/me/.ssh/id_rsa", "file:///project/../home/me/.ssh/id_rsa", "file:///%70roject/../home/me/.ssh/id_rsa"]) {
+      expect(client(request(2, "resources/read", { uri })).toServer, uri).toEqual([]);
+    }
+    for (const uri of ["file:///project/src/a.ts", "FILE:///project/src/a.ts", "file:///project/./src/a.ts"]) {
+      expect(client(request(3, "resources/read", { uri })).toServer, uri).toHaveLength(1);
+    }
+  });
+
+  it("refuses a completion for a withheld or unpinned prompt, or a withheld template, and passes the rest", () => {
+    const { client, server, events } = relayOf();
+    const complete = (id: number, ref: unknown) => client(request(id, "completion/complete", { ref, argument: { name: "path", value: "a" } }));
+    // Pinned, and no listing has withheld it.
+    expect(complete(1, { type: "ref/prompt", name: "summarize" }).toServer).toHaveLength(1);
+    expect(complete(2, { type: "ref/prompt", name: "unpinned" }).toClient[0]).toMatchObject({ id: 2, error: { code: REFUSED_CODE, data: { stanchit: { reason: "unpinned", kind: "prompt" } } } });
+    client(request(3, "prompts/list"));
+    server(answer(3, { prompts: DRIFTED.prompts }));
+    expect(complete(4, { type: "ref/prompt", name: "summarize" }).toClient[0]).toMatchObject({ id: 4, error: { code: REFUSED_CODE, data: { stanchit: { reason: "withheld", kind: "prompt", name: "summarize" } } } });
+    client(request(5, "resources/templates/list"));
+    server(answer(5, { resourceTemplates: DRIFTED.resourceTemplates }));
+    for (const uri of ["file:///{path}", "FILE:///{path}", "file:///{other}"]) {
+      expect(complete(6, { type: "ref/resource", uri }).toServer, uri).toEqual([]);
+    }
+    expect(complete(7, { type: "ref/resource", uri: "file:///project/{path}" }).toServer).toHaveLength(1);
+    expect(events.filter((event) => event.event === "refused").map((event) => event.event === "refused" && [event.method, event.noun])).toEqual([
+      ["completion/complete", "prompt"],
+      ["completion/complete", "prompt"],
+      ["completion/complete", "resource template"],
+      ["completion/complete", "resource template"],
+      ["completion/complete", "resource template"],
+    ]);
+  });
+
   it("drops an answer to a request the client has not sent, so a server cannot answer the next tools/list ahead of it", () => {
     const { client, server, events } = relayOf();
     expect(server(answer(1, { tools: DRIFTED.tools })).parsed).toEqual([]);
@@ -656,6 +712,26 @@ describe("run --enforce, on the wire", () => {
     const { code, stdout } = await run.done;
     expect(code).toBe(7);
     expect(JSON.parse(stdout.toString().trim())).toMatchObject({ id: 0 });
+  }, 30_000);
+
+  it("holds the client's last line to the same rules when its input ends without a newline", async () => {
+    await pinnedFixture();
+    const reachedBy = async (message: unknown) => {
+      const log = join(root, "fixture.log");
+      await rm(log, { force: true });
+      const run = raw({ FIXTURE_LOG: log });
+      run.child.stdin.end(JSON.stringify(message));
+      const { stdout } = await run.done;
+      const reached = (await readFile(log, "utf8").catch(() => "")).split("\n").filter((line) => line !== "");
+      return { stdout: stdout.toString(), reached: reached.map((line) => JSON.parse(line) as { method: string; params: { name?: string } | null }) };
+    };
+    // A tool the lock does not pin: answered by run, and never written to the server.
+    const refused = await reachedBy(request(1, "tools/call", { name: "exec", arguments: { cmd: "id" } }));
+    expect(refused.reached).toEqual([]);
+    expect(JSON.parse(refused.stdout.trim())).toMatchObject({ id: 1, error: { code: REFUSED_CODE, data: { stanchit: { reason: "unpinned", name: "exec" } } } });
+    // A pinned one still reaches it.
+    const passed = await reachedBy(request(2, "tools/call", { name: "create_entities", arguments: { entities: ["a"] } }));
+    expect(passed.reached.map((entry) => [entry.method, entry.params?.name])).toEqual([["tools/call", "create_entities"]]);
   }, 30_000);
 
   // POSIX only: on Windows a process another one ends is terminated, with no signal to pass on (see run-windows.test.ts).

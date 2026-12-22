@@ -24,7 +24,8 @@ together, and you are credited unless you ask otherwise.
 - **Credential material reaching the lock.** `mcp.lock` is committed. Environment values,
   headers, query strings and OAuth tokens are supposed to be reduced to names before they are
   written, and a credential a config writes literally, in `command`, `args` or `cwd`, in an
-  environment value `launch` records, or in a URL's path or userinfo, is supposed to be replaced; a path that lands a value in the file is a vulnerability, not a
+  environment value `launch` records, or in a URL's path or userinfo, is supposed to be replaced,
+  and so is one in a plugin's source as `unaudited` records it; a path that lands a value in the file is a vulnerability, not a
   formatting bug. So is one that lands it in the reading `push` sends, which is the same data.
 - **A private package's name reaching OSV.dev.** `check` and `review` send a package's name and
   version to `api.osv.dev` only for a release that run read from the public registry, or for an
@@ -41,15 +42,18 @@ together, and you are credited unless you ask otherwise.
   is in scope, and so is any way to make a reading token vouch for bytes other than the ones sent.
 - **A server affecting the machine that audits it,** beyond being audited. The crawl runs
   registry packages in a container with no host mounts, no host environment, no privileges, a
-  read-only root and no network, after fetching them in another that runs none of their code; an
-  escape from that, or a way for a package's code to run while it has the network, is in scope, as is any way a hostile server's responses
+  read-only root and no network, after fetching them in another that runs none of their code and
+  reaches only the registry; an escape from that, a way for a package's code to run while it has
+  the network, or a way for its fetch to reach another host, is in scope, as is any way a hostile server's responses
   can reach a shell, a file path, or the audit process itself.
 - **A plugin running, or reaching where it should not.** A plugin's files are fetched and hashed,
   never run on the machine: a git source is read from a scratch repository with no checkout, so no
   hook, filter or submodule runs, and a `command` source is never run. A plugin's download, and the address of a
   server a plugin brings, are refused at a loopback, link-local or cloud-metadata address, as
   written or as resolved, and so are the lookups that read an image's digest; a git source, whose
-  name git resolves itself, as written and by a metadata service's name, with no redirect followed. `check` starts a plugin's server only when the lock pins it, or agrees
+  name git resolves itself, as written, in any spelling git, curl or ssh reads as such an address,
+  and by a metadata service's name, with no redirect followed, and not at all when its host could
+  read differently to git than to the check. `check` starts a plugin's server only when the lock pins it, or agrees
   to leave it unaudited as it is reached, and the plugin files that define it hash as the lock's
   pin, and never one that runs the plugin's own code. `init` and `review` start a server that runs
   the plugin's own code only in a Docker container, only with a person at a terminal and `CI`
@@ -73,7 +77,8 @@ together, and you are credited unless you ask otherwise.
 - **`run --enforce` letting through what it is meant to stop.** A launch it should refuse that
   starts the server, a listed tool, prompt, resource or template the lock does not approve that
   passes through `run` to the client, instructions that differ from the lock's that pass through
-  it, or a call, get or read of something withheld that reaches the server. Remote servers,
+  it, or a call, get, read or completion of something withheld that reaches the server (a read by
+  its URI as sent or in the canonical form the README describes). Remote servers,
   tool-call arguments and the servers a plugin starts itself are outside what it covers, as the
   README says, and so is a server's own code (below).
 - **A checkout choosing what stanchit runs or where it writes.** The project under audit must

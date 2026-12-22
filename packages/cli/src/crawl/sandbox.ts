@@ -23,8 +23,10 @@
  * ever runs where it can reach nothing -- not the registry, not the Docker host's gateway, not a
  * cloud metadata service. The cost is the packages that need an install script to work, which
  * fail to start here and are counted as unreachable rather than run with the network to make
- * them work. The names for the host and the metadata service also point back at the container,
- * which matters only to the fetch.
+ * them work. The fetch itself reaches the registry and nothing else: npm sends every other request
+ * to a proxy that is not there, so a dependency named by URL cannot be fetched from a metadata
+ * service or anything else on the crawl host's network. The names for the host and the metadata
+ * service also point back at the container.
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -38,6 +40,11 @@ import type { ConfiguredTransport } from "../config/types";
  * `docker buildx imagetools inspect node:22-alpine` and check the new image still has no git.
  */
 export const DEFAULT_SANDBOX_IMAGE = "node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a";
+
+/** The one host the fetch container's npm may reach: the public registry, which the crawl reads. */
+const REGISTRY_HOST = "registry.npmjs.org";
+/** A proxy address with nothing behind it, inside the fetch container, where nothing else runs. */
+const NO_PROXY_THERE = "http://127.0.0.1:9";
 
 export interface SandboxOptions {
   image?: string;
@@ -148,6 +155,26 @@ export function sandboxedStdio(pkg: RegistryPackage, options: SandboxOptions = {
     "npm_config_ignore_scripts=true",
     "--env",
     "npm_config_git=/bin/false",
+    /*
+     * The registry, and nothing else. A dependency can name a tarball by URL, and a package's own
+     * npm-shrinkwrap.json can name any URL as where a dependency is `resolved`; npm fetches either
+     * from wherever it points, from the crawl host's network: a cloud metadata service, the Docker
+     * host, anything else that network reaches. Docker cannot narrow a container's network to one
+     * host without privileges this crawl does not take, so npm does it: every request goes through
+     * a proxy that is not there (port 9 of the container's own loopback, where nothing listens),
+     * except one to the registry's host, which `noproxy` lets through. Anything else fails to
+     * connect, and the package is counted as unreachable. npm reads its `proxy`, `https-proxy` and
+     * `noproxy` settings before the proxy variables of the environment, so variables the `docker`
+     * client adds from its own config change nothing (checked in @npmcli/agent's `getProxy`).
+     */
+    "--env",
+    `npm_config_registry=https://${REGISTRY_HOST}/`,
+    "--env",
+    `npm_config_proxy=${NO_PROXY_THERE}`,
+    "--env",
+    `npm_config_https_proxy=${NO_PROXY_THERE}`,
+    "--env",
+    `npm_config_noproxy=${REGISTRY_HOST}`,
     "--env",
     "NO_COLOR=1",
     // Names that reach the host or the cloud's metadata service, sent back to the container itself.
