@@ -941,9 +941,13 @@ every message on as sent, except what the server declares to the model:
   MCP specification does not define, which the lock cannot pin, is left out.
 - The server's `instructions`, in its `initialize` or `server/discover` answer, are left out when
   they differ from the lock's.
-- A `tools/call`, `prompts/get` or `resources/read` of something withheld, or a call to a tool or
-  prompt the lock does not pin, is answered by `run` with a JSON-RPC error (`-32602`) and never
-  reaches the server.
+- A `tools/call`, `prompts/get`, `resources/read` or `completion/complete` of something withheld,
+  or a call, get or completion of a tool or prompt the lock does not pin, is answered by `run` with
+  a JSON-RPC error (`-32602`) and never reaches the server. A read is compared by its URI as sent
+  and in the form a server may read it in (scheme and host in any case, a percent-encoded letter or
+  digit, `.` and `..` segments), so another spelling of a withheld URI is refused too; while
+  anything is withheld, a read whose URI does not parse as one is refused unless the lock pins it as
+  sent.
 - An answer `run` cannot read in full is not passed on: one that is not JSON, names a top-level key
   twice, is over 32 MB, or does not match the specification. A list request waiting for it gets
   `-32603`.
@@ -1332,9 +1336,14 @@ take differently (an unusual header, name or kind of entry, links included) is n
 reason names the entry. Archives are checked against the `sha256` their entry gives. An npm
 tarball's `integrity`, or an archive's `sha256`, that is not the one pinned while every file
 hashes the same is `plugin.source.changed`. A git remote that answers with a redirect is not
-fetched: give the address it redirects to. Text is hashed with CRLF read as LF, except a script a
-shell runs (a `.sh` file, or one whose `#!` line names a shell), which is hashed as its bytes, since
-a shell reads a CR as part of the line. A token for a
+fetched: give the address it redirects to. Nor is one at a loopback, link-local or metadata
+address, in any spelling git, curl or ssh reads as one (`127.1`, `2130706433`, `0x7f000001`,
+`git@0:repo`, a bracketed IPv6 address), or one whose host could read differently to git than to
+this check: a backslash, a space, a second `@` or another character outside RFC 3986 before the
+path, a percent sign in the host (anywhere before the path in an `ssh://` URL, which git decodes
+first), or a host that is a number but not an address. Text is hashed with CRLF read as LF, except
+a script a shell runs (a `.sh` file, or one whose `#!` line names a shell), which is hashed as its
+bytes, since a shell reads a CR as part of the line. A token for a
 private repository comes from `GITHUB_TOKEN` or `GH_TOKEN` (github.com) or `GITLAB_TOKEN`
 (gitlab.com) and is sent only to that host; your own git credential helpers and SSH keys work as
 well. Nothing about a credential is written to the lock.
@@ -1864,8 +1873,9 @@ changes per server-year, withholding the figure entirely until enough observatio
 accumulated to support it. `--include-stdio` additionally runs registry packages inside a
 container with no host mounts, no host environment, no privileges, a read-only root and no
 network. Each package is fetched first, in a separate container that has the network and runs
-none of the package's code (install scripts off); a package that needs an install script to work
-is counted as unreachable. Without that flag those entries are skipped, and the report states
+none of the package's code (install scripts off), and whose npm reaches the registry and no other
+host; a package that needs an install script to work, or a dependency fetched from anywhere but
+the registry, is counted as unreachable. Without that flag those entries are skipped, and the report states
 which population it actually measured.
 
 ## Environment variables

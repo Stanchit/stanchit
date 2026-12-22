@@ -65,6 +65,27 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   credentials replaced with `REDACTED`, as a server's command does. The reason given for a `command`
   source quotes it the same way. A lock that agreed to leave such a plugin unaudited with a
   credential in its source asks for that agreement again.
+- **A git plugin or marketplace source is judged by the host git will connect to.** Its host is
+  read as git, curl and ssh read it, not only as `new URL` does: a loopback, link-local or metadata
+  address is refused in every spelling they read as one, in `ssh://` and `user@host:path` sources
+  as in `https://` ones, and a source whose host they could read differently than the check does
+  (a character outside RFC 3986, a second `@` or a percent sign before the path) is not fetched.
+  Either is reported as a plugin that cannot be pinned.
+- **The crawl's fetch container reaches the npm registry and no other host.** Its npm sends every
+  request not for `registry.npmjs.org` to a proxy address with nothing behind it, so a dependency or
+  a shrinkwrap entry that names a tarball elsewhere, a metadata service or anything else on the
+  crawl host's network included, is not fetched, and the package is counted as unreachable.
+- **`run --enforce` holds the client's last message to the lock when it ends without a newline.**
+  What the client writes after its last newline, before its input closes, now goes through the
+  same filter as every other line: a call, get or read of something withheld is answered by `run`
+  and never reaches the server, and what passes is written to the server with a newline.
+- **`run --enforce` refuses a read of a withheld resource by another spelling of its URI, and a
+  completion for a withheld item.** A `resources/read` is compared with what was withheld by its URI as sent and
+  in canonical form (scheme and host in lower case, percent-encoded unreserved characters decoded,
+  dot segments resolved), and while anything is withheld, a read whose URI does not parse is
+  refused unless the lock pins it as sent. A `completion/complete` for a prompt the lock does not
+  pin or a listing withheld, or for a withheld resource template, is answered by `run` and never
+  reaches the server.
 
 ## [0.31.0] - 2026-12-18
 

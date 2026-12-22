@@ -18,7 +18,8 @@ import { MARKETPLACE_ENTRY_FILE, redactCommand, redactCwd } from "@stanchit/core
 import { own } from "../lib/own";
 import { zipEntries } from "./archives";
 import { fetchCommit, listTree, loadFiles, MAX_MARKETPLACE_BYTES, readPath, scratchRepository, type GitOptions, type ListedEntry, type Scratch } from "./git";
-import { download, forbiddenHost } from "./http";
+import { gitUrlRefusal } from "./git-url";
+import { download } from "./http";
 import { npmPlugin } from "./npm";
 import type { DeclaredMarketplace, EnabledPlugin, PluginDiscovery } from "./settings";
 import { hashTree, insidePath, MAX_PLUGIN_BYTES, MAX_PLUGIN_FILES, under, type TreeEntry } from "./tree";
@@ -161,31 +162,13 @@ export function recordedGitUrl(url: string): string {
  * The host is held to the same rule as a download (`forbiddenHost`), because the URL comes from a
  * pull request and `check` fetches it from CI. A list of its own here let `127.0.0.2`, `0.0.0.0`,
  * `[::ffff:127.0.0.1]` and the cloud metadata addresses through to git while `download` refused
- * them. Git resolves names itself, so a name that resolves to one of them is not caught here; the
- * literal forms are.
+ * them. The host is the one git, curl and ssh will connect to, which `new URL` alone did not always
+ * find (`git-url.ts`). Git resolves names itself, so a name that resolves to one of them is not
+ * caught here; the literal forms are.
  */
 export function gitRemote(url: string, local: boolean): { ok: true } | { ok: false; reason: string } {
-  if (url.startsWith("-")) return { ok: false, reason: `names the git URL ${JSON.stringify(url)}, which reads as an option` };
-  const scp = /^[\w.-]+@([\w.-]+):/.exec(url);
-  if (scp && !url.includes("://")) {
-    const host = scp[1] ?? "";
-    return forbiddenHost(new URL(`ssh://${host}`)) ? { ok: false, reason: `comes from ${host}, a loopback, link-local or metadata address, which is not fetched` } : { ok: true };
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return { ok: false, reason: `comes from ${url}, a path on one machine rather than a repository anyone can fetch, so it cannot be pinned` };
-  }
-  if (parsed.protocol === "file:") {
-    return local ? { ok: true } : { ok: false, reason: `comes from ${url}, a path on one machine rather than a repository anyone can fetch, so it cannot be pinned` };
-  }
-  if (!["https:", "http:", "ssh:"].includes(parsed.protocol)) return { ok: false, reason: `comes from ${parsed.protocol} URL, which is not fetched` };
-  if (forbiddenHost(parsed)) {
-    const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-    return { ok: false, reason: `comes from ${host}, a loopback, link-local or metadata address, which is not fetched` };
-  }
-  return { ok: true };
+  const reason = gitUrlRefusal(url, local);
+  return reason === undefined ? { ok: true } : { ok: false, reason };
 }
 
 /**

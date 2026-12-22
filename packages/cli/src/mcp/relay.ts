@@ -7,8 +7,9 @@
  * `instructions` of `initialize` (revisions up to 2025-11-25) and `server/discover` (2026-07-28).
  * Each listed item is compared with `mcp.lock` by `checkListing`, the comparison `check` makes, and
  * an item the lock does not approve is withheld: taken out of the result, never rewritten to the
- * pinned text. A call, get or read of something withheld is answered here with an error and never
- * reaches the server.
+ * pinned text. A call, get, read or completion of something withheld is answered here with an error
+ * and never reaches the server; a read is compared by its URI as sent and in the canonical form a
+ * server may read it in (`canonicalUri`).
  *
  * What the client is handed must be what was compared, so the relay is strict about the server's
  * side of the wire:
@@ -88,6 +89,13 @@ interface Pending {
   filtered: boolean;
 }
 
+/** A call, get, read or completion the relay answers itself, and why. */
+interface Refusal {
+  noun: string;
+  item: string;
+  reason: "withheld" | "unpinned";
+}
+
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
 
@@ -165,6 +173,39 @@ export function templateMatches(template: string, uri: string): boolean {
     at = found + literal.length;
   }
   return true;
+}
+
+/** RFC 3986's unreserved characters, which name the same URI percent-encoded or not. */
+const UNRESERVED = /^[A-Za-z0-9\-._~]$/;
+/** What stands in for each `{...}` of a template while the rest is put in canonical form: lower case and unreserved, so nothing changes it. */
+const EXPRESSION = "stanchit0expression0";
+
+/**
+ * A URI in the form two spellings of one URI share, for telling whether a read names something
+ * withheld: each percent-encoded unreserved character decoded and the hex of every other escape
+ * in upper case (RFC 3986, 6.2.2), then parsed as a URL, which puts the scheme and a special
+ * scheme's host in lower case, resolves `.` and `..` segments and drops a default port; and any
+ * other host in lower case too. Nothing when it does not parse as a URL.
+ */
+export function canonicalUri(uri: string): string | undefined {
+  const escapes = uri.replace(/%([0-9A-Fa-f]{2})/g, (escape, hex: string) => {
+    const character = String.fromCharCode(Number.parseInt(hex, 16));
+    return UNRESERVED.test(character) ? character : escape.toUpperCase();
+  });
+  let url: URL;
+  try {
+    url = new URL(escapes);
+  } catch {
+    return undefined;
+  }
+  if (url.host !== "") url.host = url.host.toLowerCase();
+  return url.href;
+}
+
+/** A URI template in canonical form, its expressions written `{}`; as written when it does not parse as a URL. */
+export function canonicalTemplate(template: string): string {
+  const canonical = canonicalUri(template.replace(/\{[^{}]*\}/g, EXPRESSION));
+  return canonical === undefined ? template : canonical.split(EXPRESSION).join("{}");
 }
 
 /**
@@ -343,28 +384,71 @@ export class EnforcingRelay {
     return undefined;
   }
 
-  private refusal(method: string, params: unknown): { noun: string; item: string; reason: "withheld" | "unpinned" } | undefined {
-    const named = (list: ListName, item: unknown) => {
-      if (typeof item !== "string") return undefined;
-      if (!this.pinned[list].has(item)) return { noun: LISTS[list].noun, item, reason: "unpinned" as const };
-      if (this.withheld[list].has(item)) return { noun: LISTS[list].noun, item, reason: "withheld" as const };
-      return undefined;
-    };
+  private refusal(method: string, params: unknown): Refusal | undefined {
     const fields = isObject(params) ? params : {};
-    if (method === "tools/call") return named("tools", fields["name"]);
-    if (method === "prompts/get") return named("prompts", fields["name"]);
+    if (method === "tools/call") return this.named("tools", fields["name"]);
+    if (method === "prompts/get") return this.named("prompts", fields["name"]);
+    if (method === "completion/complete") return this.completionRefusal(fields["ref"]);
     if (method !== "resources/read" || typeof fields["uri"] !== "string") return undefined;
-    /*
-     * Deny only: a server hands out links to resources it never lists, and those are not
-     * refused. A resource a listing withheld is, and so is a URI only a withheld template matches.
-     */
-    const uri = fields["uri"];
-    if (this.withheld.resources.has(uri)) return { noun: "resource", item: uri, reason: "withheld" };
+    return this.readRefusal(fields["uri"]);
+  }
+
+  /** A tool or prompt named by a call, a get or a completion: refused when the lock does not pin it, or a listing withheld it. */
+  private named(list: ListName, item: unknown): Refusal | undefined {
+    if (typeof item !== "string") return undefined;
+    if (!this.pinned[list].has(item)) return { noun: LISTS[list].noun, item, reason: "unpinned" };
+    if (this.withheld[list].has(item)) return { noun: LISTS[list].noun, item, reason: "withheld" };
+    return undefined;
+  }
+
+  /**
+   * A completion names a prompt or a resource template, and the server runs its completion for
+   * that item, so it is held to what a get or a read of it would be: a prompt as `prompts/get` is,
+   * and a template refused when a listing withheld it, by any spelling of it, or when a read of the
+   * URI it names would be.
+   */
+  private completionRefusal(ref: unknown): Refusal | undefined {
+    if (!isObject(ref)) return undefined;
+    if (ref["type"] === "ref/prompt") return this.named("prompts", ref["name"]);
+    if (ref["type"] !== "ref/resource" || typeof ref["uri"] !== "string") return undefined;
+    const uri = ref["uri"];
+    const canonical = canonicalTemplate(uri);
+    const withheld = [...this.withheld.resourceTemplates.keys()].some((template) => template === uri || canonicalTemplate(template) === canonical);
+    if (withheld) return { noun: LISTS.resourceTemplates.noun, item: uri, reason: "withheld" };
+    const read = this.readRefusal(uri);
+    return read === undefined ? undefined : { ...read, noun: LISTS.resourceTemplates.noun };
+  }
+
+  /**
+   * Deny only: a server hands out links to resources it never lists, and those are not refused. A
+   * resource a listing withheld is, and so is a URI only a withheld template matches, each judged
+   * as sent and again in canonical form (`canonicalUri`), since a server that reads `FILE:///x` or
+   * `file:///%78` as `file:///x` serves the same resource. A URI that does not parse cannot be put
+   * in that form, so while anything is withheld it is refused unless the lock approves it as sent.
+   */
+  private readRefusal(uri: string): Refusal | undefined {
+    const withheldResources = [...this.withheld.resources.keys()];
     const withheldTemplates = [...this.withheld.resourceTemplates.keys()];
-    if (!withheldTemplates.some((template) => templateMatches(template, uri))) return undefined;
-    const approvedResource = this.pinned.resources.has(uri) && !this.withheld.resources.has(uri);
-    const approvedTemplate = [...this.pinned.resourceTemplates].some((template) => !this.withheld.resourceTemplates.has(template) && templateMatches(template, uri));
-    return approvedResource || approvedTemplate ? undefined : { noun: "resource", item: uri, reason: "withheld" };
+    if (withheldResources.length === 0 && withheldTemplates.length === 0) return undefined;
+    const refused: Refusal = { noun: LISTS.resources.noun, item: uri, reason: "withheld" };
+    const approvedResources = [...this.pinned.resources].filter((resource) => !this.withheld.resources.has(resource));
+    const approvedTemplates = [...this.pinned.resourceTemplates].filter((template) => !this.withheld.resourceTemplates.has(template));
+    const canonical = canonicalUri(uri);
+    if (canonical === undefined) {
+      return approvedResources.includes(uri) || approvedTemplates.some((template) => templateMatches(template, uri)) ? undefined : refused;
+    }
+    const spellings = [
+      { uri, resource: (key: string) => key, template: (key: string) => key },
+      { uri: canonical, resource: (key: string) => canonicalUri(key) ?? key, template: canonicalTemplate },
+    ];
+    for (const spelling of spellings) {
+      if (withheldResources.some((resource) => spelling.resource(resource) === spelling.uri)) return refused;
+      if (!withheldTemplates.some((template) => templateMatches(spelling.template(template), spelling.uri))) continue;
+      const approved =
+        approvedResources.some((resource) => spelling.resource(resource) === spelling.uri) || approvedTemplates.some((template) => templateMatches(spelling.template(template), spelling.uri));
+      if (!approved) return refused;
+    }
+    return undefined;
   }
 
   /** A message from the server: `as sent`, a replacement written out again, or nothing at all. */
