@@ -367,7 +367,11 @@ packages.
 
 **Absence is not a change.** A missing record on either side produces nothing. A run that
 could not establish what a server runs lists it as unverified beside the verdict, without
-affecting the exit code: a registry being down is not the server's fault.
+affecting the exit code: a registry being down is not the server's fault. When the lock is the
+side without one (written while a registry was out of reach, or with `provenance` taken out,
+which no digest covers) and this run established what runs, `check` prints a notice naming those
+servers on every run, since nothing compares what runs behind them, and `review` shows what would
+be recorded and records it when you agree (`--accept-all` records it without asking).
 
 **Except a pinned file that can no longer be read.** A file is read, not asked about, so a
 failure says something about the file. The path as written has to be a regular file: when it is

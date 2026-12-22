@@ -29,6 +29,11 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 - **A file named `__proto__` is pinned like any other.** A preload a server loads from a file of that
   name is now recorded in `launch.files` and compared, and survives the lock being written and read
   back, as a plugin's file of that name now does too, so its plugin's stored digest still matches.
+- **`check` says when the lock records no artifact for a server whose artifact it established.**
+  Provenance is outside every digest, so a lock without it reads back cleanly, and what runs behind
+  that server was not compared. `check` now prints a notice naming such servers on every run,
+  without changing the exit code, and `review` shows what would be recorded and records it when you
+  agree, as it does for a lock that predates `launch`.
 
 ## [0.31.0] - 2026-12-18
 
