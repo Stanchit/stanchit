@@ -75,14 +75,14 @@ None of them is published yet: each is to be run on its real CI first (see
 ## Publishing (needs an account on each platform)
 
 - **GitLab:** a project, for example `<group>/stanchit`, holding `templates/check.yml` and a
-  README. Mark it as a CI/CD Catalog resource, and create a release tagged `0.31.0`.
+  README. Mark it as a CI/CD Catalog resource, and create a release tagged `0.31.1`.
 - **CircleCI:** `circleci namespace create stanchit`, `circleci orb create stanchit/stanchit`,
-  then `circleci orb publish orb.yml stanchit/stanchit@0.31.0`.
-- **Bitbucket:** `docker build --build-arg VERSION=0.31.0 -t stanchit/stanchit-pipe:0.31.0
+  then `circleci orb publish orb.yml stanchit/stanchit@0.31.1`.
+- **Bitbucket:** `docker build --build-arg VERSION=0.31.1 -t stanchit/stanchit-pipe:0.31.1
   bitbucket/`, then push it to Docker Hub. Pipelines use it as
-  `pipe: docker://stanchit/stanchit-pipe:0.31.0`. The base image is pinned by digest, and
+  `pipe: docker://stanchit/stanchit-pipe:0.31.1`. The base image is pinned by digest, and
   Dependabot proposes new ones.
 - **Azure Pipelines:** create a Marketplace publisher `stanchit`, then
   `npx tfx-cli extension create --manifest-globs vss-extension.json` in `azure/` and upload it.
 - **Buildkite:** push `buildkite/` as the root of a repository named `stanchit-buildkite-plugin`
-  and tag `v0.31.0`. Pipelines use it as `Stanchit/stanchit#v0.31.0`.
+  and tag `v0.31.1`. Pipelines use it as `Stanchit/stanchit#v0.31.1`.
