@@ -940,9 +940,13 @@ every message on as sent, except what the server declares to the model:
   MCP specification does not define, which the lock cannot pin, is left out.
 - The server's `instructions`, in its `initialize` or `server/discover` answer, are left out when
   they differ from the lock's.
-- A `tools/call`, `prompts/get` or `resources/read` of something withheld, or a call to a tool or
-  prompt the lock does not pin, is answered by `run` with a JSON-RPC error (`-32602`) and never
-  reaches the server.
+- A `tools/call`, `prompts/get`, `resources/read` or `completion/complete` of something withheld,
+  or a call, get or completion of a tool or prompt the lock does not pin, is answered by `run` with
+  a JSON-RPC error (`-32602`) and never reaches the server. A read is compared by its URI as sent
+  and in the form a server may read it in (scheme and host in any case, a percent-encoded letter or
+  digit, `.` and `..` segments), so another spelling of a withheld URI is refused too; while
+  anything is withheld, a read whose URI does not parse as one is refused unless the lock pins it as
+  sent.
 - An answer `run` cannot read in full is not passed on: one that is not JSON, names a top-level key
   twice, is over 32 MB, or does not match the specification. A list request waiting for it gets
   `-32603`.

@@ -26,6 +26,13 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   What the client writes after its last newline, before its input closes, now goes through the
   same filter as every other line: a call, get or read of something withheld is answered by `run`
   and never reaches the server, and what passes is written to the server with a newline.
+- **`run --enforce` refuses a read of a withheld resource by another spelling of its URI, and a
+  completion for a withheld item.** A `resources/read` is compared with what was withheld by its URI as sent and
+  in canonical form (scheme and host in lower case, percent-encoded unreserved characters decoded,
+  dot segments resolved), and while anything is withheld, a read whose URI does not parse is
+  refused unless the lock pins it as sent. A `completion/complete` for a prompt the lock does not
+  pin or a listing withheld, or for a withheld resource template, is answered by `run` and never
+  reaches the server.
 
 ## [0.31.0] - 2026-12-18
 

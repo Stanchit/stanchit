@@ -76,7 +76,8 @@ together, and you are credited unless you ask otherwise.
 - **`run --enforce` letting through what it is meant to stop.** A launch it should refuse that
   starts the server, a listed tool, prompt, resource or template the lock does not approve that
   passes through `run` to the client, instructions that differ from the lock's that pass through
-  it, or a call, get or read of something withheld that reaches the server. Remote servers,
+  it, or a call, get, read or completion of something withheld that reaches the server (a read by
+  its URI as sent or in the canonical form the README describes). Remote servers,
   tool-call arguments and the servers a plugin starts itself are outside what it covers, as the
   README says, and so is a server's own code (below).
 - **A checkout choosing what stanchit runs or where it writes.** The project under audit must
