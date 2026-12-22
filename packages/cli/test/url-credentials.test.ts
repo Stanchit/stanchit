@@ -57,6 +57,16 @@ describe("a key in an address", () => {
     expect(JSON.stringify(launch)).not.toMatch(new RegExp(`${MIXED_16}|${LOWER_21}`));
   });
 
+  // GOPROXY lists its proxies with `,` and `|`; read as one URL, every one after the first kept its password.
+  it("is left out of every address in a variable that lists several", async () => {
+    const root = await mkdtemp(join(tmpdir(), "stanchit-url-credentials-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const server = stdio({ GOPROXY: `https://proxy.golang.org,https://ci:${MIXED_16}@goproxy.acme.example/|direct` });
+    if (server.transport.type !== "stdio") throw new Error("not stdio");
+    const { launch } = await launchOf(server.transport, root, undefined);
+    expect(launch.env).toEqual({ GOPROXY: "https://proxy.golang.org,https://ci:REDACTED@goproxy.acme.example/|direct" });
+  });
+
   it("is left out of a failure reason that quotes it", () => {
     const quoted = (secret: string) => `Cannot POST /${secret}/mcp: invalid credentials`;
     expect(withoutSecrets(quoted(MIXED_20), remote(`https://mcp.acme.example/${MIXED_20}/mcp`))).toBe("Cannot POST /[redacted]/mcp: invalid credentials");

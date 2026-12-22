@@ -22,6 +22,9 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   is shaped like a key. Failure reasons leave out the same parts, and those of a value `launch`
   records. A lock that holds such a key shows its server once, as a low `server.transport.changed`;
   accept it in `review`, and rotate the key.
+- **Every address in a value that lists several is read on its own.** An argument, or a value
+  `launch` records, that joins addresses with `,` or `|`, as `GOPROXY` does, has the password,
+  key and token taken out of each address in it, not only the first.
 
 ## [0.31.0] - 2026-12-18
 

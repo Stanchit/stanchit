@@ -76,7 +76,8 @@ check that cries wolf gets `|| true`'d into irrelevance within a week.
   userinfo, because that is where tokens routinely sit. A credential a config writes literally,
   in `args` (`--api-key KEY`, `-e GITHUB_TOKEN=...`, a connection string's password, a private
   key in PEM, a flag inside a script such as `sh -c "... --api-key KEY"`), in a value `launch`
-  records (`JAVA_TOOL_OPTIONS=... -Dhttps.proxyPassword=...`), in a `command` written as a whole
+  records (`JAVA_TOOL_OPTIONS=... -Dhttps.proxyPassword=...`, or any of the addresses a value lists
+  with `,` or `|`, as `GOPROXY` does), in a `command` written as a whole
   command line, in `cwd`, or in a URL as a path segment that is a key (sixteen or more letters and
   digits, though not a commit or branch on a code host or after `raw`, `blob` or `tree`;
   `fc-<key>`; padded base64), a path parameter, or its only user (anything but a login: `git@`,

@@ -495,6 +495,16 @@ function redactJson(text: string): string | undefined {
   return changed ? JSON.stringify(result) : undefined;
 }
 
+/*
+ * Where one address ends and the next starts in a value that lists them, as GOPROXY does with `,`
+ * and `|` (`https://proxy.golang.org,https://ci:<password>@goproxy.corp|direct`). Read as one URL,
+ * the first address's host ran to the next `/`, so every address after it kept its password, in a
+ * value `launch` records. Found in an audit. Split only where an address starts, so a comma in a
+ * query, a name or a list of hosts (`NO_PROXY=localhost,.corp`) stays where it is. Linear: neither
+ * separator is in the class the lookahead scans.
+ */
+const ADDRESS_LIST = /([,|])(?=[a-z][a-z0-9+.-]*:\/\/)/i;
+
 /**
  * Everything that can hide a credential inside one string, in the order that keeps the rest readable.
  *
@@ -513,6 +523,9 @@ function redactText(text: string): string {
   if (header !== undefined) return header;
   // Several words are read one at a time, but not JSON, nor a certificate: each is one value.
   if (wordsOf(text).length > 1 && !parsesAsJson(text) && !PEM_BLOCK.test(text)) return redactWords(text);
+  // Several addresses in one value are read one at a time too: see ADDRESS_LIST.
+  const listed = text.split(ADDRESS_LIST);
+  if (listed.length > 1) return listed.map((piece, index) => (index % 2 === 1 ? piece : redactText(piece))).join("");
   return redactSchemes(redactPowerShellEnv(redactFormats(redactPairs(redactOracle(redactUrl(text))))));
 }
 

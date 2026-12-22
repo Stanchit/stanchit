@@ -608,3 +608,26 @@ describe("a token as the URL's user", () => {
     expect(redactArgs([`https://ci:${PASSWORD}@goproxy.acme.example/`])).toEqual([`https://ci:${REDACTED}@goproxy.acme.example/`]);
   });
 });
+
+/*
+ * Found in the same audit: a value that lists addresses, as GOPROXY does with `,` and `|`, was read
+ * as one URL, so the password of every address after the first was kept, in a value `launch` records.
+ */
+describe("a list of addresses in one value", () => {
+  it.each([
+    ["joined by commas", `https://proxy.golang.org,https://ci:${PASSWORD}@goproxy.acme.example/`, `https://proxy.golang.org,https://ci:${REDACTED}@goproxy.acme.example/`],
+    ["joined by pipes", `https://proxy.golang.org|https://ci:${PASSWORD}@goproxy.acme.example/|direct`, `https://proxy.golang.org|https://ci:${REDACTED}@goproxy.acme.example/|direct`],
+    ["after a keyword", `direct,https://ci:${PASSWORD}@goproxy.acme.example/`, `direct,https://ci:${REDACTED}@goproxy.acme.example/`],
+    ["a key in a later address's path", `https://pypi.org/simple,https://dl.cloudsmith.io/${MIXED_16}/acme/python/simple/`, `https://pypi.org/simple,https://dl.cloudsmith.io/${REDACTED}/acme/python/simple/`],
+  ])("%s", (_shape, written, locked) => {
+    expect(redactArgs([written])).toEqual([locked]);
+    expect(redactArgs([locked])).toEqual([locked]);
+  });
+
+  it.each(["localhost,127.0.0.1,.acme.example", "https://proxy.golang.org,direct", "https://proxy.golang.org|https://goproxy.acme.example|off", "https://h.acme.example/x?ids=1,2&next=https://a.acme.example"])(
+    "leaves %s alone",
+    (written) => {
+      expect(redactArgs([written])).toEqual([written]);
+    },
+  );
+});
