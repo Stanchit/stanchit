@@ -77,9 +77,12 @@ check that cries wolf gets `|| true`'d into irrelevance within a week.
   in `args` (`--api-key KEY`, `-e GITHUB_TOKEN=...`, a connection string's password, a private
   key in PEM, a flag inside a script such as `sh -c "... --api-key KEY"`), in a value `launch`
   records (`JAVA_TOOL_OPTIONS=... -Dhttps.proxyPassword=...`), in a `command` written as a whole
-  command line, in `cwd`, or as a segment (`fc-<key>`, padded base64) or path parameter of a URL,
-  is replaced with `REDACTED`, and `init`, `check` and `push` say so; a `${VAR}` placeholder is
-  kept as written. Only the value is replaced: it ends where a shell would end it, so in
+  command line, in `cwd`, or in a URL as a path segment that is a key (sixteen or more letters and
+  digits, though not a commit or branch on a code host or after `raw`, `blob` or `tree`;
+  `fc-<key>`; padded base64), a path parameter, or its only user (anything but a login: `git@`,
+  `oauth2@`, or a plain name over SSH, to a database or on a code host), is replaced with
+  `REDACTED`, and `init`, `check` and `push` say so; a `${VAR}` placeholder is kept as written.
+  Only the value is replaced: it ends where a shell would end it, so in
   `API_KEY=x;curl a` the command after the `;` stays in the lock and is compared. A lock written before a release that leaves out more shows that server once,
   as a low `server.transport.changed` saying the lock holds a credential; accepting it in
   `review` takes the credential out of the file, and the credential should be rotated. The rules, and why they err toward leaving a value

@@ -107,12 +107,40 @@ const ONLY_PLACEHOLDER = /^(?:\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*)$/;
 function looksRandom(value: string): boolean {
   if (value.length < 32 || !/^[A-Za-z0-9_-]+$/.test(value)) return false;
   if (!/[a-z]/.test(value) || !/[A-Z]/.test(value) || !/[0-9]/.test(value)) return false;
+  return classSwitches(value) >= value.length / 3;
+}
+
+/** How many times a value changes between lower case, upper case, digits and anything else, from one character to the next. */
+function classSwitches(value: string): number {
   const kind = (character: string) => (/[a-z]/.test(character) ? 0 : /[A-Z]/.test(character) ? 1 : /[0-9]/.test(character) ? 2 : 3);
   let switches = 0;
   for (let index = 1; index < value.length; index += 1) {
     if (kind(value[index] ?? "") !== kind(value[index - 1] ?? "")) switches += 1;
   }
-  return switches >= value.length / 3;
+  return switches;
+}
+
+/**
+ * A key where an address puts one, in a path segment or as its user: sixteen characters or more of
+ * letters and digits, with both.
+ *
+ * looksRandom asks for 32 characters and all three classes, which is right for a value with no
+ * name and no place to say what it is. An address is such a place. Package indexes and hosted
+ * servers put a key in the path at 16 to 31 characters (a Cloudsmith entitlement token is 16), in
+ * one case or both, and a lone user is a forge's or an index's token as often as a login; each of
+ * those was kept, in `args`, a remote `url` and a recorded `PIP_INDEX_URL`. Found in an audit.
+ *
+ * What it must leave alone is a name or a version, and those are words and numbers joined by `-`,
+ * `_` or `.` (`release-2026-12-01`, `manylinux2014_x86_64`, `pkg-1.2.3.tgz`). A dot is never in a
+ * key here. One with a `-` or `_` counts only when, those left out, it switches between upper case,
+ * lower case and digits on a third of its characters, as a random string does and a run of words
+ * and numbers does not.
+ */
+function keyLike(value: string): boolean {
+  if (value.length < 16 || !/^[A-Za-z0-9_-]+$/.test(value) || !/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) return false;
+  if (/^[A-Za-z0-9]+$/.test(value)) return true;
+  const alphanumeric = value.replace(/[-_]/g, "");
+  return classSwitches(alphanumeric) >= alphanumeric.length / 3;
 }
 
 /** `decodeURIComponent`, for a check: a malformed escape is just text. */
@@ -195,29 +223,70 @@ const CODE_HOSTS = new Set([
   "deno.land",
 ]);
 
+/** Whether an address's host, as `host[:port]`, is one of CODE_HOSTS. */
+function isCodeHost(host: string): boolean {
+  return CODE_HOSTS.has(hostName(host));
+}
+
+/**
+ * How redactPath reads the path of an address, by its scheme (`https`, `file:`, any case) and its
+ * `host[:port]`: whether it is on a code host, and whether it is a path on a disk.
+ */
+export function pathOptions(scheme: string, host: string): PathOptions {
+  return { contentAddressed: isCodeHost(host), onDisk: /^file:?(?:\/\/)?$/i.test(scheme) };
+}
+
 /** A login name, as an address's userinfo carries one: `git@`, `alice@`, `postgres:`. */
 const LOGIN = /^[a-z_][a-z0-9._-]{0,31}$/;
+
+/*
+ * User names a forge, a registry or a protocol writes into an address on purpose, which say how
+ * the credential is to be read and are never the credential: `git@` over SSH, GitLab's `oauth2:`
+ * and `gitlab-ci-token:`, GitHub's `x-access-token:` and `x-oauth-basic`, Bitbucket's
+ * `x-token-auth:`, CodeArtifact's `aws:`, PyPI's `__token__:`, and FTP's `anonymous` and `ftp`.
+ */
+const KNOWN_LOGINS = new Set(["git", "oauth2", "gitlab-ci-token", "x-access-token", "x-oauth-basic", "x-token-auth", "aws", "__token__", "anonymous", "ftp"]);
+
+/*
+ * Schemes whose user is always a login, because the protocol takes no key in its place: SSH, and
+ * the databases, whose password follows a `:` (`postgres://app@db/app`). Over HTTP, AMQP and Redis
+ * a lone user is a key as often as not.
+ */
+const LOGIN_SCHEMES = new Set(["ssh", "git+ssh", "ssh+git", "sftp", "postgres", "postgresql", "mysql", "mariadb", "mongodb", "mongodb+srv", "sqlserver", "mssql", "cockroachdb", "clickhouse"]);
+
+/** Where a user name was written: the scheme, lower case without its `:`, and the `host[:port]`. */
+interface Address {
+  scheme: string;
+  host: string;
+}
 
 /**
  * Whether the user name in an address is itself the credential.
  *
  * Beside a password it is a login (`root:` in `mysql://root:pw@`) and stays, unless it is too
- * random to be one. On its own it is the credential as often as not: `https://<token>@host/...` is
- * how a forge token goes into a clone URL, and `amqp://<key>@host` how some brokers take a key. So
- * alone it stays only when it is a plain lower-case login like `git` or `alice`.
+ * random to be one or shaped like a key (GitHub's `<token>:x-oauth-basic@`). On its own it is the
+ * credential as often as not: `https://<token>@host/...` is how a forge token goes into a clone
+ * URL, a package index's into an index URL, and `amqp://<key>@host` how some brokers take a key.
+ * Reading any lower-case name as a login kept a lower-case token there, and half of every
+ * 32-character hex key. So alone it stays only when it is a name a service gives out (`git`,
+ * `oauth2`), or a plain login where a lone user cannot be the key: on a scheme that takes none
+ * there, or on a code host, whose tokens have an issuer's format (`alice@bitbucket.org`).
  */
-function secretUser(user: string, withPassword: boolean): boolean {
+function secretUser(user: string, withPassword: boolean, address: Address): boolean {
   if (user === "" || user === REDACTED || PLACEHOLDER.test(user)) return false;
-  return withPassword ? looksRandom(user) : !LOGIN.test(user);
+  if (withPassword) return looksRandom(user) || keyLike(user);
+  if (KNOWN_LOGINS.has(user)) return false;
+  if (!LOGIN.test(user) || keyLike(user)) return true;
+  return !LOGIN_SCHEMES.has(address.scheme) && !isCodeHost(address.host);
 }
 
 /** The userinfo of an address, its password and any user name that is a credential replaced. */
-function redactUserinfo(userinfo: string): string {
+function redactUserinfo(userinfo: string, address: Address): string {
   const colon = userinfo.indexOf(":");
-  if (colon < 0) return secretUser(decoded(userinfo), false) ? REDACTED : userinfo;
+  if (colon < 0) return secretUser(decoded(userinfo), false, address) ? REDACTED : userinfo;
   const user = userinfo.slice(0, colon);
   const password = userinfo.slice(colon + 1);
-  const keptUser = secretUser(decoded(user), true) ? REDACTED : user;
+  const keptUser = secretUser(decoded(user), true, address) ? REDACTED : user;
   const keptPassword = password === "" || PLACEHOLDER.test(decoded(password)) ? password : REDACTED;
   return `${keptUser}:${keptPassword}`;
 }
@@ -285,8 +354,9 @@ function hostName(host: string): string {
 function redactUrlText(value: string): string {
   const parts = splitUrl(value);
   if (!parts) return redactPairs(value);
-  const userinfo = parts.userinfo === undefined ? "" : `${redactUserinfo(parts.userinfo)}@`;
-  const path = redactPath(parts.path, { contentAddressed: CODE_HOSTS.has(hostName(parts.host)) });
+  const address = { scheme: parts.scheme.slice(0, -"://".length).toLowerCase(), host: parts.host };
+  const userinfo = parts.userinfo === undefined ? "" : `${redactUserinfo(parts.userinfo, address)}@`;
+  const path = redactPath(parts.path, pathOptions(parts.scheme, parts.host));
   return `${parts.scheme}${userinfo}${parts.host}${path}${redactPairs(parts.query)}${redactPairs(parts.fragment)}`;
 }
 
@@ -312,7 +382,7 @@ function redactUrl(value: string): string {
     url.password = REDACTED;
     changed = true;
   }
-  if (secretUser(decoded(url.username), url.password !== "")) {
+  if (secretUser(decoded(url.username), url.password !== "", { scheme: url.protocol.slice(0, -1).toLowerCase(), host: url.hostname })) {
     url.username = REDACTED;
     changed = true;
   }
@@ -324,7 +394,7 @@ function redactUrl(value: string): string {
       changed = true;
     }
   }
-  const path = redactPath(url.pathname, { contentAddressed: CODE_HOSTS.has(url.hostname.toLowerCase()) });
+  const path = redactPath(url.pathname, pathOptions(url.protocol, url.hostname));
   if (path !== url.pathname) {
     url.pathname = path;
     changed = true;
@@ -810,13 +880,24 @@ export function redactCwd(cwd: string): string {
 const REVISION_WORDS = new Set(["raw", "blob", "blobs", "tree", "trees", "commit", "commits", "archive", "src", "+"]);
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
 
+/** How redactPath reads a path: see pathOptions. */
+export interface PathOptions {
+  /** On a code host, where a segment shaped like a key is the commit, branch or gist being fetched. */
+  contentAddressed?: boolean;
+  /**
+   * A `file:` URL's, which is a path on a disk, read as a cwd is: a long name of letters and digits
+   * there is a temporary or cache directory (macOS's `/var/folders/<id>/T/`), not a key.
+   */
+  onDisk?: boolean;
+}
+
 /**
  * A URL path with any segment that is a credential replaced, for hosted servers whose address
  * embeds the key (`https://host/api/<token>/mcp`) or a path parameter that carries one
  * (`/mcp;token=...`). The rest of the path stays, so a server that moves to a different path or
  * host is still drift.
  */
-export function redactPath(pathname: string, options: { contentAddressed?: boolean } = {}): string {
+export function redactPath(pathname: string, options: PathOptions = {}): string {
   let revisionPath = false;
   return pathname
     .split("/")
@@ -833,15 +914,22 @@ export function redactPath(pathname: string, options: { contentAddressed?: boole
       const keyShaped = (text: string) => !options.contentAddressed && (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text) || /^[0-9a-f]{32,}$/i.test(text));
       if (!commit && keyShaped(segment)) return REDACTED;
       /*
+       * A shorter key, of letters and digits (keyLike). Not on a code host, nor after a word that
+       * says a revision comes next, where a branch or a tag is named like one
+       * (`release2024candidate1`) and is the version being run, nor on a disk.
+       */
+      const plain = decoded(segment);
+      const shortKey = (text: string) => !options.contentAddressed && !options.onDisk && !afterRevisionWord && keyLike(text);
+      if (shortKey(plain)) return REDACTED;
+      /*
        * The same behind an issuer's short prefix. Firecrawl documents its hosted server as
        * `https://mcp.firecrawl.dev/{FIRECRAWL_API_KEY}/v2/mcp`, and its keys are `fc-` and 32 hex
        * characters, which is neither all hex nor random by the rules above, so the key was kept.
        * Only what follows the prefix is read, by the same rules: `my-server` and `v2` are not keys.
        */
       const prefixed = /^[A-Za-z][A-Za-z0-9]{0,11}[-_](.+)$/.exec(segment)?.[1];
-      if (prefixed !== undefined && (looksRandom(prefixed) || keyShaped(prefixed))) return REDACTED;
+      if (prefixed !== undefined && (looksRandom(prefixed) || keyShaped(prefixed) || shortKey(prefixed))) return REDACTED;
       // Base64 with its padding: no name a path is built from ends in `=`, and a key often does.
-      const plain = decoded(segment);
       if (/^[A-Za-z0-9+_-]{16,}={1,2}$/.test(plain) && /[a-z]/.test(plain) && /[A-Z]/.test(plain)) return REDACTED;
       return redactFormats(redactPairs(segment));
     })

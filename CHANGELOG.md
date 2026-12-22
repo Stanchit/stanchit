@@ -10,7 +10,18 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+
+- **A key in a URL's path, or a token as its user, is left out of `mcp.lock` and the reading `push`
+  sends.** A path segment of sixteen or more letters and digits is replaced with `REDACTED` wherever
+  a URL is recorded: a stdio server's arguments, a remote server's address, and a value `launch`
+  records, such as `PIP_INDEX_URL`. A commit or branch on a code host, or after `raw`, `blob` or
+  `tree`, is kept, and so is a name or a version written with `-`, `_` or `.`. A URL's only user is
+  kept only when it is a login: a name a service gives out (`git`, `oauth2`, `x-access-token`), or a
+  plain name over SSH, to a database or on a code host. A user beside a password is replaced when it
+  is shaped like a key. Failure reasons leave out the same parts, and those of a value `launch`
+  records. A lock that holds such a key shows its server once, as a low `server.transport.changed`;
+  accept it in `review`, and rotate the key.
 
 ## [0.31.0] - 2026-12-18
 

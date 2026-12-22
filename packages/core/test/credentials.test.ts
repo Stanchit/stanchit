@@ -518,3 +518,93 @@ describe("a credential's value, ended where a shell ends it", () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 });
+
+/*
+ * Token-shaped values are built at run time and never written whole: a literal one in this
+ * repository is what GitHub's push protection refused once.
+ */
+const joined = (...parts: string[]) => parts.join("");
+const MIXED_16 = joined("Ab3d", "Ef6h", "Ij9k", "Lm2n");
+const MIXED_20 = joined("Zq8x", "T3vN", "w7Kd", "2Lp9", "Rf4H");
+const MIXED_24 = joined("Qw3r", "Ty7u", "Io2p", "As5d", "Fg8h", "Jk1l");
+const LOWER_21 = joined("t0k3n", "abcdefghij", "klmnop");
+const HEX_32 = joined("a1b2c3d4", "e5f60718", "293a4b5c", "6d7e8f90");
+const HEX_40 = joined(HEX_32, "1a2b3c4d");
+const PASSWORD = joined("S3cret", "Passw0rd");
+
+/*
+ * Found in an audit: a key in a URL's path was replaced only when it was 32 characters or more and
+ * random by looksRandom's rule, hex, a UUID, behind a short prefix, or padded base64. A package
+ * index's entitlement token (`https://dl.cloudsmith.io/<token>/acme/...`, 16 characters) and a
+ * hosted server's 16 to 31-character key were none of those, so they went into mcp.lock in `args`,
+ * in a remote `url` and in a recorded `PIP_INDEX_URL`, and from there into the reading `push` sends.
+ */
+describe("a key in a URL path shorter than 32 characters", () => {
+  it.each([
+    ["a package index's entitlement token", `https://dl.cloudsmith.io/${MIXED_16}/acme/internal/python/simple/`, `https://dl.cloudsmith.io/${REDACTED}/acme/internal/python/simple/`],
+    ["a hosted server's key", `https://mcp.acme.example/${MIXED_20}/mcp`, `https://mcp.acme.example/${REDACTED}/mcp`],
+    ["a webhook's last segment", `https://hooks.acme.example/services/T0001/B0001/${MIXED_24}`, `https://hooks.acme.example/services/T0001/B0001/${REDACTED}`],
+    ["a lower-case key", `https://mcp.acme.example/k/${LOWER_21}/sse`, `https://mcp.acme.example/k/${REDACTED}/sse`],
+    ["a key with a dash in it", `https://mcp.acme.example/${joined("aB3x9K", "-", "dQwE7zLm2N")}/mcp`, `https://mcp.acme.example/${REDACTED}/mcp`],
+    ["a lower-case key behind a prefix", `https://mcp.acme.example/key_${LOWER_21}/mcp`, `https://mcp.acme.example/${REDACTED}/mcp`],
+  ])("%s", (_shape, written, locked) => {
+    expect(redactArgs(["--index-url", written])).toEqual(["--index-url", locked]);
+    expect(sanitizeUrl(written)).toBe(locked);
+    expect(redactArgs([locked])).toEqual([locked]);
+  });
+
+  /*
+   * What the rule must still leave alone: a name or a version in a path is words and numbers,
+   * joined by a dash, an underscore or a dot, and changing one is drift the lock has to show.
+   */
+  it.each([
+    "https://pypi.org/simple/mcp-server-fetch/",
+    "https://registry.npmjs.org/@modelcontextprotocol/server-filesystem/-/server-filesystem-2025.8.21.tgz",
+    "https://proxy.golang.org/github.com/acme/mcp-server/@v/v0.0.0-20241222153012-1f2e3d4c5b6a.zip",
+    "https://download.acme.example/wheels/manylinux2014_x86_64/",
+    "https://mcp.acme.example/web3-mcp-server-v2-beta1/sse",
+    "https://mcp.acme.example/node20-alpine3-slim-bookworm/mcp",
+    "https://mcp.acme.example/release-2026-12-01/mcp",
+    "https://docs.acme.example/guides/ModelContextProtocolOverview",
+    "https://cdn.acme.example/releases/20261222153012/server.js",
+    "https://raw.githubusercontent.com/acme/srv/release2024candidate1/server.ts",
+    "https://git.acme-corp.example/acme/srv/raw/branch/release2024candidate1/server.py",
+    // A path on a disk, read as a cwd is: macOS gives each user a temporary folder named like this.
+    `file:///private/var/folders/gq/${joined("fyc9qlcd13", "vdt6k3gx5p", "859c0000gn")}/T/market`,
+  ])("leaves %s alone", (written) => {
+    expect(redactArgs([written])).toEqual([written]);
+    expect(sanitizeUrl(written)).toBe(written);
+  });
+});
+
+/*
+ * Found in the same audit: an address's only user was kept whenever it looked like a login, lower
+ * case and up to 32 characters, so a lower-case token written there (`https://<token>@pypi.acme...`,
+ * as package indexes and forges take one) was kept, and so was half of every 32-character hex key.
+ * Beside a password, a user that was hex was kept too, as GitHub's `<token>:x-oauth-basic@` writes it.
+ */
+describe("a token as the URL's user", () => {
+  it.each([
+    ["a lower-case token", `https://${LOWER_21}@pypi.acme.example/simple`, `https://${REDACTED}@pypi.acme.example/simple`],
+    ["a short lower-case token", `https://${joined("abc", "123", "def")}@npm.acme.example/`, `https://${REDACTED}@npm.acme.example/`],
+    ["32 hex characters", `https://${HEX_32}@o1.ingest.acme.example/2`, `https://${REDACTED}@o1.ingest.acme.example/2`],
+    ["a hex token beside a password", `https://${HEX_40}:x-oauth-basic@github.com/acme/x.git`, `https://${REDACTED}:${REDACTED}@github.com/acme/x.git`],
+    ["a token beside a password", `https://${MIXED_20}:x@git.acme.example/acme/x.git`, `https://${REDACTED}:${REDACTED}@git.acme.example/acme/x.git`],
+  ])("%s", (_shape, written, locked) => {
+    expect(redactArgs([written])).toEqual([locked]);
+    expect(redactArgs([locked])).toEqual([locked]);
+  });
+
+  it.each([
+    [["ssh://git@github.com/org/repo.git", "https://git@git.acme.example/acme/x.git", "https://oauth2@gitlab.acme.example/acme/x.git"]],
+    [["https://alice@bitbucket.org/acme/x.git", "postgres://app@db.internal:5432/app", "mysql://reporting@db.acme.example:3306/app"]],
+    [["ssh://deploy@build.acme.example/srv/mcp", "sftp://alice@files.acme.example/drop", "postgres://app_user_2024_prod@db.internal/app"]],
+  ])("keeps a login: %j", (written) => {
+    expect(redactArgs(written)).toEqual(written);
+  });
+
+  it("keeps the login beside a password, and takes the password out", () => {
+    expect(redactArgs([`https://__token__:${PASSWORD}@upload.pypi.org/legacy/`])).toEqual([`https://__token__:${REDACTED}@upload.pypi.org/legacy/`]);
+    expect(redactArgs([`https://ci:${PASSWORD}@goproxy.acme.example/`])).toEqual([`https://ci:${REDACTED}@goproxy.acme.example/`]);
+  });
+});

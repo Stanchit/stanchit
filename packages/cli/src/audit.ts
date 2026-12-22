@@ -1109,6 +1109,9 @@ export function withoutSecrets(reason: string, server: ConfiguredServer): string
   if (transport.type === "stdio") {
     for (const [name, value] of Object.entries(transport.env)) {
       if (isCredentialName(name) || (value.length >= 16 && !/[\s/\\]/.test(value))) secrets.push(value);
+      // A credential inside a value, as the launch record leaves it out: a key in a package index's address.
+      const kept = redactArgs([value])[0];
+      if (kept !== undefined && kept !== value) secrets.push(...replacedParts(value, kept));
     }
     // A credential written into the arguments themselves, which the lock leaves out (redactArgs).
     const redacted = redactArgs(transport.args);
