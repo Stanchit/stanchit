@@ -14,7 +14,7 @@ import { digest, reseal, sanitizeUrl, toJson, type SteeringSignal } from "@stanc
 import { MAX_ARTIFACT_BYTES, readRegularFile, readRegularFileSync } from "../lock/files";
 import { locateIgnoringCase, severalReason } from "../lib/case-paths";
 import type { JsonObject, LockedMarketplaceSource, LockedPlugin, LockedPluginMarketplace, LockedPluginOrigin, LockedPluginSource, LockedPluginWhence } from "../lock/types";
-import { MARKETPLACE_ENTRY_FILE } from "@stanchit/core";
+import { MARKETPLACE_ENTRY_FILE, redactCommand, redactCwd } from "@stanchit/core";
 import { own } from "../lib/own";
 import { zipEntries } from "./archives";
 import { fetchCommit, listTree, loadFiles, MAX_MARKETPLACE_BYTES, readPath, scratchRepository, type GitOptions, type ListedEntry, type Scratch } from "./git";
@@ -462,16 +462,40 @@ async function walk(dir: string): Promise<TreeEntry[]> {
   return entries;
 }
 
-/** The entry source, as an acknowledgement records it: where it points, never what that resolved to. */
+/** A value that is an address, with a scheme: `https://`, `git+ssh://`. */
+const ADDRESS = /^\s*[a-z][a-z0-9+.-]*:\/\//i;
+
+/**
+ * The entry source, as an acknowledgement records it: where it points, never what that resolved to,
+ * with what the lock leaves out of a server's address and command left out of it.
+ *
+ * The record is `whence.origin`, which `init --allow-unreachable` and `review` write into
+ * `mcp.lock`'s `unaudited`, and `push` sends. Only `url` was read as an address, so a `registry`, a
+ * URL given as a `package` or as the source itself, and Devin's string entry kept the userinfo and
+ * query a token is written into, and a `command` source kept its arguments. Found in an audit.
+ */
 export function whereOf(source: unknown): JsonObject | undefined {
-  if (typeof source === "string") return { source };
+  if (typeof source === "string") return { source: sourceText(source) };
   if (!isObject(source)) return undefined;
   const kept: JsonObject = {};
   for (const key of ["source", "repo", "url", "path", "ref", "sha", "package", "version", "registry", "sha256", "command", "timeout", "mode"]) {
     const value = source[key];
-    if (typeof value === "string" || typeof value === "number") kept[key] = key === "url" && typeof value === "string" ? sanitizeUrl(value) : value;
+    if (typeof value === "number") kept[key] = value;
+    else if (typeof value === "string") kept[key] = key === "command" ? redactCommand(value) : key === "url" || ADDRESS.test(value) ? sanitizeUrl(value) : value;
   }
   return kept;
+}
+
+/**
+ * A string source: a relative path or `owner/repo` as written, and an address as sanitizeUrl leaves
+ * one. Devin's `<address>#<directory>` keeps its directory, read as a cwd is, since which directory
+ * of the repository is part of where the plugin comes from.
+ */
+function sourceText(source: string): string {
+  if (!ADDRESS.test(source)) return source;
+  const text = source.trim();
+  const hash = text.indexOf("#");
+  return hash < 0 ? sanitizeUrl(text) : `${sanitizeUrl(text.slice(0, hash))}#${redactCwd(text.slice(hash + 1))}`;
 }
 
 export interface Fetched {
@@ -578,7 +602,8 @@ export async function fetchSource(source: unknown, marketplace: Marketplace, fet
     }
     case "command":
       throw new Unpinned(
-        `has a command source: each machine runs ${JSON.stringify(str(source["command"]) ?? "")} to produce the plugin, so there is nothing fixed to pin. stanchit never runs it`,
+        // Quoted as the lock records it (whereOf): the reason is printed, posted and sent by `push`.
+        `has a command source: each machine runs ${JSON.stringify(redactCommand(str(source["command"]) ?? ""))} to produce the plugin, so there is nothing fixed to pin. stanchit never runs it`,
       );
     default:
       throw new Unpinned(`has a source of type ${JSON.stringify(type)}, which no client this tool knows reads`);

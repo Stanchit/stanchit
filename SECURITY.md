@@ -24,7 +24,8 @@ together, and you are credited unless you ask otherwise.
 - **Credential material reaching the lock.** `mcp.lock` is committed. Environment values,
   headers, query strings and OAuth tokens are supposed to be reduced to names before they are
   written, and a credential a config writes literally, in `command`, `args` or `cwd`, in an
-  environment value `launch` records, or in a URL's path or userinfo, is supposed to be replaced; a path that lands a value in the file is a vulnerability, not a
+  environment value `launch` records, or in a URL's path or userinfo, is supposed to be replaced,
+  and so is one in a plugin's source as `unaudited` records it; a path that lands a value in the file is a vulnerability, not a
   formatting bug. So is one that lands it in the reading `push` sends, which is the same data.
 - **A private package's name reaching OSV.dev.** `check` and `review` send a package's name and
   version to `api.osv.dev` only for a release that run read from the public registry, or for an

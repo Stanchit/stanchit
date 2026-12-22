@@ -45,6 +45,26 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   change. Other text is still hashed with CRLF read as LF. A lock that holds such a script with CRLF
   reports it changed at the next `check`, until `review` records it as it is; the lock format and
   `lockfileVersion` are unchanged.
+- **A key in a URL's path, or a token as its user, is left out of `mcp.lock` and the reading `push`
+  sends.** A path segment of sixteen or more letters and digits is replaced with `REDACTED` wherever
+  a URL is recorded: a stdio server's arguments, a remote server's address, and a value `launch`
+  records, such as `PIP_INDEX_URL`. A commit or branch on a code host, or after `raw`, `blob` or
+  `tree`, is kept, and so is a name or a version written with `-`, `_` or `.`. A URL's only user is
+  kept only when it is a login: a name a service gives out (`git`, `oauth2`, `x-access-token`), or a
+  plain name over SSH, to a database or on a code host. A user beside a password is replaced when it
+  is shaped like a key. Failure reasons leave out the same parts, and those of a value `launch`
+  records. A lock that holds such a key shows its server once, as a low `server.transport.changed`;
+  accept it in `review`, and rotate the key.
+- **Every address in a value that lists several is read on its own.** An argument, or a value
+  `launch` records, that joins addresses with `,` or `|`, as `GOPROXY` does, has the password,
+  key and token taken out of each address in it, not only the first.
+- **A plugin that can't be pinned is recorded without the credentials in its source.** The source
+  `mcp.lock` records for it in `unaudited`, which `push` sends, loses the userinfo, query and
+  fragment of every address in it (a `registry`, a `package` or a string source given as an
+  address, and a Devin entry written as one), as `url` already did, and a `command` source has its
+  credentials replaced with `REDACTED`, as a server's command does. The reason given for a `command`
+  source quotes it the same way. A lock that agreed to leave such a plugin unaudited with a
+  credential in its source asks for that agreement again.
 
 ## [0.31.0] - 2026-12-18
 
