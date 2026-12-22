@@ -26,6 +26,9 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   pin while the command as written is the same, as when the command takes the package from a
   variable, `check` now reports `server.artifact.changed` at high severity, naming both packages.
   A command that changed as well is reported by `server.transport.changed`, as before.
+- **A file named `__proto__` is pinned like any other.** A preload a server loads from a file of that
+  name is now recorded in `launch.files` and compared, and survives the lock being written and read
+  back, as a plugin's file of that name now does too, so its plugin's stored digest still matches.
 
 ## [0.31.0] - 2026-12-18
 
