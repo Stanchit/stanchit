@@ -437,8 +437,13 @@ export function purlOf(provenance: LockedProvenance): string | undefined {
         : `pkg:pypi/${encodeURIComponent(provenance.name.toLowerCase().replace(/_/g, "-"))}@${encodeURIComponent(provenance.version)}`;
     case "oci": {
       if (provenance.integrity === undefined || !/^sha256:[a-f0-9]{64}$/.test(provenance.integrity)) return undefined;
-      // A tag in the last segment is not part of the repository; a port in the first one is.
-      const repository = provenance.name.replace(/@.*$/, "").replace(/:[^/:]*$/, "");
+      // A digest or a tag is not part of the repository; a port in the first segment is. Sliced
+      // rather than matched: the name is the lock's, and a pattern over it can be made to backtrack.
+      const at = provenance.name.indexOf("@");
+      const untagged = at === -1 ? provenance.name : provenance.name.slice(0, at);
+      const slash = untagged.lastIndexOf("/");
+      const colon = untagged.indexOf(":", slash + 1);
+      const repository = colon === -1 ? untagged : untagged.slice(0, colon);
       const name = repository.slice(repository.lastIndexOf("/") + 1).toLowerCase();
       if (name === "") return undefined;
       return `pkg:oci/${encodeURIComponent(name)}@${encodeURIComponent(provenance.integrity)}?repository_url=${encodeURIComponent(repository).replace(/%2F/g, "/")}`;

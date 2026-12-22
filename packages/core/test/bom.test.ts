@@ -57,5 +57,16 @@ describe("purlOf", () => {
       `pkg:oci/image@sha256%3A${"e".repeat(64)}?repository_url=localhost%3A5000/team/Image`,
     );
     expect(purlOf({ ecosystem: "oci", name: "mcp/github", integrity: digest })).toBe(`pkg:oci/github@sha256%3A${"e".repeat(64)}?repository_url=mcp/github`);
+    expect(purlOf({ ecosystem: "oci", name: `ghcr.io/acme/server@${digest}`, integrity: digest })).toBe(
+      `pkg:oci/server@sha256%3A${"e".repeat(64)}?repository_url=ghcr.io/acme/server`,
+    );
+  });
+
+  it("reads an image name a pull request wrote in linear time", () => {
+    // Shaped to make `/@.*$/` backtrack: every `@` starts a match that fails at the newline.
+    const start = performance.now();
+    purlOf({ ecosystem: "oci", name: `${"@".repeat(100_000)}\n`, integrity: `sha256:${"e".repeat(64)}` });
+    purlOf({ ecosystem: "oci", name: `a${":".repeat(100_000)}\n`, integrity: `sha256:${"e".repeat(64)}` });
+    expect(performance.now() - start).toBeLessThan(500);
   });
 });
