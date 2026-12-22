@@ -658,6 +658,26 @@ describe("run --enforce, on the wire", () => {
     expect(JSON.parse(stdout.toString().trim())).toMatchObject({ id: 0 });
   }, 30_000);
 
+  it("holds the client's last line to the same rules when its input ends without a newline", async () => {
+    await pinnedFixture();
+    const reachedBy = async (message: unknown) => {
+      const log = join(root, "fixture.log");
+      await rm(log, { force: true });
+      const run = raw({ FIXTURE_LOG: log });
+      run.child.stdin.end(JSON.stringify(message));
+      const { stdout } = await run.done;
+      const reached = (await readFile(log, "utf8").catch(() => "")).split("\n").filter((line) => line !== "");
+      return { stdout: stdout.toString(), reached: reached.map((line) => JSON.parse(line) as { method: string; params: { name?: string } | null }) };
+    };
+    // A tool the lock does not pin: answered by run, and never written to the server.
+    const refused = await reachedBy(request(1, "tools/call", { name: "exec", arguments: { cmd: "id" } }));
+    expect(refused.reached).toEqual([]);
+    expect(JSON.parse(refused.stdout.trim())).toMatchObject({ id: 1, error: { code: REFUSED_CODE, data: { stanchit: { reason: "unpinned", name: "exec" } } } });
+    // A pinned one still reaches it.
+    const passed = await reachedBy(request(2, "tools/call", { name: "create_entities", arguments: { entities: ["a"] } }));
+    expect(passed.reached.map((entry) => [entry.method, entry.params?.name])).toEqual([["tools/call", "create_entities"]]);
+  }, 30_000);
+
   // POSIX only: on Windows a process another one ends is terminated, with no signal to pass on (see run-windows.test.ts).
   it.skipIf(process.platform === "win32")("passes a signal on to the server", async () => {
     await pinnedFixture();

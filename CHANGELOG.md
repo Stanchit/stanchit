@@ -22,6 +22,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   request not for `registry.npmjs.org` to a proxy address with nothing behind it, so a dependency or
   a shrinkwrap entry that names a tarball elsewhere, a metadata service or anything else on the
   crawl host's network included, is not fetched, and the package is counted as unreachable.
+- **`run --enforce` holds the client's last message to the lock when it ends without a newline.**
+  What the client writes after its last newline, before its input closes, now goes through the
+  same filter as every other line: a call, get or read of something withheld is answered by `run`
+  and never reaches the server, and what passes is written to the server with a newline.
 
 ## [0.31.0] - 2026-12-18
 
