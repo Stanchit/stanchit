@@ -639,11 +639,20 @@ async function runEnforced(options: RunOptions, command: string, args: string[])
     (bytes) => relay.clientTooLong(bytes),
   );
   const onInput = (chunk: Buffer) => clientLines.push(chunk);
-  // The client closed its end: the server's stdin closes after the last whole line, and what was left without a newline.
+  /*
+   * The client closed its end: the server's stdin closes after the last whole line, and what was
+   * left without a newline. That last piece is a message like any other, and goes through the relay
+   * as one: a server reads a final line without its newline, so a call to a withheld tool sent that
+   * way would otherwise reach it. What passes is written with a newline, as every line is.
+   */
   const onInputEnd = () => {
     const { rest, tooLong } = clientLines.end();
     if (tooLong !== undefined) relay.clientTooLong(tooLong);
-    if (rest !== undefined && toServer.writable) toServer.write(rest);
+    if (rest !== undefined) {
+      const out = relay.fromClient(rest);
+      forward(toServer, out.toServer, input);
+      forward(output, out.toClient, input);
+    }
     toServer.end();
   };
   input.on("data", onInput);

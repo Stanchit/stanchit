@@ -191,8 +191,9 @@ ignores case: `.Cursor/mcp.json` is the file Cursor opens there, so it is read, 
 committed, on every filesystem, Linux CI's included. Two names for one file that differ only in
 case cannot both be checked out on macOS or Windows, and which one a checkout keeps is not the
 repository's to say, so neither is read and the audit is incomplete (exit 2) until one is gone. The
-same holds for the plugin settings below, Codex's and Devin's files, the agent and skill folders, and
-a local plugin's path. A config file in the project, and `mcp.lock`, is read only if it is a regular
+same holds for the plugin settings below, Codex's and Devin's files, the agent and skill folders,
+a local plugin's path, and the files in a plugin that define its MCP servers or the plugins Devin
+installs with it. A config file in the project, and `mcp.lock`, is read only if it is a regular
 file (a config file of at most 1 MB), and a symbolic link only while it stays in the project: one
 that leads out is reported and not read. A file named with `--config`, or a lock with `--lock`, is
 read where it is. When a JSON file does not parse, the reason gives a line and column and never
@@ -940,9 +941,13 @@ every message on as sent, except what the server declares to the model:
   MCP specification does not define, which the lock cannot pin, is left out.
 - The server's `instructions`, in its `initialize` or `server/discover` answer, are left out when
   they differ from the lock's.
-- A `tools/call`, `prompts/get` or `resources/read` of something withheld, or a call to a tool or
-  prompt the lock does not pin, is answered by `run` with a JSON-RPC error (`-32602`) and never
-  reaches the server.
+- A `tools/call`, `prompts/get`, `resources/read` or `completion/complete` of something withheld,
+  or a call, get or completion of a tool or prompt the lock does not pin, is answered by `run` with
+  a JSON-RPC error (`-32602`) and never reaches the server. A read is compared by its URI as sent
+  and in the form a server may read it in (scheme and host in any case, a percent-encoded letter or
+  digit, `.` and `..` segments), so another spelling of a withheld URI is refused too; while
+  anything is withheld, a read whose URI does not parse as one is refused unless the lock pins it as
+  sent.
 - An answer `run` cannot read in full is not passed on: one that is not JSON, names a top-level key
   twice, is over 32 MB, or does not match the specification. A list request waiting for it gets
   `-32603`.
@@ -1204,8 +1209,8 @@ links to its record on osv.dev, whose page links to its source.
 recorded by name only, and a URL loses its query string and `user:password`. A credential
 written literally (`--api-key sk-...`, `-e GITHUB_TOKEN=ghp_...`, a connection string's password,
 `--header "Authorization: Bearer ..."`, a key in JSON passed as an argument, a flag inside a script
-such as `sh -c "... --api-key ..."`, a private key in PEM, a key in a hosted server's URL path or
-query) is replaced with `REDACTED`, and `init`, `check` and `push` say which
+such as `sh -c "... --api-key ..."`, a private key in PEM, a key in a URL's path or query, a token
+as a URL's user) is replaced with `REDACTED`, and `init`, `check` and `push` say which
 server it was. Write it as `${VAR}` instead; the lock keeps the placeholder. If an
 earlier `mcp.lock` was committed with the key in it, rotate the key: taking it out of the file
 does not take it out of git history.
@@ -1331,7 +1336,14 @@ take differently (an unusual header, name or kind of entry, links included) is n
 reason names the entry. Archives are checked against the `sha256` their entry gives. An npm
 tarball's `integrity`, or an archive's `sha256`, that is not the one pinned while every file
 hashes the same is `plugin.source.changed`. A git remote that answers with a redirect is not
-fetched: give the address it redirects to. Text is hashed with CRLF read as LF. A token for a
+fetched: give the address it redirects to. Nor is one at a loopback, link-local or metadata
+address, in any spelling git, curl or ssh reads as one (`127.1`, `2130706433`, `0x7f000001`,
+`git@0:repo`, a bracketed IPv6 address), or one whose host could read differently to git than to
+this check: a backslash, a space, a second `@` or another character outside RFC 3986 before the
+path, a percent sign in the host (anywhere before the path in an `ssh://` URL, which git decodes
+first), or a host that is a number but not an address. Text is hashed with CRLF read as LF, except
+a script a shell runs (a `.sh` file, or one whose `#!` line names a shell), which is hashed as its
+bytes, since a shell reads a CR as part of the line. A token for a
 private repository comes from `GITHUB_TOKEN` or `GH_TOKEN` (github.com) or `GITLAB_TOKEN`
 (gitlab.com) and is sent only to that host; your own git credential helpers and SSH keys work as
 well. Nothing about a credential is written to the lock.
@@ -1348,14 +1360,15 @@ well. Nothing about a credential is written to the lock.
 | `plugin.added` | medium | Enabled in settings, not in the lock |
 | `plugin.removed` | low | In the lock, no longer enabled |
 | `plugin.source.changed` | high | The marketplace or the plugin's source points somewhere else, or its npm tarball or archive is not the one pinned though every file hashes the same |
-| `plugin.context.changed` | high | A file that reaches the model was added or changed: a skill, command, agent or output style |
-| `plugin.code.changed` | high | A file that runs or decides what runs was added or changed: a hook, an MCP or LSP definition, a manifest, the marketplace entry, and anywhere in the plugin a file whose name says it runs or decides what is installed (`.js`, `.py`, `.sh`, `.wasm`, `package.json`, `requirements.txt`, a `Dockerfile`), such as the code a plugin's own MCP server runs |
-| `plugin.file.changed` | low | Any other file was added or changed, or any file was removed |
+| `plugin.context.changed` | high | A file that reaches the model was added, changed or removed: a skill, command, agent or output style |
+| `plugin.code.changed` | high | A file that runs or decides what runs was added, changed or removed: a hook, an MCP or LSP definition, a manifest, the marketplace entry, and anywhere in the plugin a file whose name says it runs or decides what is installed (`.js`, `.py`, `.sh`, `.wasm`, `package.json`, `requirements.txt`, a `Dockerfile`), such as the code a plugin's own MCP server runs |
+| `plugin.file.changed` | low | Any other file was added, changed or removed |
 
 A file's kind is decided by its path, by the rules of `pluginFileRole` in
 [`packages/core/src/plugins/paths.ts`](packages/core/src/plugins/paths.ts), which the control plane
 shares: a file whose name says it runs is code wherever it sits, and any other file is ranked by
-where it sits ([docs/lockfile.md](docs/lockfile.md#15-plugins) has the full list). Severity ranks;
+where it sits ([docs/lockfile.md](docs/lockfile.md#15-plugins) has the full list). The path is
+compared ignoring case, as a client on macOS or Windows opens it: `.MCP.json` is code. Severity ranks;
 every kind fails `check`. When both commits are on GitHub, the change links the comparison; for npm
 it gives the `npm diff` command. Passages in a skill, command or agent that read as instructions to
 the model are shown at `init` and, when the file changes, at `check`, the way tool descriptions
@@ -1404,7 +1417,10 @@ scan of their descriptions.
   Code: `.mcp.json` and the `mcpServers` of `.claude-plugin/plugin.json`. Copilot CLI: its manifest's
   `mcpServers`, `.mcp.json` and `.github/mcp.json`, else the marketplace entry. Codex: the
   manifest's `mcpServers` instead of `.mcp.json`. Devin: `.mcp.json`, then its manifest's
-  `mcpServers`. An Agent Plugins plugin's root `mcp.json` for Copilot, Codex and Devin.
+  `mcpServers`. An Agent Plugins plugin's root `mcp.json` for Copilot, Codex and Devin. Each file
+  is found whatever its case, as a client on macOS or Windows opens it (`.MCP.json`,
+  `.Claude-Plugin/plugin.json`); a plugin holding two names for one file that differ only in case
+  is a problem, neither is read, and the audit is incomplete.
 - **Started: a remote server, or a stdio server that names nothing in the plugin** (`npx`, `uvx`,
   `docker`, a binary on `PATH`). One that names `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`,
   `${CLAUDE_PLUGIN_DATA}`, `${PLUGIN_DATA}`, a relative `cwd` or a file in the plugin runs the
@@ -1857,8 +1873,9 @@ changes per server-year, withholding the figure entirely until enough observatio
 accumulated to support it. `--include-stdio` additionally runs registry packages inside a
 container with no host mounts, no host environment, no privileges, a read-only root and no
 network. Each package is fetched first, in a separate container that has the network and runs
-none of the package's code (install scripts off); a package that needs an install script to work
-is counted as unreachable. Without that flag those entries are skipped, and the report states
+none of the package's code (install scripts off), and whose npm reaches the registry and no other
+host; a package that needs an install script to work, or a dependency fetched from anywhere but
+the registry, is counted as unreachable. Without that flag those entries are skipped, and the report states
 which population it actually measured.
 
 ## Environment variables

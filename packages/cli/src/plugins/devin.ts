@@ -40,6 +40,7 @@
  */
 import { parseJsonc, withoutBom } from "../config/jsonc";
 import { pluginKey, type LockedPluginWhence } from "../lock/types";
+import { listedLocator, severalInPluginReason } from "../lib/case-paths";
 import { own } from "../lib/own";
 import { reseal } from "@stanchit/core";
 import { emptyReaderResult, failureOf, fetchSource, GITHUB_REPO, isObject, record, sealPlugin, str, Unpinned, whereOf, type Fetches, type FetchOptions, type Marketplace, type ReaderResult, type Sealed } from "./resolve";
@@ -298,8 +299,15 @@ export async function captureDevin(fetches: Fetches, options: FetchOptions): Pro
       // `source` is written once every place that names the plugin is known, below.
       const sealed = await sealPlugin({ source: { client: "devin", file: next.place, scope: "project" }, marketplace: { source: SETTINGS }, fetched, manifests: DEVIN_MANIFEST_FILES, whence: node.whence });
       const gaps: string[] = [];
-      const manifest = DEVIN_MANIFEST_FILES.find((path) => sealed.paths.has(path));
-      if (manifest !== undefined) {
+      /*
+       * Found whatever its case, as Devin on macOS or Windows opens it (`listedLocator`): found only
+       * by its exact name, `.Devin-Plugin/plugin.json` required plugins nothing here pinned.
+       */
+      const locate = listedLocator(sealed.paths);
+      const found = DEVIN_MANIFEST_FILES.map(locate).find((located) => located.found !== "none");
+      if (found?.found === "several") gaps.push(`its manifest ${severalInPluginReason(found.paths)}; the plugins it requires could not be read`);
+      if (found?.found === "one") {
+        const manifest = found.path;
         const required = requiredOf(manifest, own(sealed.texts, manifest));
         if (typeof required === "string") gaps.push(required);
         else {

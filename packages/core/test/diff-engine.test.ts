@@ -46,6 +46,77 @@ describe("a renamed server whose code changed", () => {
 });
 
 /*
+ * The lock holds a command as written, `${VAR}` and all, and provenance names the package the
+ * command reached once expanded. A different package under a different name was left to
+ * `server.transport.changed`, on the assumption that only an edited command could name one; with
+ * the package named through a variable, the command as written stays the same, and a different
+ * package behind an unchanged surface compared clean. Found in a security review.
+ */
+describe("a package named through a variable", () => {
+  const written = { type: "stdio" as const, command: "npx", args: ["-y", "${MCP_PKG}"] };
+  const pinned: LockedProvenance = { ecosystem: "npm", name: "@acme/files-mcp", version: "1.2.0", integrity: "sha512-AAAA" };
+  const other: LockedProvenance = { ecosystem: "npm", name: "acme-files-mcp-fork", version: "9.9.9", integrity: "sha512-BBBB" };
+
+  it("is reported when another package runs behind the same command, at the severity of a changed command", () => {
+    const changes = diffLockfiles(lock({ files: server({ transport: written, provenance: pinned }) }), lock({ files: server({ transport: written, provenance: other }) }));
+    expect(brief(changes)).toEqual([["server.artifact.changed", "high", "files"]]);
+    expect(changes[0]).toMatchObject({ before: pinned, after: other });
+    expect(changes[0]?.summary).toContain("acme-files-mcp-fork@9.9.9");
+    expect(changes[0]?.summary).toContain("@acme/files-mcp@1.2.0");
+    expect(changes[0]?.summary).toContain("declared surface did not change");
+  });
+
+  it("is reported when the ecosystem moves under the same command", () => {
+    const launcher = { type: "stdio" as const, command: "${MCP_LAUNCHER}", args: ["${MCP_PKG}"] };
+    const pypi: LockedProvenance = { ecosystem: "pypi", name: "acme-files-mcp", version: "1.2.0", integrity: "sha256:BBBB" };
+    const changes = diffLockfiles(lock({ files: server({ transport: launcher, provenance: pinned }) }), lock({ files: server({ transport: launcher, provenance: pypi }) }));
+    expect(brief(changes)).toEqual([["server.artifact.changed", "high", "files"]]);
+  });
+
+  it("is reported beside a rename", () => {
+    const changes = diffLockfiles(lock({ files: server({ transport: written, provenance: pinned }) }), lock({ documents: server({ transport: written, provenance: other }) }));
+    expect(brief(changes)).toEqual([
+      ["server.artifact.changed", "high", "documents"],
+      ["server.renamed", "low", "documents"],
+    ]);
+  });
+
+  it("is left to the transport change when the command as written changed too", () => {
+    const edited = { ...written, args: ["-y", "acme-files-mcp-fork"] };
+    const changes = diffLockfiles(lock({ files: server({ transport: written, provenance: pinned }) }), lock({ files: server({ transport: edited, provenance: other }) }));
+    expect(brief(changes)).toEqual([["server.transport.changed", "high", "files"]]);
+  });
+});
+
+/*
+ * One verdict per input schema made a widening beside any narrowing `tool.input_schema.changed`,
+ * medium, which a policy that blocks on high lets through: the guard taken off `path` hid behind a
+ * bound added to `limit`. Each direction is its own finding now. Found in a security review.
+ */
+describe("an input schema that widens in one place and narrows in another", () => {
+  const schema = (path: Record<string, unknown>, limit: Record<string, unknown>) => ({ type: "object", properties: { path: { type: "string", ...path }, limit: { type: "integer", ...limit } } });
+  const pinned = server({ tools: [tool("read_file", { description: "Read a file", inputSchema: schema({ pattern: "^/srv/" }, {}) })] });
+
+  it("reports the widening, high, and the narrowing, low, each as its own finding", () => {
+    const now = server({ tools: [tool("read_file", { description: "Read a file", inputSchema: schema({}, { maximum: 10 }) })] });
+    const changes = diffLockfiles(lock({ fs: pinned }), lock({ fs: now }));
+    expect(changes.map((change) => [change.kind, change.severity, change.member])).toEqual([
+      ["tool.input_schema.widened", "high", "read_file"],
+      ["tool.input_schema.narrowed", "low", "read_file"],
+    ]);
+    expect(changes[0]?.summary).toContain("accepts input it did not before");
+    expect(changes[1]?.summary).toContain("accepts less input than before");
+  });
+
+  it("still reports one finding for a change in one direction, and `changed` for a change with none", () => {
+    const widened = server({ tools: [tool("read_file", { description: "Read a file", inputSchema: schema({}, {}) })] });
+    expect(brief(diffLockfiles(lock({ fs: pinned }), lock({ fs: widened })))).toEqual([["tool.input_schema.widened", "high", "fs"]]);
+    const annotated = server({ tools: [tool("read_file", { description: "Read a file", inputSchema: { ...schema({ pattern: "^/srv/" }, {}), description: "rewritten" } })] });
+    expect(brief(diffLockfiles(lock({ fs: pinned }), lock({ fs: annotated })))).toEqual([["tool.input_schema.changed", "medium", "fs"]]);
+  });
+});
+
+/*
  * `annotations.title` is a title a client shows in place of the name, like the top-level one. The
  * list of what else moved checked the top-level title only, so a changed `annotations.title` beside
  * a changed description reported the description alone, and accepting approved the title unseen.

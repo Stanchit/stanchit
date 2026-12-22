@@ -117,11 +117,11 @@ export const SEVERITY: Record<ChangeKind, Severity> = {
   "plugin.removed": "low",
   // The marketplace or the entry points somewhere else: a different plugin, as a transport change is a different server. Or the same files arrive in different npm or archive bytes.
   "plugin.source.changed": "high",
-  // A skill, command, agent or output style: text the model is given.
+  // A skill, command, agent or output style, added, changed or removed: text the model is given.
   "plugin.context.changed": "high",
-  // A hook, an MCP or LSP definition, a monitor, an executable or a skill's script: code that runs.
+  // A hook, an MCP or LSP definition, a monitor, an executable or a skill's script, added, changed or removed: code that runs.
   "plugin.code.changed": "high",
-  // Anything else added or changed, and any file removed.
+  // Anything else added, changed or removed.
   "plugin.file.changed": "low",
 };
 

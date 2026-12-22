@@ -29,6 +29,12 @@
  *   Devin. The design's table does not list it; the research notes document it for all three, so
  *   it is read.
  *
+ * Each file is found whatever its case (`listedLocator` in `lib/case-paths.ts`). A client on macOS
+ * or Windows that opens `.mcp.json` is given `.MCP.json`, and one that looks in `.claude-plugin/`
+ * reads `.Claude-Plugin/`; found by their exact names only, an update that renamed either and added
+ * a server there read as a plugin that defines none, and every client started it. Two names for one
+ * file are a problem, and neither is read. Found in a security review.
+ *
  * Which are started (decision 1): a remote server, and a stdio server whose definition names
  * nothing in the plugin. One that names `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}` or a data folder,
  * runs in a relative `cwd`, or runs a file the plugin holds is never started: its code is pinned by
@@ -48,6 +54,7 @@ import { carryWritten, parseServerMap } from "../config/parsers";
 import type { ConfiguredServer, ConfiguredTransport } from "../config/types";
 import { lockTransport } from "../lock/build";
 import { isMcpServer, isPlugin, pluginServerKey, PLUGIN_SERVER_SEPARATOR } from "../lock/types";
+import { listedLocator, severalInPluginReason, type Located } from "../lib/case-paths";
 import { own, setOwn } from "../lib/own";
 import { FORBIDDEN_ADDRESS, forbiddenHost, loopbackHost } from "./http";
 import { isObject, localSourcesAllowed, PLUGIN_CLIENTS, type PluginClient } from "./clients";
@@ -97,20 +104,53 @@ function parseJson(text: string): unknown {
   }
 }
 
-/** A plugin file's parsed JSON, or nothing when it is absent; a file that cannot be read is a problem. */
-function readJson(plugin: PluginDefinitionFiles, path: string, reading: ClientReading): { value: unknown } | undefined {
-  if (!reading.consulted.includes(path)) reading.consulted.push(path);
-  if (!Object.hasOwn(plugin.files, path)) return undefined;
-  const text = own(plugin.texts, path);
+/** Each plugin's files by name, as a filesystem that ignores case compares them: listed once per plugin. */
+const locators = new WeakMap<object, (path: string) => Located>();
+
+/** The file a client opens for `path` in the plugin, whatever its case (`listedLocator`). */
+function locate(plugin: PluginDefinitionFiles, path: string): Located {
+  let locator = locators.get(plugin.files);
+  if (locator === undefined) {
+    locator = listedLocator(Object.keys(plugin.files));
+    locators.set(plugin.files, locator);
+  }
+  return locator(path);
+}
+
+/** Whether the plugin has a file a client opens for `path`, one or several. */
+function present(plugin: PluginDefinitionFiles, path: string): boolean {
+  return locate(plugin, path).found !== "none";
+}
+
+/**
+ * A plugin file's parsed JSON and its name in the plugin, or nothing when it is absent; a file that
+ * cannot be read is a problem, and so is a path two files claim. Both the path looked for and the
+ * files found count as looked at, so that `check` sees one renamed to another case as changed.
+ */
+function readJson(plugin: PluginDefinitionFiles, path: string, reading: ClientReading): { value: unknown; file: string } | undefined {
+  const looked = (file: string) => {
+    if (!reading.consulted.includes(file)) reading.consulted.push(file);
+  };
+  looked(path);
+  const found = locate(plugin, path);
+  if (found.found === "none") return undefined;
+  if (found.found === "several") {
+    found.paths.forEach(looked);
+    if (!reading.problems.some((problem) => problem.where === path)) reading.problems.push({ where: path, reason: `${severalInPluginReason(found.paths)}, and the MCP servers they define are not audited` });
+    return undefined;
+  }
+  const file = found.path;
+  looked(file);
+  const text = own(plugin.texts, file);
   if (text === undefined) {
-    const why = plugin.textsNotKept.includes(path) ? `is larger than ${MAX_KEPT_TEXT_BYTES / (1024 * 1024)} MB` : "could not be read as text (a symbolic link, or a file with a NUL byte)";
-    reading.problems.push({ where: path, reason: `${why}, so the MCP servers it defines were not read` });
+    const why = plugin.textsNotKept.includes(file) ? `is larger than ${MAX_KEPT_TEXT_BYTES / (1024 * 1024)} MB` : "could not be read as text (a symbolic link, or a file with a NUL byte)";
+    reading.problems.push({ where: file, reason: `${why}, so the MCP servers it defines were not read` });
     return undefined;
   }
   try {
-    return { value: parseJson(text) };
+    return { value: parseJson(text), file };
   } catch {
-    reading.problems.push({ where: path, reason: "is not valid JSON, so the MCP servers it defines were not read" });
+    reading.problems.push({ where: file, reason: "is not valid JSON, so the MCP servers it defines were not read" });
     return undefined;
   }
 }
@@ -129,28 +169,34 @@ function definitionsFile(plugin: PluginDefinitionFiles, path: string, reading: C
   if (read === undefined) return undefined;
   const map = serverMapOf(read.value);
   if (map === undefined) {
-    reading.problems.push({ where: path, reason: "is not an object of MCP server definitions, so the servers it defines were not read" });
+    reading.problems.push({ where: read.file, reason: "is not an object of MCP server definitions, so the servers it defines were not read" });
     return undefined;
   }
-  return { file: path, map };
+  return { file: read.file, map };
 }
 
-/** A manifest, parsed, or nothing when it is absent or could not be read (a problem then). */
-function manifest(plugin: PluginDefinitionFiles, path: string, reading: ClientReading): Record<string, unknown> | undefined {
+/** A manifest, parsed, and its name in the plugin, or nothing when it is absent or could not be read (a problem then). */
+function manifest(plugin: PluginDefinitionFiles, path: string, reading: ClientReading): { file: string; value: Record<string, unknown> } | undefined {
   const read = readJson(plugin, path, reading);
   if (read === undefined) return undefined;
   if (!isObject(read.value)) {
-    reading.problems.push({ where: path, reason: "is not a JSON object, so the MCP servers it declares were not read" });
+    reading.problems.push({ where: read.file, reason: "is not a JSON object, so the MCP servers it declares were not read" });
     return undefined;
   }
-  return read.value;
+  return { file: read.file, value: read.value };
 }
 
-/** The first manifest of `paths` the plugin has, and where. Every path up to it counts as looked at. */
-function firstManifest(plugin: PluginDefinitionFiles, paths: readonly string[], reading: ClientReading): { path: string; value: Record<string, unknown> | undefined } | undefined {
+/**
+ * The first manifest of `paths` the plugin has: the path in the client's list (`path`), its name in
+ * the plugin (`file`), and what it says. Every path up to it counts as looked at.
+ */
+function firstManifest(plugin: PluginDefinitionFiles, paths: readonly string[], reading: ClientReading): { path: string; file: string; value: Record<string, unknown> | undefined } | undefined {
   for (const path of paths) {
     if (!reading.consulted.includes(path)) reading.consulted.push(path);
-    if (Object.hasOwn(plugin.files, path)) return { path, value: manifest(plugin, path, reading) };
+    if (present(plugin, path)) {
+      const read = manifest(plugin, path, reading);
+      return { path, file: read?.file ?? path, value: read?.value };
+    }
   }
   return undefined;
 }
@@ -187,7 +233,7 @@ function declared(value: unknown, where: string, plugin: PluginDefinitionFiles, 
     return [];
   }
   const source = definitionsFile(plugin, path, reading);
-  if (source === undefined && !Object.hasOwn(plugin.files, path) && !reading.problems.some((problem) => problem.where === path)) {
+  if (source === undefined && !present(plugin, path) && !reading.problems.some((problem) => problem.where === path)) {
     reading.notes.push(`${where} names ${path} in mcpServers, which the plugin does not have, so ${reading.client} starts nothing from it`);
   }
   return source ? [source] : [];
@@ -215,7 +261,7 @@ function claudeCode(plugin: PluginDefinitionFiles): ClientReading {
   const file = definitionsFile(plugin, ".mcp.json", reading);
   if (file) sources.push(file);
   const read = manifest(plugin, ".claude-plugin/plugin.json", reading);
-  if (read) sources.push(...declared(read["mcpServers"], ".claude-plugin/plugin.json", plugin, reading));
+  if (read) sources.push(...declared(read.value["mcpServers"], read.file, plugin, reading));
   reading.definitions = oneEach(sources, "last");
   /*
    * The design reads Claude Code's servers from these two and nothing else. A marketplace entry can
@@ -238,13 +284,13 @@ function copilot(plugin: PluginDefinitionFiles): ClientReading {
     return reading;
   }
   const declaredHere = found?.value?.["mcpServers"];
-  const sources = found ? declared(declaredHere, found.path, plugin, reading) : [];
+  const sources = found ? declared(declaredHere, found.file, plugin, reading) : [];
   for (const path of [".mcp.json", ".github/mcp.json"]) {
     const file = definitionsFile(plugin, path, reading);
     if (file) sources.push(file);
   }
   // The marketplace's entry, only when the plugin ships no MCP configuration of its own.
-  const shipsOwn = declaredHere !== undefined || Object.hasOwn(plugin.files, ".mcp.json") || Object.hasOwn(plugin.files, ".github/mcp.json");
+  const shipsOwn = declaredHere !== undefined || present(plugin, ".mcp.json") || present(plugin, ".github/mcp.json");
   if (!shipsOwn && plugin.entry !== undefined && plugin.entry["mcpServers"] !== undefined) {
     reading.consulted.push(MARKETPLACE_ENTRY_FILE);
     sources.push(...declared(plugin.entry["mcpServers"], MARKETPLACE_ENTRY_FILE, plugin, reading));
@@ -266,13 +312,13 @@ function codex(plugin: PluginDefinitionFiles): ClientReading {
     // A plugin with no manifest of its own takes its manifest from its marketplace entry.
     if (plugin.entry !== undefined) {
       reading.consulted.push(MARKETPLACE_ENTRY_FILE);
-      found = { path: MARKETPLACE_ENTRY_FILE, value: { ...plugin.entry } };
+      found = { path: MARKETPLACE_ENTRY_FILE, file: MARKETPLACE_ENTRY_FILE, value: { ...plugin.entry } };
     }
   }
   const declaredHere = found?.value?.["mcpServers"];
   // The manifest's servers instead of `.mcp.json`, never both.
   if (found !== undefined && declaredHere !== undefined) {
-    reading.definitions = oneEach(declared(declaredHere, found.path, plugin, reading), "last");
+    reading.definitions = oneEach(declared(declaredHere, found.file, plugin, reading), "last");
     return reading;
   }
   const file = definitionsFile(plugin, ".mcp.json", reading);
@@ -296,8 +342,8 @@ function devin(plugin: PluginDefinitionFiles): ClientReading {
     if (file) sources.push(file);
   }
   if (found !== undefined) {
-    if (listed !== undefined) sources.push(...declared(listed["paths"], found.path, plugin, reading));
-    else sources.push(...declared(declaredHere, found.path, plugin, reading));
+    if (listed !== undefined) sources.push(...declared(listed["paths"], found.file, plugin, reading));
+    else sources.push(...declared(declaredHere, found.file, plugin, reading));
   }
   reading.definitions = oneEach(sources, "first");
   return reading;

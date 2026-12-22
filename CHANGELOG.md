@@ -10,7 +10,82 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+
+- **A plugin's files are found and ranked whatever their case.** A client on macOS or Windows opens
+  `.mcp.json` and is given `.MCP.json`, and looks in `.claude-plugin/` and reads `.Claude-Plugin/`.
+  The servers a plugin defines, and the plugins a Devin plugin requires, are now read from such a
+  file under the name the plugin gives it, by every client's reading; a plugin holding two names for
+  one file that differ only in case has neither read, and the audit is incomplete. A file's change
+  kind is decided by its path compared ignoring case, so `.MCP.json` is `plugin.code.changed`, and a
+  file removed is ranked by what it did, as one added is: a hook, a manifest or a definitions file
+  taken away is `plugin.code.changed` (high), a skill `plugin.context.changed` (high), and anything
+  else `plugin.file.changed` (low), which was every removal's kind before.
+- **Another package behind an unchanged command is reported.** The lock holds a command as
+  written, `${VAR}` included. When the package a server runs, or its ecosystem, differs from the
+  pin while the command as written is the same, as when the command takes the package from a
+  variable, `check` now reports `server.artifact.changed` at high severity, naming both packages.
+  A command that changed as well is reported by `server.transport.changed`, as before.
+- **A file named `__proto__` is pinned like any other.** A preload a server loads from a file of that
+  name is now recorded in `launch.files` and compared, and survives the lock being written and read
+  back, as a plugin's file of that name now does too, so its plugin's stored digest still matches.
+- **`check` says when the lock records no artifact for a server whose artifact it established.**
+  Provenance is outside every digest, so a lock without it reads back cleanly, and what runs behind
+  that server was not compared. `check` now prints a notice naming such servers on every run,
+  without changing the exit code, and `review` shows what would be recorded and records it when you
+  agree, as it does for a lock that predates `launch`.
+- **A widened input schema keeps its severity beside a narrowing.** A tool whose input schema
+  widens in one place and narrows in another was one `tool.input_schema.changed` (medium). It is
+  now a `tool.input_schema.widened` (high) and a `tool.input_schema.narrowed` (low), each its own
+  finding; `tool.input_schema.changed` is left for a change that goes neither way.
+- **A script a shell runs is pinned as its bytes.** A shell reads the CR of a CRLF as part of the
+  line, so the same script with other line endings does something else. A file whose name ends in
+  `.sh`, `.bash`, `.zsh`, `.ksh` or `.dash`, or whose `#!` line names a shell, is now hashed as its
+  bytes, as a `file` pin, a preload and a plugin's file, so a change to its line endings alone is a
+  change. Other text is still hashed with CRLF read as LF. A lock that holds such a script with CRLF
+  reports it changed at the next `check`, until `review` records it as it is; the lock format and
+  `lockfileVersion` are unchanged.
+- **A key in a URL's path, or a token as its user, is left out of `mcp.lock` and the reading `push`
+  sends.** A path segment of sixteen or more letters and digits is replaced with `REDACTED` wherever
+  a URL is recorded: a stdio server's arguments, a remote server's address, and a value `launch`
+  records, such as `PIP_INDEX_URL`. A commit or branch on a code host, or after `raw`, `blob` or
+  `tree`, is kept, and so is a name or a version written with `-`, `_` or `.`. A URL's only user is
+  kept only when it is a login: a name a service gives out (`git`, `oauth2`, `x-access-token`), or a
+  plain name over SSH, to a database or on a code host. A user beside a password is replaced when it
+  is shaped like a key. Failure reasons leave out the same parts, and those of a value `launch`
+  records. A lock that holds such a key shows its server once, as a low `server.transport.changed`;
+  accept it in `review`, and rotate the key.
+- **Every address in a value that lists several is read on its own.** An argument, or a value
+  `launch` records, that joins addresses with `,` or `|`, as `GOPROXY` does, has the password,
+  key and token taken out of each address in it, not only the first.
+- **A plugin that can't be pinned is recorded without the credentials in its source.** The source
+  `mcp.lock` records for it in `unaudited`, which `push` sends, loses the userinfo, query and
+  fragment of every address in it (a `registry`, a `package` or a string source given as an
+  address, and a Devin entry written as one), as `url` already did, and a `command` source has its
+  credentials replaced with `REDACTED`, as a server's command does. The reason given for a `command`
+  source quotes it the same way. A lock that agreed to leave such a plugin unaudited with a
+  credential in its source asks for that agreement again.
+- **A git plugin or marketplace source is judged by the host git will connect to.** Its host is
+  read as git, curl and ssh read it, not only as `new URL` does: a loopback, link-local or metadata
+  address is refused in every spelling they read as one, in `ssh://` and `user@host:path` sources
+  as in `https://` ones, and a source whose host they could read differently than the check does
+  (a character outside RFC 3986, a second `@` or a percent sign before the path) is not fetched.
+  Either is reported as a plugin that cannot be pinned.
+- **The crawl's fetch container reaches the npm registry and no other host.** Its npm sends every
+  request not for `registry.npmjs.org` to a proxy address with nothing behind it, so a dependency or
+  a shrinkwrap entry that names a tarball elsewhere, a metadata service or anything else on the
+  crawl host's network included, is not fetched, and the package is counted as unreachable.
+- **`run --enforce` holds the client's last message to the lock when it ends without a newline.**
+  What the client writes after its last newline, before its input closes, now goes through the
+  same filter as every other line: a call, get or read of something withheld is answered by `run`
+  and never reaches the server, and what passes is written to the server with a newline.
+- **`run --enforce` refuses a read of a withheld resource by another spelling of its URI, and a
+  completion for a withheld item.** A `resources/read` is compared with what was withheld by its URI as sent and
+  in canonical form (scheme and host in lower case, percent-encoded unreserved characters decoded,
+  dot segments resolved), and while anything is withheld, a read whose URI does not parse is
+  refused unless the lock pins it as sent. A `completion/complete` for a prompt the lock does not
+  pin or a listing withheld, or for a withheld resource template, is answered by `run` and never
+  reaches the server.
 
 ## [0.31.0] - 2026-12-18
 

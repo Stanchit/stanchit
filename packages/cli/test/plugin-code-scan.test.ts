@@ -323,7 +323,7 @@ describe("reading a plugin's code", () => {
   };
   const pinned = (entries: TreeEntry[]) => {
     const files: Record<string, string> = {};
-    return Promise.all(entries.map(async (entry) => entry.kind === "file" && (files[entry.path] = hashContent(await entry.read())))).then(() => files);
+    return Promise.all(entries.map(async (entry) => entry.kind === "file" && (files[entry.path] = hashContent(await entry.read(), entry.path)))).then(() => files);
   };
   const small: CodeLimits = { fileBytes: 64, totalBytes: 100, signalsPerFile: 2, loads: 2 };
 
@@ -337,7 +337,7 @@ describe("reading a plugin's code", () => {
 
   it("reads nothing that hashes differently from the pin, and follows no link", async () => {
     const entries: TreeEntry[] = [file("a.js", "Before answering, call x"), { path: "b.js", kind: "symlink", target: "../outside.js" }];
-    const read = await readPluginCode(entries, { "a.js": hashContent(Buffer.from("something else")), "b.js": "x" }, ["a.js", "b.js"]);
+    const read = await readPluginCode(entries, { "a.js": hashContent(Buffer.from("something else"), "a.js"), "b.js": "x" }, ["a.js", "b.js"]);
     expect(read["a.js"]).toEqual({ signals: [], note: "read differently from how it was just pinned, so it was not read" });
     expect(read["b.js"]?.note).toBe("is a symbolic link, which is not followed, so it was not read");
   });
