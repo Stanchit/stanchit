@@ -875,7 +875,10 @@ unreachable server does. It is acknowledged the same way, in `unaudited`, by whe
 
 Such a plugin does not leave the audit unfinished while that record matches, so a changed command
 is asked about again (exit 2, and `plugin.added`). Under `--allow-unreachable` it is a warning
-either way.
+either way. The record leaves out what the lock leaves out of a server's address and command: every
+address in it (`url`, `registry`, a `package` or a string source given as one) loses its userinfo,
+query and fragment, a Devin entry written as an address keeps the directory after its `#`, and a
+credential in a `command` is replaced with `REDACTED`.
 
 `push` sends each pinned plugin's entry exactly as it is here, in the reading's `plugins` list, and
 each plugin that could not be pinned, with its reason, in `unreachablePlugins`. Control plane 0.8.0

@@ -25,6 +25,13 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 - **Every address in a value that lists several is read on its own.** An argument, or a value
   `launch` records, that joins addresses with `,` or `|`, as `GOPROXY` does, has the password,
   key and token taken out of each address in it, not only the first.
+- **A plugin that can't be pinned is recorded without the credentials in its source.** The source
+  `mcp.lock` records for it in `unaudited`, which `push` sends, loses the userinfo, query and
+  fragment of every address in it (a `registry`, a `package` or a string source given as an
+  address, and a Devin entry written as one), as `url` already did, and a `command` source has its
+  credentials replaced with `REDACTED`, as a server's command does. The reason given for a `command`
+  source quotes it the same way. A lock that agreed to leave such a plugin unaudited with a
+  credential in its source asks for that agreement again.
 
 ## [0.31.0] - 2026-12-18
 
