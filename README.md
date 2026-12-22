@@ -191,8 +191,9 @@ ignores case: `.Cursor/mcp.json` is the file Cursor opens there, so it is read, 
 committed, on every filesystem, Linux CI's included. Two names for one file that differ only in
 case cannot both be checked out on macOS or Windows, and which one a checkout keeps is not the
 repository's to say, so neither is read and the audit is incomplete (exit 2) until one is gone. The
-same holds for the plugin settings below, Codex's and Devin's files, the agent and skill folders, and
-a local plugin's path. A config file in the project, and `mcp.lock`, is read only if it is a regular
+same holds for the plugin settings below, Codex's and Devin's files, the agent and skill folders,
+a local plugin's path, and the files in a plugin that define its MCP servers or the plugins Devin
+installs with it. A config file in the project, and `mcp.lock`, is read only if it is a regular
 file (a config file of at most 1 MB), and a symbolic link only while it stays in the project: one
 that leads out is reported and not read. A file named with `--config`, or a lock with `--lock`, is
 read where it is. When a JSON file does not parse, the reason gives a line and column and never
@@ -1348,14 +1349,15 @@ well. Nothing about a credential is written to the lock.
 | `plugin.added` | medium | Enabled in settings, not in the lock |
 | `plugin.removed` | low | In the lock, no longer enabled |
 | `plugin.source.changed` | high | The marketplace or the plugin's source points somewhere else, or its npm tarball or archive is not the one pinned though every file hashes the same |
-| `plugin.context.changed` | high | A file that reaches the model was added or changed: a skill, command, agent or output style |
-| `plugin.code.changed` | high | A file that runs or decides what runs was added or changed: a hook, an MCP or LSP definition, a manifest, the marketplace entry, and anywhere in the plugin a file whose name says it runs or decides what is installed (`.js`, `.py`, `.sh`, `.wasm`, `package.json`, `requirements.txt`, a `Dockerfile`), such as the code a plugin's own MCP server runs |
-| `plugin.file.changed` | low | Any other file was added or changed, or any file was removed |
+| `plugin.context.changed` | high | A file that reaches the model was added, changed or removed: a skill, command, agent or output style |
+| `plugin.code.changed` | high | A file that runs or decides what runs was added, changed or removed: a hook, an MCP or LSP definition, a manifest, the marketplace entry, and anywhere in the plugin a file whose name says it runs or decides what is installed (`.js`, `.py`, `.sh`, `.wasm`, `package.json`, `requirements.txt`, a `Dockerfile`), such as the code a plugin's own MCP server runs |
+| `plugin.file.changed` | low | Any other file was added, changed or removed |
 
 A file's kind is decided by its path, by the rules of `pluginFileRole` in
 [`packages/core/src/plugins/paths.ts`](packages/core/src/plugins/paths.ts), which the control plane
 shares: a file whose name says it runs is code wherever it sits, and any other file is ranked by
-where it sits ([docs/lockfile.md](docs/lockfile.md#15-plugins) has the full list). Severity ranks;
+where it sits ([docs/lockfile.md](docs/lockfile.md#15-plugins) has the full list). The path is
+compared ignoring case, as a client on macOS or Windows opens it: `.MCP.json` is code. Severity ranks;
 every kind fails `check`. When both commits are on GitHub, the change links the comparison; for npm
 it gives the `npm diff` command. Passages in a skill, command or agent that read as instructions to
 the model are shown at `init` and, when the file changes, at `check`, the way tool descriptions
@@ -1404,7 +1406,10 @@ scan of their descriptions.
   Code: `.mcp.json` and the `mcpServers` of `.claude-plugin/plugin.json`. Copilot CLI: its manifest's
   `mcpServers`, `.mcp.json` and `.github/mcp.json`, else the marketplace entry. Codex: the
   manifest's `mcpServers` instead of `.mcp.json`. Devin: `.mcp.json`, then its manifest's
-  `mcpServers`. An Agent Plugins plugin's root `mcp.json` for Copilot, Codex and Devin.
+  `mcpServers`. An Agent Plugins plugin's root `mcp.json` for Copilot, Codex and Devin. Each file
+  is found whatever its case, as a client on macOS or Windows opens it (`.MCP.json`,
+  `.Claude-Plugin/plugin.json`); a plugin holding two names for one file that differ only in case
+  is a problem, neither is read, and the audit is incomplete.
 - **Started: a remote server, or a stdio server that names nothing in the plugin** (`npx`, `uvx`,
   `docker`, a binary on `PATH`). One that names `${CLAUDE_PLUGIN_ROOT}`, `${PLUGIN_ROOT}`,
   `${CLAUDE_PLUGIN_DATA}`, `${PLUGIN_DATA}`, a relative `cwd` or a file in the plugin runs the

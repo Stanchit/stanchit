@@ -14,6 +14,7 @@ import { steeringSignals, type SteeringSignal } from "@stanchit/core";
 import { pluginFileRole } from "@stanchit/core";
 import { posix } from "node:path";
 import { hashContent, sha256 } from "../lock/files";
+import { folded } from "../lib/case-paths";
 import { setOwn } from "../lib/own";
 
 /** More files than a plugin has. Claude Code refuses a `command` plugin directory past 20,000 entries. */
@@ -98,6 +99,8 @@ export async function hashTree(entries: readonly TreeEntry[], wanted: readonly s
   const gaps: Gap[] = [];
   let total = 0;
   let keptJson = 0;
+  // Whatever its case, as a reader finds it (`listedLocator`): `.Claude-Plugin/plugin.json` is the manifest asked for.
+  const asked = new Set(wanted.map(folded));
 
   for (const entry of [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
     const path = insidePath(entry.path);
@@ -126,7 +129,7 @@ export async function hashTree(entries: readonly TreeEntry[], wanted: readonly s
          * The bytes just hashed, so what a reader parses is exactly what the pin holds: read again,
          * a file in a directory could have changed in between.
          */
-        const named = wanted.includes(path);
+        const named = asked.has(folded(path));
         const json = path.toLowerCase().endsWith(".json");
         if (text !== undefined && (named || json)) {
           // A file asked for by name (a manifest) is kept whatever its size, as it always was.

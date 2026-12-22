@@ -10,7 +10,17 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+
+- **A plugin's files are found and ranked whatever their case.** A client on macOS or Windows opens
+  `.mcp.json` and is given `.MCP.json`, and looks in `.claude-plugin/` and reads `.Claude-Plugin/`.
+  The servers a plugin defines, and the plugins a Devin plugin requires, are now read from such a
+  file under the name the plugin gives it, by every client's reading; a plugin holding two names for
+  one file that differ only in case has neither read, and the audit is incomplete. A file's change
+  kind is decided by its path compared ignoring case, so `.MCP.json` is `plugin.code.changed`, and a
+  file removed is ranked by what it did, as one added is: a hook, a manifest or a definitions file
+  taken away is `plugin.code.changed` (high), a skill `plugin.context.changed` (high), and anything
+  else `plugin.file.changed` (low), which was every removal's kind before.
 
 ## [0.31.0] - 2026-12-18
 

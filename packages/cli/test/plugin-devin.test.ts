@@ -222,6 +222,20 @@ describe("plugins a plugin requires", () => {
   );
 
   it(
+    "are read from a manifest whose path differs only in case, which Devin opens on macOS and Windows",
+    async () => {
+      await onGithub("acme/top", { ".Devin-Plugin/plugin.json": JSON.stringify({ name: "top", requiredPlugins: ["acme/bottom"] }) });
+      await onGithub("acme/bottom", plugin("bottom"));
+      await devinConfig({ requiredPlugins: ["acme/top"] });
+      const result = await capture();
+      expect(result.failures).toEqual([]);
+      expect(Object.keys(result.subjects).sort()).toEqual(["plugin:bottom@devin:acme/bottom", "plugin:top@devin:acme/top"]);
+      expect(result.subjects["plugin:bottom@devin:acme/bottom"]!.source.file).toBe("plugin:top@devin:acme/top › .Devin-Plugin/plugin.json");
+    },
+    TIMEOUT,
+  );
+
+  it(
     "end a cycle: two plugins that require each other are each pinned once, with every place that names them",
     async () => {
       await onGithub("acme/a", plugin("a", ["acme/b"]));

@@ -267,9 +267,9 @@ rule ids, and as the `kind` field in opt-in telemetry.
 | `resource.*`, `resource_template.*`, `prompt.*` | `added`, `removed`, `changed`. Resources are keyed by `uri` and templates by `uriTemplate`, so a changed URI is reported as an add plus a remove, the URI *is* the capability, and pretending otherwise would hide a widened template. |
 | `plugin.added` / `plugin.removed` | A plugin enabled in a settings file and not in the lock, and one in the lock no longer enabled. Medium and low. See §15. |
 | `plugin.source.changed` | The marketplace or the plugin's source points somewhere else, or its npm tarball or archive is not the one pinned while every file hashes the same. High. |
-| `plugin.context.changed` | A file that reaches the model (a skill, command, agent or output style) was added or changed. High. `member` is the file's path. Which kind a file is follows `pluginFileRole` (§15). |
-| `plugin.code.changed` | A file that runs or decides what runs (a hook, an MCP or LSP definition, a manifest, a script, the marketplace entry, the code a plugin's own MCP server runs) was added or changed. High. A file whose name says it runs or decides what is installed is code wherever it sits (§15). |
-| `plugin.file.changed` | Any other file was added or changed, or any file was removed. Low. |
+| `plugin.context.changed` | A file that reaches the model (a skill, command, agent or output style) was added, changed or removed. High. `member` is the file's path. Which kind a file is follows `pluginFileRole` (§15). |
+| `plugin.code.changed` | A file that runs or decides what runs (a hook, an MCP or LSP definition, a manifest, a script, the marketplace entry, the code a plugin's own MCP server runs) was added, changed or removed. High. A file whose name says it runs or decides what is installed is code wherever it sits (§15). |
+| `plugin.file.changed` | Any other file was added, changed or removed. Low. |
 
 **Every kind fails `check`.** The labels rank output and feed SARIF severity; they never
 decide pass or fail. That distinction matters for `widened` in particular: deciding whether
@@ -835,7 +835,10 @@ of version 3 or later sees a plugin subject, and every one reads any client name
 Which change kind a file's change is depends on its path, by the layout the clients load. The
 rules are `pluginFileRole` in `packages/core/src/plugins/paths.ts`, shared with the control plane.
 A component a manifest keeps outside its default folder is ranked by its path; the manifest change
-that moved it is `plugin.code.changed`, and every kind fails `check` whatever its severity.
+that moved it is `plugin.code.changed`, and every kind fails `check` whatever its severity. A file
+removed is ranked by what it did, as one added is by what it does. Every path is compared ignoring
+case, as a client on macOS or Windows opens it: `.MCP.json` and `.Claude-Plugin/plugin.json` are
+code, and a definitions file renamed to another case is `plugin.code.changed` on both sides.
 
 A plugin's own MCP server often runs a file outside those folders
 (`node ${CLAUDE_PLUGIN_ROOT}/server/index.mjs`), so a file whose name says it runs is
@@ -896,7 +899,10 @@ nothing new downloaded. Each client that enables the plugin has its own reading:
 | Devin | `.mcp.json` (unless the manifest's `paths` are `exclusive`), then the `mcpServers` of `.devin-plugin/plugin.json` or `.claude-plugin/plugin.json` | the first wins |
 
 An Agent Plugins plugin (a root `plugin.json` naming the spec's `$schema`, or any root `plugin.json`
-for Devin) keeps its servers in a root `mcp.json`, for Copilot, Codex and Devin. A file holds the
+for Devin) keeps its servers in a root `mcp.json`, for Copilot, Codex and Devin. Every file in the
+table is found whatever its case, as a client on macOS or Windows opens it, and recorded under the
+name the plugin gives it; a plugin with two names for one file that differ only in case has
+neither read, and the file is reported as an unfinished audit. A file holds the
 map under `mcpServers`, or is the map. Where a client's documentation leaves something open, the
 reading that audits more is taken: Copilot's three sources are all read rather than the first that
 exists, the first definition of a name kept, as VS Code's parser keeps the manifest's over the
