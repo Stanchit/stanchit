@@ -2,6 +2,7 @@
 /** `stanchit` entry point: flag parsing and dispatch. */
 import { parseArgs } from "node:util";
 import { resolve } from "node:path";
+import { runBom } from "./commands/bom";
 import { runCheck } from "./commands/check";
 import { runInit } from "./commands/init";
 import { runLogin, runLogout } from "./commands/login";
@@ -40,6 +41,7 @@ ${bold("Usage")}
   stanchit policy export        write each MCP client's allowlist of the servers and plugins mcp.lock approves
   stanchit policy check         compare a deployed allowlist with what mcp.lock approves
   stanchit scan                 check this machine's MCP configs, user files included, against mcp.lock
+  stanchit bom                  write a CycloneDX bill of materials of what mcp.lock pins, starting no server
   stanchit comment --report <file>
                                   post a check --json report on the pull request, starting no server
   stanchit issue --report <file>
@@ -74,13 +76,15 @@ ${bold("Options")}
   --api <url>            control plane to push to (push; or STANCHIT_API_URL), or to compare with (policy check)
   --token <token>        collector token (push), or read token (policy check --api); or STANCHIT_TOKEN
   --project <name>       project to report under (push; else from CI, then the git remote, then the folder);
-                         policy check --api: compare with that project's approvals only
+                         policy check --api: compare with that project's approvals only;
+                         bom: the name the bill of materials gives what it describes
   --ref <branch>         branch or tag to record (push, issue; else from CI, then the checked-out branch)
   --commit <sha>         commit to record (push; else from CI, then HEAD)
   --watch                mark this as a scheduled reading rather than one a build asked for (push)
   --comment              post the findings on the pull request being reviewed (check; needs CI)
   --client <name>        claude-code, copilot, cursor or codex (policy; export defaults to all)
-  --out <dir>            where policy export writes (default: ./stanchit-policy)
+  --out <path>           where policy export writes, a folder (default: ./stanchit-policy);
+                         where bom writes, a file (default: standard output)
   --deployed <file>      the deployed policy file to compare (policy check; with --api, against the control plane's approvals)
   --strict               fail when an approved server or plugin cannot be named exactly or floats (policy export)
   --wrap                 allow each stdio server only when started through stanchit run (policy)
@@ -269,6 +273,8 @@ async function main(): Promise<ExitCode> {
       return runScan({ projectRoot, lockPath: options.lockPath, configFiles: options.configFiles, format: options.format });
     case "telemetry":
       return runTelemetry(positionals[1]);
+    case "bom":
+      return runBom({ projectRoot, lockPath: options.lockPath, out: values.out, project: values.project, extra: positionals.slice(1) });
     default:
       process.stderr.write(`${red(`unknown command "${command}".`)}\n${dim("Run `stanchit --help`.")}\n`);
       return EXIT_INCOMPLETE;
