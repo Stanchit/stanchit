@@ -352,7 +352,7 @@ a stdio invocation, by content address.
 | `npm` | `npx`, `bunx`, `pnpm dlx`, `yarn dlx`, `npm exec` | The registry's `dist.integrity` for that version |
 | `pypi` | `uvx`, `uv tool run`, `pipx run` | sha256 of the source distribution, else the first universal wheel; and `files`, every file in the release with its sha256 |
 | `oci` | `docker run`, `podman run` | The manifest digest the tag resolves to, read anonymously; the audit then runs the image by that digest |
-| `file` | `node index.js`, `python server.py`, `./bin/server` | sha256 of the file, text with CRLF read as LF (see below) |
+| `file` | `node index.js`, `python server.py`, `./bin/server` | sha256 of the file, text with CRLF read as LF unless a shell runs it (see below) |
 
 **Outside the server digest, compared on its own.** A lock written before this field existed,
 or a run that could not reach a registry, has no provenance. Folding it into the digest would
@@ -659,6 +659,17 @@ never converts, is hashed as its bytes. A file without CRLF hashes as its bytes 
 before this from an LF checkout still matches; one made from a CRLF checkout is kept by `check`
 while the file's bytes still match it, and the next `review` writes it in the new form.
 
+**Except a script a shell runs, which is hashed as its bytes.** A shell keeps the CR of a CRLF as
+part of the line, so `break\r` is a command that does not exist and `fi\r` leaves an `if` open:
+the same script with other line endings does something else. A file whose name ends in `.sh`,
+`.bash`, `.zsh`, `.ksh` or `.dash`, or whose `#!` line names `sh`, `bash`, `zsh`, `ksh`, `mksh`,
+`dash`, `ash` or `busybox` (directly or through `env`), is hashed as its bytes, here and in a
+plugin, and a change to its line endings alone is a change. A script a shell runs under another
+name and with no `#!` line (`bash ./start`) is not told apart. A lock written before this holds such
+a script with CRLF read as LF; if the script has CRLF, the next `check` reports it changed, and
+`review` records it as it is. To keep Windows and Linux checkouts the same, have Git keep shell
+scripts at LF (`*.sh text eol=lf` in `.gitattributes`), which is what the shell needs anyway.
+
 **A runner's script is found only where it can be found with certainty.** The flags each runner
 takes before its script are listed; an unknown one might take a value, and reading that value as
 the script would pin the wrong file. So `npx tsx --unknown x server.ts`, code given on the
@@ -828,7 +839,7 @@ of version 3 or later sees a plugin subject, and every one reads any client name
   `marketplace-entry.json`, the marketplace's entry for the plugin as RFC 8785 canonical JSON. An
   entry under strict mode can add commands, agents, skills and hooks, so a hook added in the
   marketplace is a change to that file. Text is hashed with CRLF read as LF; a file with a NUL
-  byte as its bytes. A symbolic link hashes as `symlink <target>` and is never followed, so a file
+  byte, or a script a shell runs (§12), as its bytes. A symbolic link hashes as `symlink <target>` and is never followed, so a file
   whose text happens to be a path cannot pass for a link to it; one that points out of the plugin
   is reported as a gap. A git submodule hashes as `submodule <commit>`, is never fetched, and is
   reported as a gap.

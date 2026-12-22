@@ -1332,7 +1332,9 @@ take differently (an unusual header, name or kind of entry, links included) is n
 reason names the entry. Archives are checked against the `sha256` their entry gives. An npm
 tarball's `integrity`, or an archive's `sha256`, that is not the one pinned while every file
 hashes the same is `plugin.source.changed`. A git remote that answers with a redirect is not
-fetched: give the address it redirects to. Text is hashed with CRLF read as LF. A token for a
+fetched: give the address it redirects to. Text is hashed with CRLF read as LF, except a script a
+shell runs (a `.sh` file, or one whose `#!` line names a shell), which is hashed as its bytes, since
+a shell reads a CR as part of the line. A token for a
 private repository comes from `GITHUB_TOKEN` or `GH_TOKEN` (github.com) or `GITLAB_TOKEN`
 (gitlab.com) and is sent only to that host; your own git credential helpers and SSH keys work as
 well. Nothing about a credential is written to the lock.

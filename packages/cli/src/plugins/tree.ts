@@ -123,7 +123,7 @@ export async function hashTree(entries: readonly TreeEntry[], wanted: readonly s
         total += entry.size;
         if (total > MAX_PLUGIN_BYTES) throw new TreeError(`is larger than ${Math.round(MAX_PLUGIN_BYTES / (1024 * 1024))} MB`);
         const bytes = await entry.read();
-        setOwn(files, path, hashContent(bytes));
+        setOwn(files, path, hashContent(bytes, path));
         const text = bytes.includes(0) ? undefined : bytes;
         /*
          * The bytes just hashed, so what a reader parses is exactly what the pin holds: read again,

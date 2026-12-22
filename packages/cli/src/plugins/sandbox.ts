@@ -365,7 +365,7 @@ export async function pluginTar(entries: readonly TreeEntry[], files: Readonly<R
         } catch {
           return { ok: false, reason: `${path} could not be read again` };
         }
-        if (hashContent(bytes) !== pinned) return { ok: false, reason: `${path} reads differently from its pin` };
+        if (hashContent(bytes, path) !== pinned) return { ok: false, reason: `${path} reads differently from its pin` };
         blocks.push(...entryBlocks(path, "0", bytes));
         break;
       }

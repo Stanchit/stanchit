@@ -38,6 +38,13 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   widens in one place and narrows in another was one `tool.input_schema.changed` (medium). It is
   now a `tool.input_schema.widened` (high) and a `tool.input_schema.narrowed` (low), each its own
   finding; `tool.input_schema.changed` is left for a change that goes neither way.
+- **A script a shell runs is pinned as its bytes.** A shell reads the CR of a CRLF as part of the
+  line, so the same script with other line endings does something else. A file whose name ends in
+  `.sh`, `.bash`, `.zsh`, `.ksh` or `.dash`, or whose `#!` line names a shell, is now hashed as its
+  bytes, as a `file` pin, a preload and a plugin's file, so a change to its line endings alone is a
+  change. Other text is still hashed with CRLF read as LF. A lock that holds such a script with CRLF
+  reports it changed at the next `check`, until `review` records it as it is; the lock format and
+  `lockfileVersion` are unchanged.
 
 ## [0.31.0] - 2026-12-18
 
