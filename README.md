@@ -1862,8 +1862,9 @@ changes per server-year, withholding the figure entirely until enough observatio
 accumulated to support it. `--include-stdio` additionally runs registry packages inside a
 container with no host mounts, no host environment, no privileges, a read-only root and no
 network. Each package is fetched first, in a separate container that has the network and runs
-none of the package's code (install scripts off); a package that needs an install script to work
-is counted as unreachable. Without that flag those entries are skipped, and the report states
+none of the package's code (install scripts off), and whose npm reaches the registry and no other
+host; a package that needs an install script to work, or a dependency fetched from anywhere but
+the registry, is counted as unreachable. Without that flag those entries are skipped, and the report states
 which population it actually measured.
 
 ## Environment variables

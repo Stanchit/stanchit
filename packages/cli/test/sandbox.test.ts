@@ -75,7 +75,11 @@ describe("sandboxedStdio", () => {
       "NO_COLOR=1",
       "npm_config_cache=/tmp/.npm",
       "npm_config_git=/bin/false",
+      "npm_config_https_proxy=http://127.0.0.1:9",
       "npm_config_ignore_scripts=true",
+      "npm_config_noproxy=registry.npmjs.org",
+      "npm_config_proxy=http://127.0.0.1:9",
+      "npm_config_registry=https://registry.npmjs.org/",
       "npm_config_update_notifier=false",
     ]);
     expect(valuesOf(phases().run, "--env").sort()).toEqual(["HOME=/tmp", "NO_COLOR=1"]);
@@ -115,6 +119,37 @@ describe("sandboxedStdio", () => {
     expect(script).toBe('file=$(node -e "$1" "$0") && exec node "$file"');
     expect(script).not.toContain("example-mcp");
     expect(run[run.indexOf("-c") + 2]).toBe("@scope/example-mcp");
+  });
+
+  /*
+   * A dependency can name a tarball by URL, and a package's npm-shrinkwrap.json can name any URL as
+   * `resolved`; npm fetches either from wherever it points. Every npm in the fetch container sends
+   * whatever is not for the registry to a proxy that is not there.
+   */
+  it("lets the fetch reach the registry and nothing else", () => {
+    const env = new Map(valuesOf(phases().fetch, "--env").map((setting) => [setting.slice(0, setting.indexOf("=")), setting.slice(setting.indexOf("=") + 1)]));
+    expect(env.get("npm_config_registry")).toBe("https://registry.npmjs.org/");
+    expect(env.get("npm_config_proxy")).toBe("http://127.0.0.1:9");
+    expect(env.get("npm_config_https_proxy")).toBe("http://127.0.0.1:9");
+    expect(env.get("npm_config_noproxy")).toBe("registry.npmjs.org");
+    // npm's own rule (`getProxy` in @npmcli/agent): a host is let through when its last labels are a `noproxy` entry's.
+    const direct = (url: string) => {
+      const host = new URL(url).hostname.split(".").reverse();
+      return env.get("npm_config_noproxy")!.split(",").some((entry) => entry.split(".").filter(Boolean).reverse().every((label, index) => host[index] === label));
+    };
+    expect(direct("https://registry.npmjs.org/example-mcp/-/example-mcp-1.2.3.tgz")).toBe(true);
+    for (const url of [
+      "http://169.254.169.254/latest/meta-data/x.tgz",
+      "http://[fd00:ec2::254]/x.tgz",
+      "http://metadata.google.internal/x.tgz",
+      "http://host.docker.internal:8080/x.tgz",
+      "http://10.0.0.5/x.tgz",
+      "https://example.com/x.tgz",
+      "https://registry.npmjs.org.example.com/x.tgz",
+      "https://npmjs.org/x.tgz",
+    ]) {
+      expect(direct(url), url).toBe(false);
+    }
   });
 
   it("points the names for the Docker host and the metadata service back at the container", () => {

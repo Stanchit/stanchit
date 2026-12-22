@@ -41,8 +41,9 @@ together, and you are credited unless you ask otherwise.
   is in scope, and so is any way to make a reading token vouch for bytes other than the ones sent.
 - **A server affecting the machine that audits it,** beyond being audited. The crawl runs
   registry packages in a container with no host mounts, no host environment, no privileges, a
-  read-only root and no network, after fetching them in another that runs none of their code; an
-  escape from that, or a way for a package's code to run while it has the network, is in scope, as is any way a hostile server's responses
+  read-only root and no network, after fetching them in another that runs none of their code and
+  reaches only the registry; an escape from that, a way for a package's code to run while it has
+  the network, or a way for its fetch to reach another host, is in scope, as is any way a hostile server's responses
   can reach a shell, a file path, or the audit process itself.
 - **A plugin running, or reaching where it should not.** A plugin's files are fetched and hashed,
   never run on the machine: a git source is read from a scratch repository with no checkout, so no

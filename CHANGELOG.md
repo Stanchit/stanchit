@@ -18,6 +18,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   as in `https://` ones, and a source whose host they could read differently than the check does
   (a character outside RFC 3986, a second `@` or a percent sign before the path) is not fetched.
   Either is reported as a plugin that cannot be pinned.
+- **The crawl's fetch container reaches the npm registry and no other host.** Its npm sends every
+  request not for `registry.npmjs.org` to a proxy address with nothing behind it, so a dependency or
+  a shrinkwrap entry that names a tarball elsewhere, a metadata service or anything else on the
+  crawl host's network included, is not fetched, and the package is counted as unreachable.
 
 ## [0.31.0] - 2026-12-18
 
