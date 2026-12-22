@@ -10,7 +10,17 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **`stanchit bom` writes a CycloneDX bill of materials of what `mcp.lock` pins.** It writes
+  CycloneDX 1.6 JSON to standard output, or to `--out <file>`, and `--project` names what it
+  describes. A stdio server is a component named for the package it runs, with its package URL and
+  the registry's hash. A remote server is a service outside the trust boundary. A plugin is a
+  component holding its files and depending on the servers it brings. What the lock agreed to
+  leave unaudited is listed and marked. It reads the lock alone, starting no server and fetching
+  nothing, and the same lock writes the same bytes. `@stanchit/core` exports it as `cyclonedx` and
+  `bomInputFromLock`, so the control plane can write the same from an organization's approvals,
+  with each entry's decision, projects and known advisories.
 
 ## [0.31.1] - 2026-12-22
 

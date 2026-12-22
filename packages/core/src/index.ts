@@ -84,3 +84,5 @@ export { CODEX_REFUSE_UNLISTED, CODEX_REFUSE_UNLISTED_PLUGIN, compareCodexRequir
 export { enforcedAsPlain, PLUGIN_SERVER_UNWRAPPABLE, wrappedCommand, wrapperProblem, wrapPolicyInput } from "./policy/wrap";
 export type { Wrapper } from "./policy/wrap";
 export type { PolicyDrift, PolicyFile, PolicyOutput } from "./policy/formats";
+export { BOM_SPEC_VERSION, bomInputFromLock, cyclonedx, hashesOf, purlOf } from "./bom/cyclonedx";
+export type { BomDecision, BomEntry, BomInput, BomOptions, BomUnaudited } from "./bom/cyclonedx";

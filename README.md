@@ -1203,6 +1203,39 @@ others, such as OpenSSF's malicious packages (Apache 2.0). The readable report a
 so where they show one; summaries are shown as published, cut at 300 characters, and each finding
 links to its record on osv.dev, whose page links to its source.
 
+### A bill of materials of what the lock pins
+
+```bash
+npx stanchit@latest bom --out mcp.cdx.json --project acme/web
+```
+
+`bom` writes what `mcp.lock` pins as a CycloneDX 1.6 bill of materials, so the MCP servers and
+plugins your agents can reach show up in the tools that already read SBOMs, such as
+Dependency-Track. It reads the lock and nothing else: no server is started and nothing is fetched.
+Without `--out` it writes to standard output, and `--project` names what the BOM describes.
+
+**What maps where.**
+
+- A stdio server is an `application` component named for the package it runs, with its package URL
+  (`pkg:npm`, `pkg:pypi` or `pkg:oci`) and the hash the registry gives for it. A server whose
+  package the lock does not record is named for its key.
+- A remote server is a service with its address as its endpoint, outside the trust boundary.
+- A plugin is a component holding each of its files, and depends on the servers it brings.
+- What the lock agreed to leave unaudited is listed too, marked `stanchit:unaudited`.
+- The rest of what the lock says (the client and file that configure it, the command, the tools
+  and prompts it declares, the surface's digest) is in properties named `stanchit:…`.
+
+**Only a registry's hash is a hash.** A file the lock pins, such as a plugin's file, a preload or a
+local server, is hashed with CRLF read as LF unless it is a shell script. So it is a property,
+`stanchit:digest`, and never in `hashes`, where a scanner would compare it with the file's bytes.
+
+**The same lock writes the same bytes.** There is no timestamp, and the serial number is derived
+from the content, so a BOM can be committed and diffed. Credentials are as the lock has them:
+redacted.
+
+**Known advisories are not looked up.** A tool that reads the BOM matches each package URL against
+its own sources, and `check` looks them up as before.
+
 ### Credentials stay out
 
 **What it leaves out: credentials, wherever a config puts them.** `env` and header values are
