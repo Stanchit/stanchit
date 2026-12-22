@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.31.1] - 2026-12-22
+
 ### Security
 
 - **A plugin's files are found and ranked whatever their case.** A client on macOS or Windows opens
@@ -86,7 +90,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   refused unless the lock pins it as sent. A `completion/complete` for a prompt the lock does not
   pin or a listing withheld, or for a withheld resource template, is answered by `run` and never
   reaches the server.
-
 ## [0.31.0] - 2026-12-18
 
 ### Changed
