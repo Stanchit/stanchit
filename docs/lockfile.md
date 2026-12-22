@@ -258,7 +258,7 @@ rule ids, and as the `kind` field in opt-in telemetry.
 | `server.capabilities.widened` / `.narrowed` / `.changed` | `widened` and `narrowed` name the capabilities (and `extensions` ids) gained or lost. One kept with different settings, such as `tools.listChanged`, is a `.changed` of its own beside them. |
 | `tool.added` / `tool.removed` | |
 | `tool.description.changed` | |
-| `tool.input_schema.widened` / `.narrowed` / `.changed` | |
+| `tool.input_schema.widened` / `.narrowed` / `.changed` | A schema that widens in one place and narrows in another is a `.widened` and a `.narrowed`, each of its own. `.changed` is a change that goes neither way the heuristic can tell. |
 | `tool.output_schema.changed` | |
 | `tool.behavior.escalated` / `.relaxed` | Computed from `behavior`, not `annotations`. |
 | `tool.header_params.changed` | |
@@ -276,9 +276,11 @@ decide pass or fail. That distinction matters for `widened` in particular: decid
 one JSON Schema accepts a superset of another is not tractable in general, so `widened` is
 a conservative heuristic, a new property, a dropped `required` entry, a relaxed `enum`, a
 loosened bound, `additionalProperties` going from `false` to `true`, a tuple entry
-(`prefixItems`) taken off an array that allows more items. When the heuristic
-cannot tell, the change is reported as `.changed`. A heuristic is fine for sorting a list;
-it would not be fine for deciding whether CI goes green, which is why it does not.
+(`prefixItems`) taken off an array that allows more items. A schema that widens in one place
+and narrows in another is reported both ways, each its own finding, so that a narrowing beside
+it never lowers the widening's severity. When the heuristic cannot tell either way, the change
+is reported as `.changed`. A heuristic is fine for sorting a list; it would not be fine for
+deciding whether CI goes green, which is why it does not.
 
 **Copies that share a name are each compared, and each different one is said once.** Identical
 copies pair off first, so reordering compares clean. A further copy of an approved definition is

@@ -34,6 +34,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   that server was not compared. `check` now prints a notice naming such servers on every run,
   without changing the exit code, and `review` shows what would be recorded and records it when you
   agree, as it does for a lock that predates `launch`.
+- **A widened input schema keeps its severity beside a narrowing.** A tool whose input schema
+  widens in one place and narrows in another was one `tool.input_schema.changed` (medium). It is
+  now a `tool.input_schema.widened` (high) and a `tool.input_schema.narrowed` (low), each its own
+  finding; `tool.input_schema.changed` is left for a change that goes neither way.
 
 ## [0.31.0] - 2026-12-18
 

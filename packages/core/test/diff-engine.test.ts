@@ -89,6 +89,34 @@ describe("a package named through a variable", () => {
 });
 
 /*
+ * One verdict per input schema made a widening beside any narrowing `tool.input_schema.changed`,
+ * medium, which a policy that blocks on high lets through: the guard taken off `path` hid behind a
+ * bound added to `limit`. Each direction is its own finding now. Found in a security review.
+ */
+describe("an input schema that widens in one place and narrows in another", () => {
+  const schema = (path: Record<string, unknown>, limit: Record<string, unknown>) => ({ type: "object", properties: { path: { type: "string", ...path }, limit: { type: "integer", ...limit } } });
+  const pinned = server({ tools: [tool("read_file", { description: "Read a file", inputSchema: schema({ pattern: "^/srv/" }, {}) })] });
+
+  it("reports the widening, high, and the narrowing, low, each as its own finding", () => {
+    const now = server({ tools: [tool("read_file", { description: "Read a file", inputSchema: schema({}, { maximum: 10 }) })] });
+    const changes = diffLockfiles(lock({ fs: pinned }), lock({ fs: now }));
+    expect(changes.map((change) => [change.kind, change.severity, change.member])).toEqual([
+      ["tool.input_schema.widened", "high", "read_file"],
+      ["tool.input_schema.narrowed", "low", "read_file"],
+    ]);
+    expect(changes[0]?.summary).toContain("accepts input it did not before");
+    expect(changes[1]?.summary).toContain("accepts less input than before");
+  });
+
+  it("still reports one finding for a change in one direction, and `changed` for a change with none", () => {
+    const widened = server({ tools: [tool("read_file", { description: "Read a file", inputSchema: schema({}, {}) })] });
+    expect(brief(diffLockfiles(lock({ fs: pinned }), lock({ fs: widened })))).toEqual([["tool.input_schema.widened", "high", "fs"]]);
+    const annotated = server({ tools: [tool("read_file", { description: "Read a file", inputSchema: { ...schema({ pattern: "^/srv/" }, {}), description: "rewritten" } })] });
+    expect(brief(diffLockfiles(lock({ fs: pinned }), lock({ fs: annotated })))).toEqual([["tool.input_schema.changed", "medium", "fs"]]);
+  });
+});
+
+/*
  * `annotations.title` is a title a client shows in place of the name, like the top-level one. The
  * list of what else moved checked the top-level title only, so a changed `annotations.title` beside
  * a changed description reported the description alone, and accepting approved the title unseen.

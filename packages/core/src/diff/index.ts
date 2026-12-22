@@ -14,7 +14,7 @@ import type {
 import { isMcpServer, isPlugin } from "../lock/types";
 import { comparePlugin, pluginAdded, pluginRemoved } from "./plugins";
 import { toolCapabilities, type CapabilitySeverity } from "../risk/capability";
-import { classifySchemaChange } from "./schema";
+import { schemaDirections } from "./schema";
 import type { Change, ChangeKind, Severity } from "./types";
 import { SEVERITY, sortChanges } from "./types";
 
@@ -206,11 +206,19 @@ function compareTool(name: string, before: LockedTool, after: LockedTool): Chang
     );
   }
 
-  const inputVerdict = classifySchemaChange(before.inputSchema, after.inputSchema);
-  if (inputVerdict !== "same") {
-    const kind = (`tool.input_schema.${inputVerdict}` satisfies ChangeKind) as ChangeKind;
-    const wording = inputVerdict === "widened" ? "accepts input it did not before" : inputVerdict === "narrowed" ? "accepts less input than before" : "input schema changed";
-    changes.push(change(kind, name, wording, { ...at, before: before.inputSchema, after: after.inputSchema }));
+  /*
+   * Each direction its own finding. One verdict for the schema made a widening beside any narrowing
+   * `tool.input_schema.changed`, medium, which a policy that blocks on high lets through: a guard
+   * lifted from one property hid behind a bound added to another. Found in a security review.
+   * `changed` is left for a change that goes neither way this heuristic can tell.
+   */
+  const input = schemaDirections(before.inputSchema, after.inputSchema);
+  if (input !== "same") {
+    const schemas = { ...at, before: before.inputSchema, after: after.inputSchema };
+    const both = input.widened && input.narrowed;
+    if (input.widened) changes.push(change("tool.input_schema.widened", name, both ? "accepts input it did not before, beside the input it no longer accepts" : "accepts input it did not before", schemas));
+    if (input.narrowed) changes.push(change("tool.input_schema.narrowed", name, both ? "accepts less input than before, beside the input it now accepts" : "accepts less input than before", schemas));
+    if (!input.widened && !input.narrowed) changes.push(change("tool.input_schema.changed", name, "input schema changed", schemas));
   }
 
   if (!same(before.outputSchema, after.outputSchema)) {
