@@ -49,7 +49,9 @@ together, and you are credited unless you ask otherwise.
   hook, filter or submodule runs, and a `command` source is never run. A plugin's download, and the address of a
   server a plugin brings, are refused at a loopback, link-local or cloud-metadata address, as
   written or as resolved, and so are the lookups that read an image's digest; a git source, whose
-  name git resolves itself, as written and by a metadata service's name, with no redirect followed. `check` starts a plugin's server only when the lock pins it, or agrees
+  name git resolves itself, as written, in any spelling git, curl or ssh reads as such an address,
+  and by a metadata service's name, with no redirect followed, and not at all when its host could
+  read differently to git than to the check. `check` starts a plugin's server only when the lock pins it, or agrees
   to leave it unaudited as it is reached, and the plugin files that define it hash as the lock's
   pin, and never one that runs the plugin's own code. `init` and `review` start a server that runs
   the plugin's own code only in a Docker container, only with a person at a terminal and `CI`

@@ -10,7 +10,14 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Security
+
+- **A git plugin or marketplace source is judged by the host git will connect to.** Its host is
+  read as git, curl and ssh read it, not only as `new URL` does: a loopback, link-local or metadata
+  address is refused in every spelling they read as one, in `ssh://` and `user@host:path` sources
+  as in `https://` ones, and a source whose host they could read differently than the check does
+  (a character outside RFC 3986, a second `@` or a percent sign before the path) is not fetched.
+  Either is reported as a plugin that cannot be pinned.
 
 ## [0.31.0] - 2026-12-18
 
