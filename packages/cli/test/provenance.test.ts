@@ -429,7 +429,14 @@ describe("comparing what ran", () => {
     expect(changes[0]?.summary).toContain("mcp/fetch:latest now resolves to a different digest");
   });
 
-  it("leaves a renamed package to the transport change that already reports it", () => {
-    expect(diffLockfiles(locked(npm()), locked(npm({ name: "other-server" })))).toEqual([]);
+  /*
+   * The command is the same on both sides here, as it is when it takes the package from a variable:
+   * no transport change reports this one, so it is reported here. One whose command changed too is
+   * left to `server.transport.changed` (core's diff-engine tests).
+   */
+  it("reports another package behind the same command, at the severity of a changed command", () => {
+    const changes = diffLockfiles(locked(npm()), locked(npm({ name: "other-server" })));
+    expect(changes.map((change) => [change.kind, change.severity])).toEqual([["server.artifact.changed", "high"]]);
+    expect(changes[0]?.summary).toContain("npm other-server@1.2.3 runs behind this server, not the npm mcp-server@1.2.3 that was pinned");
   });
 });

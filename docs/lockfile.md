@@ -251,7 +251,7 @@ rule ids, and as the `kind` field in opt-in telemetry.
 | `server.renamed` | See §7. |
 | `server.transport.changed` | Same name, different command or URL. Treated as identity, not a field edit. High, except a command that now names an exact release of the same package, which is low. See §9. |
 | `server.identity.changed` | `serverInfo` moved, the postmark-mcp signal. |
-| `server.artifact.changed` | The package, image or file behind the server is a different release. Medium. See §9. |
+| `server.artifact.changed` | The package, image or file behind the server is a different release. Medium. High when it is another package, or another ecosystem's, under a command the lock holds unchanged, as when the command takes it from a variable. See §9. |
 | `server.artifact.substituted` | The same npm version now has different bytes. High: npm never republishes a version. See §9. |
 | `server.protocol.changed` | Era or revision changed between runs. |
 | `server.instructions.changed` | |
@@ -357,6 +357,13 @@ or a run that could not reach a registry, has no provenance. Folding it into the
 turn every upgrade of this tool, and every offline run, into drift against servers nobody
 touched. It is compared separately instead -- *before* the digest short-circuit, because the
 case it exists for is new code behind a surface whose digest has not moved.
+
+**Another package under the same command is a different server.** The lock holds the command as
+written, `${VAR}` included, and provenance names what it reached once expanded. When the command
+as written changed, `server.transport.changed` reports the new package. When it did not and the
+package's name or ecosystem moved anyway (`npx -y ${MCP_PKG}` with the variable set to something
+else), that is `server.artifact.changed` at high severity, as a changed command is, naming both
+packages.
 
 **Absence is not a change.** A missing record on either side produces nothing. A run that
 could not establish what a server runs lists it as unverified beside the verdict, without

@@ -21,6 +21,11 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   file removed is ranked by what it did, as one added is: a hook, a manifest or a definitions file
   taken away is `plugin.code.changed` (high), a skill `plugin.context.changed` (high), and anything
   else `plugin.file.changed` (low), which was every removal's kind before.
+- **Another package behind an unchanged command is reported.** The lock holds a command as
+  written, `${VAR}` included. When the package a server runs, or its ecosystem, differs from the
+  pin while the command as written is the same, as when the command takes the package from a
+  variable, `check` now reports `server.artifact.changed` at high severity, naming both packages.
+  A command that changed as well is reported by `server.transport.changed`, as before.
 
 ## [0.31.0] - 2026-12-18
 
