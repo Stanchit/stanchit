@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.32.0] - 2026-12-23
+
 ### Added
 
 - **`stanchit bom` writes a CycloneDX bill of materials of what `mcp.lock` pins.** It writes
@@ -21,7 +25,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   nothing, and the same lock writes the same bytes. `@stanchit/core` exports it as `cyclonedx` and
   `bomInputFromLock`, so the control plane can write the same from an organization's approvals,
   with each entry's decision, projects and known advisories.
-
 ## [0.31.1] - 2026-12-22
 
 ### Security
