@@ -10,18 +10,23 @@ import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { MAX_AGENT_FOLDER_ENTRIES, MAX_PROJECT_CONFIG_BYTES, parseConfigText, PROJECT_AGENT_FOLDERS, PROJECT_CONFIG_FILES } from "@stanchit/core/config/project";
 import type { ClientKind } from "../lock/types";
 import type { ConfigFile, ConfiguredServer } from "./types";
-import { parse as parseToml } from "smol-toml";
 import type { MapKey, ParsedConfig, UnsupportedServerError } from "./parsers";
 import { carryWritten, CLIENT_DIALECT, CLIENT_MAP_KEY, detectMapKey, parseClaudeJson, parseServerMap } from "./parsers";
 import type { ExpandContext } from "./expand";
-import { jsonReason, parseJsonc, parseJsonWithComments, withoutBom } from "./jsonc";
-import { MAX_CONFIG_BYTES, readProjectFile, readRegularFile } from "../lock/files";
+import { readProjectFile, readRegularFile } from "../lock/files";
 import { caseLocator, severalReason, type Located } from "../lib/case-paths";
 import { codexSkillMetadataFiles, installedKey, readSkillMetadata, skillServerKey, skillServers } from "./codex-skills";
 import { setOwn } from "../lib/own";
-import { parseDocument } from "yaml";
+
+/*
+ * Moved to @stanchit/core, with the list of a repository's config files and the parsing of each
+ * client's file, so that the control plane reads a repository's files as this reads them.
+ */
+export { ANTIGRAVITY_WORKSPACE_FOLDERS, markdownAgent, tomlReason } from "@stanchit/core/config/project";
+export { MAX_AGENT_FOLDER_ENTRIES };
 
 function claudeDesktopPath(): string {
   const home = homedir();
@@ -102,15 +107,6 @@ export function devinConfigDir(os: NodeJS.Platform = platform(), env: Env = proc
   return join(env["XDG_CONFIG_HOME"] || join(home, ".config"), "devin");
 }
 
-/**
- * The folders Antigravity reads a workspace's customizations from, `.agents/` first, as its
- * documentation names them (antigravity.google/docs/customization-discovery): it "also recognizes
- * folders named `.agent/`, `_agents/`, and `_agent/`". Each may hold an `mcp_config.json`. Which one
- * wins when two do is not documented, so each is read, and a name two of them define differently
- * is a conflict like any other.
- */
-export const ANTIGRAVITY_WORKSPACE_FOLDERS: readonly string[] = [".agents", ".agent", "_agents", "_agent"];
-
 /** Read only with `--user-configs`: one person's servers, whether in their home directory or in a gitignored file in the project. */
 function isPersonal(file: ConfigFile): boolean {
   return file.scope === "user" || file.scope === "local";
@@ -148,20 +144,8 @@ export function candidateConfigFiles(projectRoot: string): ConfigFile[] {
   const devinHome = devinConfigDir();
 
   return [
-    { client: "claude-code", path: join(projectRoot, ".mcp.json"), scope: "project" },
-    { client: "vscode", path: join(projectRoot, ".vscode", "mcp.json"), scope: "project" },
-    { client: "cursor", path: join(projectRoot, ".cursor", "mcp.json"), scope: "project" },
-    { client: "zed", path: join(projectRoot, ".zed", "settings.json"), scope: "project" },
-    { client: "codex", path: join(projectRoot, ".codex", "config.toml"), scope: "project" },
-    { client: "gemini-cli", path: join(projectRoot, ".gemini", "settings.json"), scope: "project" },
-    { client: "roo-code", path: join(projectRoot, ".roo", "mcp.json"), scope: "project" },
-    { client: "kiro", path: join(projectRoot, ".kiro", "settings", "mcp.json"), scope: "project" },
-    { client: "amazon-q", path: join(projectRoot, ".amazonq", "mcp.json"), scope: "project" },
-    { client: "devin", path: join(projectRoot, ".devin", "mcp_config.json"), scope: "project" },
-    { client: "devin", path: join(projectRoot, ".devin", "config.json"), scope: "project" },
-    { client: "devin", path: join(projectRoot, ".devin", "mcp_config.local.json"), scope: "local" },
-    { client: "devin", path: join(projectRoot, ".devin", "config.local.json"), scope: "local" },
-    ...ANTIGRAVITY_WORKSPACE_FOLDERS.map((folder): ConfigFile => ({ client: "antigravity", path: join(projectRoot, folder, "mcp_config.json"), scope: "project" })),
+    // The repository's own, from the list the control plane reads a repository by.
+    ...PROJECT_CONFIG_FILES.map(({ client, path, scope }): ConfigFile => ({ client, path: join(projectRoot, ...path.split("/")), scope })),
     { client: "claude-code", path: join(home, ".claude.json"), scope: "user" },
     { client: "cursor", path: join(home, ".cursor", "mcp.json"), scope: "user" },
     { client: "claude-desktop", path: claudeDesktopPath(), scope: "user" },
@@ -193,15 +177,11 @@ export function candidateConfigFiles(projectRoot: string): ConfigFile[] {
 export function agentConfigFolders(projectRoot: string): Array<{ client: ClientKind; folder: string; extensions: readonly string[]; scope: "project" | "user" }> {
   const home = homedir();
   return [
-    { client: "kiro", folder: join(projectRoot, ".kiro", "agents"), extensions: [".json", ".md"], scope: "project" },
-    { client: "amazon-q", folder: join(projectRoot, ".amazonq", "cli-agents"), extensions: [".json"], scope: "project" },
+    ...PROJECT_AGENT_FOLDERS.map(({ client, folder, extensions }) => ({ client, folder: join(projectRoot, ...folder.split("/")), extensions, scope: "project" as const })),
     { client: "kiro", folder: join(kiroHome(), "agents"), extensions: [".json", ".md"], scope: "user" },
     { client: "amazon-q", folder: join(home, ".aws", "amazonq", "cli-agents"), extensions: [".json"], scope: "user" },
   ];
 }
-
-/** The most entries read from one agent folder; past it, the folder is reported, not guessed at. */
-export const MAX_AGENT_FOLDER_ENTRIES = 1_000;
 
 /**
  * Each folder's agent files, sorted by name, as config files to read; a folder with none is still
@@ -302,57 +282,6 @@ export interface Discovery {
 
 type ReadResult = { present: false } | { present: true; ok: true; value: unknown } | { present: true; ok: false; reason: string };
 
-/*
- * The config files whose own client reads them as JSON with comments and trailing commas. VS Code
- * reads `mcp.json` as `jsonc` with trailing commas allowed (its source says so); Cursor and Copilot
- * CLI accept both in their current releases, and Zed reads its settings with `serde_json_lenient`,
- * which allows both. Devin documents comments in its config files and says nothing of trailing
- * commas; both are taken, as the plugin reader takes them in `.devin/config.json`, so that the two
- * readers of that file never disagree about whether it can be read. Antigravity CLI reads both in
- * `mcp_config.json` since 1.1.24 (its CHANGELOG.md, google-antigravity/antigravity-cli; its IDE's
- * reading is not published). Gemini CLI strips comments
- * and then calls JSON.parse, so it takes a comment and refuses a trailing comma. Claude Code,
- * Claude Desktop, Roo Code, Cline and Amazon Q's IDE plugins parse with JSON.parse and refuse
- * both, and nothing published says what Windsurf or Kiro does, so for those a comment is
- * reported, as their client would fail on it. A file named with --config could be anyone's: it is
- * read leniently only when it is in VS Code's format.
- */
-const JSONC_CLIENTS = new Set<ClientKind>(["vscode", "cursor", "copilot", "zed", "devin", "antigravity"]);
-const COMMENT_CLIENTS = new Set<ClientKind>(["gemini-cli"]);
-/** Codex's `config.toml`. */
-const TOML_CLIENTS = new Set<ClientKind>(["codex"]);
-
-/**
- * A TOML parser's complaint, without the lines of the file it quotes: a config file holds
- * credentials, and the reason is printed in CI logs.
- */
-export function tomlReason(error: unknown): string {
-  const { message, line, column } = error as { message?: string; line?: number; column?: number };
-  const first = (message ?? String(error)).split("\n")[0]!.replace(/^Invalid TOML document: /, "");
-  return line === undefined ? first : `${first} (line ${line}, column ${column ?? 0})`;
-}
-
-/** The front matter of a Markdown file: `---` on its first line, through the next line that is `---`. */
-const FRONT_MATTER = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
-
-/**
- * A Kiro agent written in Markdown: its front matter, read as YAML, holds what a JSON agent file
- * holds, `mcpServers` among it, and the body is the agent's prompt. A file with no front matter
- * names no server. The parser's complaint names a line and column, never the line's text.
- */
-export function markdownAgent(body: string): { ok: true; value: unknown } | { ok: false; reason: string } {
-  const match = FRONT_MATTER.exec(body);
-  if (!match) return { ok: true, value: {} };
-  const doc = parseDocument(match[1] ?? "", { prettyErrors: false, uniqueKeys: true, merge: false });
-  const error = doc.errors[0];
-  if (error !== undefined) {
-    // The YAML starts on the line after the opening `---`.
-    const before = body.slice(0, match[0].indexOf("\n") + 1 + error.pos[0]);
-    return { ok: false, reason: `its front matter is not valid YAML: ${error.message} (line ${before.split("\n").length}, column ${before.length - before.lastIndexOf("\n")})` };
-  }
-  return { ok: true, value: doc.toJS({ maxAliasCount: 100 }) as unknown };
-}
-
 /** Larger than a person's own config file: `~/.claude.json` keeps a history for every project and grows with it. */
 const MAX_USER_CONFIG_BYTES = 64 * 1024 * 1024;
 
@@ -364,55 +293,9 @@ const MAX_USER_CONFIG_BYTES = 64 * 1024 * 1024;
 async function readConfigIfPresent(path: string, client: ClientKind, bounds: { projectRoot?: string; max: number }): Promise<ReadResult> {
   const read = bounds.projectRoot !== undefined ? await readProjectFile(path, bounds.projectRoot, bounds.max) : await readRegularFile(path, bounds.max);
   if (typeof read !== "string") return read.problem === "does not exist" ? { present: false } : { present: true, ok: false, reason: read.problem };
-  const text = read;
-  /*
-   * A byte order mark is not JSON, and an editor on Windows may save one. It is taken off for every
-   * client, those whose own reader would refuse it included (Gemini CLI, Roo Code, Cline): a server
-   * pinned from a file its client cannot read yet is one already pinned when it can.
-   */
-  const body = withoutBom(text);
-  if (client === "kiro" && path.endsWith(".md")) {
-    try {
-      const agent = markdownAgent(body);
-      return agent.ok ? { present: true, ok: true, value: agent.value } : { present: true, ok: false, reason: agent.reason };
-    } catch (error) {
-      return { present: true, ok: false, reason: `its front matter could not be read: ${(error as Error).message}` };
-    }
-  }
-  if (TOML_CLIENTS.has(client)) {
-    try {
-      return { present: true, ok: true, value: parseToml(body) as unknown };
-    } catch (error) {
-      return { present: true, ok: false, reason: `not valid TOML: ${tomlReason(error)}` };
-    }
-  }
-  try {
-    return { present: true, ok: true, value: JSON.parse(body) as unknown };
-  } catch (strict) {
-    // By line and column, never quoting the file: `jsonReason`.
-    let reason = jsonReason(strict, body);
-    if (COMMENT_CLIENTS.has(client)) {
-      try {
-        return { present: true, ok: true, value: parseJsonWithComments(body) };
-      } catch (lenient) {
-        reason = jsonReason(lenient, body);
-      }
-    }
-    if (JSONC_CLIENTS.has(client) || client === "generic") {
-      try {
-        const value = parseJsonc(body);
-        if (client !== "generic" || detectMapKey(value) === "servers") return { present: true, ok: true, value };
-      } catch (lenient) {
-        if (client !== "generic") reason = jsonReason(lenient, body);
-      }
-    }
-    /*
-     * A config file that exists but will not parse is reported, not skipped. Skipping it means
-     * a project whose only `.mcp.json` has a trailing comma audits as "no servers found" and
-     * exits 0 -- a pass earned by failing to read the question.
-     */
-    return { present: true, ok: false, reason: `not valid JSON: ${reason}` };
-  }
+  // Parsed as its client parses it, by the reader the control plane reads a repository's files with.
+  const parsed = parseConfigText(client, path, read);
+  return parsed.ok ? { present: true, ok: true, value: parsed.value } : { present: true, ok: false, reason: parsed.reason };
 }
 
 /**
@@ -503,7 +386,7 @@ export async function discoverServers(
    */
   const boundsFor = (file: ConfigFile) => ({
     ...(file.client === "generic" || inRepository(file) ? { projectRoot } : {}),
-    max: inRepository(file) ? MAX_CONFIG_BYTES : MAX_USER_CONFIG_BYTES,
+    max: inRepository(file) ? MAX_PROJECT_CONFIG_BYTES : MAX_USER_CONFIG_BYTES,
   });
 
   const byName = new Map<string, { server: ConfiguredServer; from: string }>();

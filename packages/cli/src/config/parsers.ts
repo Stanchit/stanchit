@@ -1,14 +1,13 @@
 /**
- * Reading the configuration formats that already exist.
+ * Reading the configuration formats that already exist, for a run that starts the servers.
  *
- * There is no cross-client standard -- the proposal for one is still a discussion thread -- so
- * this supports the shapes that ship: a `mcpServers` map (Claude Code, Claude Desktop, Cursor,
- * Copilot, Windsurf, Gemini CLI, Roo Code, Kiro, Amazon Q, Cline, Devin, Antigravity), VS Code's `servers` map,
- * which is the same idea under a different key with a few extra fields, Zed's `context_servers`
- * and Codex's `mcp_servers`. Each client's own entry shape is read into the shared one in `shapes.ts`.
+ * Reading the entries as their files write them is in @stanchit/core (`config/entries.ts`), which
+ * the control plane reads a repository's files with too. What is here depends on where this runs:
+ * filling placeholders from the environment, reading an `envFile`, and refusing what this run will
+ * not start.
  */
 import { resolve } from "node:path";
-import { z } from "zod";
+import { declaredTransport, readServerEntries, scalarsToStrings, writtenTransport, type MapKey, type ServerEntry } from "@stanchit/core/config/entries";
 import { lockTransport } from "../lock/build";
 import { redactArgs } from "../lock/credentials";
 import type { ClientKind, LockedTransport } from "../lock/types";
@@ -16,31 +15,11 @@ import type { ConfiguredServer, ConfiguredSource, ConfiguredTransport } from "./
 import type { Dialect, Expanded, ExpandContext, Field } from "./expand";
 import { expand, expandField, isRunCredential, USER_CONFIG_PREFIX } from "./expand";
 import { readVsCodeEnvFile } from "./envfile";
-import { FROM_ENVIRONMENT, type FromEnvironment, shapeEntry } from "./shapes";
+import { FROM_ENVIRONMENT, type FromEnvironment } from "./shapes";
 
-/** Lenient on purpose: unknown keys are another client's extension, not our problem. */
-const serverEntrySchema = z.looseObject({
-  type: z.string().optional(),
-  command: z.string().optional(),
-  args: z.array(z.union([z.string(), z.number(), z.boolean()])).optional(),
-  env: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.null()])).optional(),
-  cwd: z.string().optional(),
-  url: z.string().optional(),
-  headers: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
-  envFile: z.string().optional(),
-  headersHelper: z.string().optional(),
-  oauth: z
-    .looseObject({
-      clientId: z.string().optional(),
-      clientSecret: z.string().optional(),
-      issuer: z.string().optional(),
-      scope: z.string().optional(),
-      scopes: z.array(z.string()).optional(),
-    })
-    .optional(),
-});
-
-export type ServerEntry = z.infer<typeof serverEntrySchema> & { [FROM_ENVIRONMENT]?: FromEnvironment };
+// Moved to @stanchit/core: see the comment above.
+export { CLIENT_MAP_KEY, declaredTransport, detectMapKey, readServerEntries, scalarsToStrings, writtenTransport } from "@stanchit/core/config/entries";
+export type { MapKey, ReadEntry, ServerEntry } from "@stanchit/core/config/entries";
 
 export class UnsupportedServerError extends Error {
   /**
@@ -65,16 +44,6 @@ export class UnsupportedServerError extends Error {
   }
 }
 
-function scalarsToStrings(record: Record<string, string | number | boolean | null> | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [key, value] of Object.entries(record ?? {})) {
-    // VS Code uses `null` to mean "remove this variable", so it contributes no key.
-    if (value === null) continue;
-    out[key] = String(value);
-  }
-  return out;
-}
-
 function refusedCredentials(name: string, refused: string[]): UnsupportedServerError {
   const names = [...new Set(refused)];
   return new UnsupportedServerError(
@@ -82,33 +51,6 @@ function refusedCredentials(name: string, refused: string[]): UnsupportedServerE
     `configuration uses ${names.join(", ")}, which ${names.length === 1 ? "holds" : "hold"} this run's own credentials (the CI job's ` +
       `token or identity, or Stanchit's). They are never given to a server under audit. Give the server a credential of its own.`,
   );
-}
-
-/**
- * A definition as its file writes it, nothing expanded, for one this tool will not run. The same
- * reading `resolveTransport` makes, so a server skipped today and one that fails to answer
- * tomorrow are written down alike.
- */
-function writtenTransport(entry: ServerEntry): ConfiguredTransport | undefined {
-  const declared = entry.type === "streamable-http" ? "http" : entry.type;
-  // Names only: what a value would be is not known, and the lock records the names.
-  const fromEnvironment = entry[FROM_ENVIRONMENT];
-  if (declared === "ws") return undefined;
-  if (declared === "http" || declared === "sse" || (declared === undefined && entry.url !== undefined)) {
-    if (entry.url === undefined) return undefined;
-    const headers = { ...scalarsToStrings(entry.headers), ...Object.fromEntries(Object.keys(fromEnvironment?.headers ?? {}).map((name) => [name, ""])) };
-    return { type: declared === "sse" ? "sse" : "http", url: entry.url, asWritten: { url: entry.url }, headers };
-  }
-  if (entry.command === undefined) return undefined;
-  const args = (entry.args ?? []).map((argument) => String(argument));
-  return {
-    type: "stdio",
-    command: entry.command,
-    args,
-    asWritten: { command: entry.command, args, ...(entry.cwd ? { cwd: entry.cwd } : {}) },
-    env: { ...Object.fromEntries((fromEnvironment?.env ?? []).map((name) => [name, ""])), ...scalarsToStrings(entry.env) },
-    cwd: entry.cwd,
-  };
 }
 
 /**
@@ -195,22 +137,18 @@ function resolveTransport(name: string, entry: ServerEntry, context: ExpandConte
     return result.value;
   };
 
-  const declared = entry.type === "streamable-http" ? "http" : entry.type;
-
-  if (declared === "ws") {
-    // No WebSocket transport exists in the current SDK, and the spec defines only stdio and
-    // Streamable HTTP. Saying so beats a connection error that looks like the server is down.
-    throw new UnsupportedServerError(name, "WebSocket transport is not supported by the MCP specification or the SDK");
-  }
+  // What the entry declares, and the refusals that do not depend on the environment: a WebSocket server, no url, no command.
+  const declared = declaredTransport(entry);
+  if ("unsupported" in declared) throw new UnsupportedServerError(name, declared.unsupported);
+  const written = declared.transport;
 
   let transport: ConfiguredTransport;
-  if (declared === "http" || declared === "sse" || (declared === undefined && entry.url !== undefined)) {
-    if (entry.url === undefined) throw new UnsupportedServerError(name, `transport "${declared}" needs a url`);
+  if (written.type !== "stdio") {
     const oauth = entry.oauth;
     transport = {
-      type: declared === "sse" ? "sse" : "http",
-      url: take(entry.url, "url"),
-      asWritten: { url: String(entry.url) },
+      type: written.type,
+      url: take(written.url, "url"),
+      asWritten: { url: written.url },
       headers: Object.fromEntries(Object.entries(scalarsToStrings(entry.headers)).map(([key, value]) => [key, take(value, "headers")])),
       ...(oauth === undefined
         ? {}
@@ -225,14 +163,13 @@ function resolveTransport(name: string, entry: ServerEntry, context: ExpandConte
           }),
     };
   } else {
-    if (entry.command === undefined) throw new UnsupportedServerError(name, "stdio server has no command");
     transport = {
       type: "stdio",
-      command: take(entry.command, "command"),
-      args: (entry.args ?? []).map((argument) => take(String(argument), "args")),
+      command: take(written.command, "command"),
+      args: written.args.map((argument) => take(argument, "args")),
       asWritten: {
-        command: String(entry.command),
-        args: (entry.args ?? []).map((argument) => String(argument)),
+        command: written.command,
+        args: [...written.args],
         ...(entry.cwd ? { cwd: String(entry.cwd) } : {}),
         // Unexpanded, for the few variables whose value the lock records: see `lock/launch.ts`.
         env: scalarsToStrings(entry.env),
@@ -294,20 +231,6 @@ function resolveTransport(name: string, entry: ServerEntry, context: ExpandConte
 }
 
 /**
- * Which key a config file keeps its servers under. VS Code uses `servers`; everyone else uses
- * `mcpServers`. A file named explicitly with `--config` could be either, and guessing wrong
- * produced an empty audit that still exited 0 -- a silent pass over an unaudited project.
- */
-export function detectMapKey(raw: unknown): "mcpServers" | "servers" | undefined {
-  if (typeof raw !== "object" || raw === null) return undefined;
-  const record = raw as Record<string, unknown>;
-  for (const key of ["mcpServers", "servers"] as const) {
-    if (typeof record[key] === "object" && record[key] !== null) return key;
-  }
-  return undefined;
-}
-
-/**
  * `.env`-style file referenced by VS Code's `envFile`, read as VS Code reads it (see `envfile.ts`).
  * Values there are usually the server's credentials, and connecting without them can yield a
  * different -- smaller -- tool list than the one actually in use.
@@ -336,9 +259,6 @@ export interface ParsedConfig {
   skipped: UnsupportedServerError[];
 }
 
-/** The key a client keeps its servers under. */
-export type MapKey = "mcpServers" | "servers" | "context_servers" | "mcp_servers";
-
 export async function parseServerMap(
   raw: unknown,
   mapKey: MapKey,
@@ -348,37 +268,19 @@ export async function parseServerMap(
   const servers: ConfiguredServer[] = [];
   const skipped: UnsupportedServerError[] = [];
 
-  if (typeof raw !== "object" || raw === null) return { servers, skipped };
-  const map = (raw as Record<string, unknown>)[mapKey];
-  if (typeof map !== "object" || map === null) return { servers, skipped };
-
-  for (const [name, value] of Object.entries(map as Record<string, unknown>)) {
-    /*
-     * The lock keys servers by name, and a name of `__proto__` does not survive being a key: the
-     * server would run and be missing from the lock, so adding one was a change nothing reported.
-     */
-    if (name === "__proto__") {
-      skipped.push(new UnsupportedServerError(name, "a server cannot be named __proto__; rename it"));
-      continue;
-    }
-    const shaped = shapeEntry(source.client, value);
-    if ("unsupported" in shaped) {
-      const error = new UnsupportedServerError(name, shaped.unsupported);
+  for (const read of readServerEntries(raw, mapKey, source.client)) {
+    const { name } = read;
+    if ("unsupported" in read) {
+      const error = new UnsupportedServerError(name, read.unsupported);
       error.source = { client: source.client, file: source.file };
       skipped.push(error);
       continue;
     }
-    if ("invalid" in shaped) {
-      skipped.push(new UnsupportedServerError(name, `entry is not a server definition: ${shaped.invalid}`));
+    if ("invalid" in read) {
+      skipped.push(new UnsupportedServerError(name, read.invalid));
       continue;
     }
-    const parsed = serverEntrySchema.safeParse(shaped.entry);
-    if (!parsed.success) {
-      skipped.push(new UnsupportedServerError(name, `entry is not a server definition: ${parsed.error.issues[0]?.message ?? "unknown"}`));
-      continue;
-    }
-    const entry: { data: ServerEntry } = { data: parsed.data };
-    if (shaped.fromEnvironment) entry.data[FROM_ENVIRONMENT] = shaped.fromEnvironment;
+    const entry: { data: ServerEntry } = { data: read.entry };
     try {
       if (entry.data.headersHelper !== undefined) {
         // Running it would mean executing a command from a config file to obtain credentials.
@@ -431,26 +333,6 @@ export async function parseClaudeJson(
 
   return { servers: [...user.servers, ...local.servers], skipped: [...user.skipped, ...local.skipped] };
 }
-
-export const CLIENT_MAP_KEY: Record<ClientKind, MapKey> = {
-  "claude-code": "mcpServers",
-  "claude-desktop": "mcpServers",
-  vscode: "servers",
-  cursor: "mcpServers",
-  copilot: "mcpServers",
-  windsurf: "mcpServers",
-  zed: "context_servers",
-  codex: "mcp_servers",
-  "gemini-cli": "mcpServers",
-  "roo-code": "mcpServers",
-  kiro: "mcpServers",
-  "amazon-q": "mcpServers",
-  cline: "mcpServers",
-  devin: "mcpServers",
-  antigravity: "mcpServers",
-  generic: "mcpServers",
-  manual: "mcpServers",
-};
 
 /** Whose placeholders each client's file holds: see `Dialect`. */
 export const CLIENT_DIALECT: Record<ClientKind, Dialect> = {
