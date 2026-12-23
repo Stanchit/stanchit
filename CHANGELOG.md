@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.33.0] - 2026-12-23
+
 ### Added
 
 - **`push` sends who the repository's CODEOWNERS says owns `mcp.lock`.** It reads the first of
@@ -33,7 +37,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   Nothing returned holds a credential or a variable's value, and the package's root does not load
   these modules. `@stanchit/core` now depends on `smol-toml`, `yaml` and `zod`, each pinned to an
   exact version.
-
 ## [0.32.0] - 2026-12-23
 
 ### Added
