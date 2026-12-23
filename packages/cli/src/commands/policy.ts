@@ -232,7 +232,7 @@ function printNotes(title: string, notes: PolicyNote[]): void {
 }
 
 /** A path `policy export` would write through, which a checkout can commit as a symbolic link. */
-class LinkRefused extends Error {}
+export class LinkRefused extends Error {}
 
 /**
  * Writes `target`, refusing a symbolic link at it or at any directory between `base` and it.
@@ -243,7 +243,7 @@ class LinkRefused extends Error {}
  * checked with `lstat` and created one at a time; the file is written new, beside the target with
  * `wx`, then renamed over it, which replaces a link at the target rather than following it.
  */
-async function writeUnlinked(base: string, target: string, content: string): Promise<void> {
+export async function writeUnlinked(base: string, target: string, content: string): Promise<void> {
   let current = base;
   const parts = relative(base, target).split(sep);
   for (const [index, part] of parts.entries()) {

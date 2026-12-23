@@ -346,7 +346,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.31.1
+      - uses: Stanchit/stanchit@v0.32.0
 ```
 
 That runs `check` against the committed lock, with the stanchit release the action came with,
@@ -360,7 +360,7 @@ To post the findings on the pull request, give the job `pull-requests: write` an
 token:
 
 ```yaml
-      - uses: Stanchit/stanchit@v0.31.1
+      - uses: Stanchit/stanchit@v0.32.0
         with:
           args: --comment
         env:
@@ -371,7 +371,7 @@ To send each reading to a control plane instead, which decides the verdict and k
 add `id-token: write` to the permissions so the reading is signed by the build that sent it:
 
 ```yaml
-      - uses: Stanchit/stanchit@v0.31.1
+      - uses: Stanchit/stanchit@v0.32.0
         with:
           command: push
           api-url: ${{ vars.STANCHIT_API_URL }}
@@ -417,7 +417,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.31.1
+      - uses: Stanchit/stanchit@v0.32.0
         id: stanchit
         with:
           sarif: stanchit.sarif
@@ -456,7 +456,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.31.1
+      - uses: Stanchit/stanchit@v0.32.0
         id: check
         with:
           report: stanchit-report.json
@@ -476,7 +476,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: stanchit-report
-      - uses: Stanchit/stanchit@v0.31.1
+      - uses: Stanchit/stanchit@v0.32.0
         with:
           command: comment
           args: --report stanchit-report.json
@@ -526,7 +526,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.31.1
+      - uses: Stanchit/stanchit@v0.32.0
         id: check
         with:
           report: stanchit-report.json
@@ -546,7 +546,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: stanchit-report
-      - uses: Stanchit/stanchit@v0.31.1
+      - uses: Stanchit/stanchit@v0.32.0
         with:
           command: issue
           args: --report stanchit-report.json
@@ -588,7 +588,7 @@ stanchit-drift:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.31.1 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.32.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" check --json > stanchit-report.json'
   artifacts:
     when: always
@@ -604,7 +604,7 @@ stanchit-issue:
     action: prepare
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.31.1 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.32.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" issue --report stanchit-report.json'
 ```
 
@@ -634,7 +634,7 @@ stanchit:
   script:
     # From registry.npmjs.org into a fresh directory, with no .npmrc and no install scripts
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.31.1 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.32.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - stanchit="$tool/node_modules/.bin/stanchit"
     - '"$stanchit" check --code-quality > gl-code-quality.json || status=$?'
     - '"$stanchit" check --junit > stanchit.xml || true'
@@ -853,7 +853,7 @@ shell adds to the environment. `stanchit run` can, because it starts the server:
 ```json
 "memory": {
   "command": "npx",
-  "args": ["-y", "--prefix=/", "stanchit@0.31.1", "run", "--server", "memory", "--lock", "/etc/stanchit/mcp.lock",
+  "args": ["-y", "--prefix=/", "stanchit@0.32.0", "run", "--server", "memory", "--lock", "/etc/stanchit/mcp.lock",
            "--", "npx", "-y", "@modelcontextprotocol/server-memory@2.2.2"]
 }
 ```
@@ -1202,6 +1202,39 @@ Database, both published under [CC-BY 4.0](https://creativecommons.org/licenses/
 others, such as OpenSSF's malicious packages (Apache 2.0). The readable report and the comment say
 so where they show one; summaries are shown as published, cut at 300 characters, and each finding
 links to its record on osv.dev, whose page links to its source.
+
+### A bill of materials of what the lock pins
+
+```bash
+npx stanchit@latest bom --out mcp.cdx.json --project acme/web
+```
+
+`bom` writes what `mcp.lock` pins as a CycloneDX 1.6 bill of materials, so the MCP servers and
+plugins your agents can reach show up in the tools that already read SBOMs, such as
+Dependency-Track. It reads the lock and nothing else: no server is started and nothing is fetched.
+Without `--out` it writes to standard output, and `--project` names what the BOM describes.
+
+**What maps where.**
+
+- A stdio server is an `application` component named for the package it runs, with its package URL
+  (`pkg:npm`, `pkg:pypi` or `pkg:oci`) and the hash the registry gives for it. A server whose
+  package the lock does not record is named for its key.
+- A remote server is a service with its address as its endpoint, outside the trust boundary.
+- A plugin is a component holding each of its files, and depends on the servers it brings.
+- What the lock agreed to leave unaudited is listed too, marked `stanchit:unaudited`.
+- The rest of what the lock says (the client and file that configure it, the command, the tools
+  and prompts it declares, the surface's digest) is in properties named `stanchit:…`.
+
+**Only a registry's hash is a hash.** A file the lock pins, such as a plugin's file, a preload or a
+local server, is hashed with CRLF read as LF unless it is a shell script. So it is a property,
+`stanchit:digest`, and never in `hashes`, where a scanner would compare it with the file's bytes.
+
+**The same lock writes the same bytes.** There is no timestamp, and the serial number is derived
+from the content, so a BOM can be committed and diffed. Credentials are as the lock has them:
+redacted.
+
+**Known advisories are not looked up.** A tool that reads the BOM matches each package URL against
+its own sources, and `check` looks them up as before.
 
 ### Credentials stay out
 
@@ -1724,7 +1757,7 @@ stanchit:
       aud: https://stanchit.example.com # your control plane's address, as push is given it
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.31.1 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.32.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" push'
 ```
 
@@ -1818,7 +1851,7 @@ What a report contains, in full:
   "schema": 2,
   "installId": "3f9c2a7e-...",
   "runId": "9f3c1b80-...",
-  "auditVersion": "0.31.1",
+  "auditVersion": "0.32.0",
   "context": "ci",
   "serverCount": 7,
   "driftedServerCount": 1,

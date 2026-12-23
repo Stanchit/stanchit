@@ -21,7 +21,7 @@ const input = (name, fallback) => {
   const value = process.env[`INPUT_${name.toUpperCase()}`];
   return value === undefined || value === "" ? fallback : value;
 };
-const version = input("version", "0.31.1");
+const version = input("version", "0.32.0");
 const args = input("args", "").split(/\s+/).filter(Boolean);
 const junit = input("junit", "true").toLowerCase() === "true";
 

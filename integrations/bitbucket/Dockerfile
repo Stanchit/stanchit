@@ -2,7 +2,7 @@
 # repository being audited can choose it, and the script that runs it in the clone. The image's
 # tag is the stanchit release: build it with --build-arg VERSION=<release> and tag it the same.
 FROM node:26-alpine@sha256:454d0b047f8c94058fee4e5c4c05c6ff84eb61989321c334cbb6f343f295a9eb
-ARG VERSION=0.31.1
+ARG VERSION=0.32.0
 RUN npm install --global "stanchit@${VERSION}" --registry=https://registry.npmjs.org/ \
       --ignore-scripts --no-audit --no-fund --no-update-notifier \
  && test "$(/usr/local/bin/stanchit --version)" = "${VERSION}" \
