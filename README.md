@@ -718,6 +718,11 @@ the reviewer these lines name decides.
 | GitLab | `CODEOWNERS`, plus "Code owner approval" on the protected branch (Premium and Ultimate) |
 | Azure Repos | A branch policy: automatically included reviewers, required, with the path filter `/mcp.lock` |
 
+`push` reads the same file and sends the owners it names for `mcp.lock` with the reading, so
+the hosted control plane can send this project's changes to the team that owns them. The control
+plane applies them only from a reading its trusted builds admit, and never from a pull request,
+since a pull request can edit `CODEOWNERS`; an owner chosen in the dashboard comes first.
+
 Inside one repository this is enough for most teams. Anyone who can change branch protection can
 still approve their own change, so where an auditor needs the approver to be someone outside the
 repository, that is what [the hosted control plane](#the-hosted-control-plane) records.

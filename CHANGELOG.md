@@ -10,7 +10,16 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **`push` sends who the repository's CODEOWNERS says owns `mcp.lock`.** It reads the first of
+  `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS` and `.gitlab/CODEOWNERS`, as GitHub and
+  GitLab do: the last line matching the lock's path from the repository's root decides, GitLab's
+  sections are read together, and a line naming nobody leaves the lock with no owner. The owners go
+  to the control plane as written (`@org/team`, `@user`, an address), so it can send the project's
+  changes to the team that owns them. Patterns are matched by a glob matcher whose time is the
+  pattern's length times the path's, not by regular expressions built from the file. Nothing is
+  sent from a repository without the file, and a control plane that predates this drops it unread.
 
 ## [0.32.0] - 2026-12-23
 
