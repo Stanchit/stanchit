@@ -26,6 +26,7 @@ import { isPluginServerKey, lockClient, mcpServers, plugins as lockedPlugins, ty
 import { pluginSettingsSchema } from "../lock/schema";
 import { boundReason } from "../mcp/types";
 import type { CommonOptions } from "./options";
+import { lockOwners } from "../lib/codeowners";
 
 export interface PushOptions extends CommonOptions {
   apiUrl?: string;
@@ -651,6 +652,7 @@ export async function runPush(options: PushOptions): Promise<ExitCode> {
     }
   }
   const origin = readingOrigin(options.projectRoot, { project: options.project, ref: options.ref, commit: options.commit });
+  const codeowners = lockOwners(options.projectRoot, options.lockPath);
   // A flag, CI's name and the remote's are bounded already; a folder's name is up to the filesystem.
   if (origin.projectFrom === "folder" && origin.project.length > MAX_NAME) {
     process.stderr.write(
@@ -710,6 +712,13 @@ export async function runPush(options: PushOptions): Promise<ExitCode> {
      * nothing about them and sent nothing.
      */
     ...(sentAdvisoryCheck !== undefined ? { advisories: sentAdvisoryCheck.body } : {}),
+    /*
+     * Who the repository's CODEOWNERS says owns the lock, so the control plane can send this
+     * project's changes to that team. Only when the repository has the file. A control plane applies
+     * it only from a build its trusted builds admit, never a pull request's, which could have edited
+     * the file; one that predates it drops it unread.
+     */
+    ...(codeowners !== undefined ? { codeowners } : {}),
   };
 
   /*
