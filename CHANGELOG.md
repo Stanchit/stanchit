@@ -12,6 +12,31 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 Nothing yet.
 
+## [0.33.0] - 2026-12-23
+
+### Added
+
+- **`push` sends who the repository's CODEOWNERS says owns `mcp.lock`.** It reads the first of
+  `.github/CODEOWNERS`, `CODEOWNERS`, `docs/CODEOWNERS` and `.gitlab/CODEOWNERS`, as GitHub and
+  GitLab do: the last line matching the lock's path from the repository's root decides, GitLab's
+  sections are read together, and a line naming nobody leaves the lock with no owner. The owners go
+  to the control plane as written (`@org/team`, `@user`, an address), so it can send the project's
+  changes to the team that owns them. Patterns are matched by a glob matcher whose time is the
+  pattern's length times the path's, not by regular expressions built from the file. Nothing is
+  sent from a repository without the file, and a control plane that predates this drops it unread.
+- **`@stanchit/core` reads a repository's committed MCP configs from their text.**
+  `@stanchit/core/config/project` exports `projectConfigFiles`, which picks the config files and
+  agent files out of a repository's file list, ignoring case as a client on macOS or Windows does
+  and reporting two names that differ only in case; `parseConfigText`, which parses each file as its
+  own client does; and `configuredServers`, which gives each server a file defines with its
+  transport as `mcp.lock` writes it, and each entry it skips with the reason. Beside them are
+  `PROJECT_CONFIG_FILES`, `PROJECT_AGENT_FOLDERS` and `MAX_PROJECT_CONFIG_BYTES`, and
+  `config/entries`, `config/jsonc`, `config/shapes`, `config/types` and `lock/transport`
+  (`lockTransport`). This is for a control plane that scans repositories through a code host's API,
+  with no checkout and starting no server; the CLI reads the same files through the same code.
+  Nothing returned holds a credential or a variable's value, and the package's root does not load
+  these modules. `@stanchit/core` now depends on `smol-toml`, `yaml` and `zod`, each pinned to an
+  exact version.
 ## [0.32.0] - 2026-12-23
 
 ### Added

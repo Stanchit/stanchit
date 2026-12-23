@@ -346,7 +346,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.32.0
+      - uses: Stanchit/stanchit@v0.33.0
 ```
 
 That runs `check` against the committed lock, with the stanchit release the action came with,
@@ -360,7 +360,7 @@ To post the findings on the pull request, give the job `pull-requests: write` an
 token:
 
 ```yaml
-      - uses: Stanchit/stanchit@v0.32.0
+      - uses: Stanchit/stanchit@v0.33.0
         with:
           args: --comment
         env:
@@ -371,7 +371,7 @@ To send each reading to a control plane instead, which decides the verdict and k
 add `id-token: write` to the permissions so the reading is signed by the build that sent it:
 
 ```yaml
-      - uses: Stanchit/stanchit@v0.32.0
+      - uses: Stanchit/stanchit@v0.33.0
         with:
           command: push
           api-url: ${{ vars.STANCHIT_API_URL }}
@@ -417,7 +417,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.32.0
+      - uses: Stanchit/stanchit@v0.33.0
         id: stanchit
         with:
           sarif: stanchit.sarif
@@ -456,7 +456,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.32.0
+      - uses: Stanchit/stanchit@v0.33.0
         id: check
         with:
           report: stanchit-report.json
@@ -476,7 +476,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: stanchit-report
-      - uses: Stanchit/stanchit@v0.32.0
+      - uses: Stanchit/stanchit@v0.33.0
         with:
           command: comment
           args: --report stanchit-report.json
@@ -526,7 +526,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.32.0
+      - uses: Stanchit/stanchit@v0.33.0
         id: check
         with:
           report: stanchit-report.json
@@ -546,7 +546,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: stanchit-report
-      - uses: Stanchit/stanchit@v0.32.0
+      - uses: Stanchit/stanchit@v0.33.0
         with:
           command: issue
           args: --report stanchit-report.json
@@ -588,7 +588,7 @@ stanchit-drift:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.32.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.33.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" check --json > stanchit-report.json'
   artifacts:
     when: always
@@ -604,7 +604,7 @@ stanchit-issue:
     action: prepare
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.32.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.33.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" issue --report stanchit-report.json'
 ```
 
@@ -634,7 +634,7 @@ stanchit:
   script:
     # From registry.npmjs.org into a fresh directory, with no .npmrc and no install scripts
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.32.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.33.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - stanchit="$tool/node_modules/.bin/stanchit"
     - '"$stanchit" check --code-quality > gl-code-quality.json || status=$?'
     - '"$stanchit" check --junit > stanchit.xml || true'
@@ -717,6 +717,11 @@ the reviewer these lines name decides.
 | GitHub | `CODEOWNERS`, plus "Require review from Code Owners" |
 | GitLab | `CODEOWNERS`, plus "Code owner approval" on the protected branch (Premium and Ultimate) |
 | Azure Repos | A branch policy: automatically included reviewers, required, with the path filter `/mcp.lock` |
+
+`push` reads the same file and sends the owners it names for `mcp.lock` with the reading, so
+the hosted control plane can send this project's changes to the team that owns them. The control
+plane applies them only from a reading its trusted builds admit, and never from a pull request,
+since a pull request can edit `CODEOWNERS`; an owner chosen in the dashboard comes first.
 
 Inside one repository this is enough for most teams. Anyone who can change branch protection can
 still approve their own change, so where an auditor needs the approver to be someone outside the
@@ -853,7 +858,7 @@ shell adds to the environment. `stanchit run` can, because it starts the server:
 ```json
 "memory": {
   "command": "npx",
-  "args": ["-y", "--prefix=/", "stanchit@0.32.0", "run", "--server", "memory", "--lock", "/etc/stanchit/mcp.lock",
+  "args": ["-y", "--prefix=/", "stanchit@0.33.0", "run", "--server", "memory", "--lock", "/etc/stanchit/mcp.lock",
            "--", "npx", "-y", "@modelcontextprotocol/server-memory@2.2.2"]
 }
 ```
@@ -1757,7 +1762,7 @@ stanchit:
       aud: https://stanchit.example.com # your control plane's address, as push is given it
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.32.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.33.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" push'
 ```
 
@@ -1851,7 +1856,7 @@ What a report contains, in full:
   "schema": 2,
   "installId": "3f9c2a7e-...",
   "runId": "9f3c1b80-...",
-  "auditVersion": "0.32.0",
+  "auditVersion": "0.33.0",
   "context": "ci",
   "serverCount": 7,
   "driftedServerCount": 1,

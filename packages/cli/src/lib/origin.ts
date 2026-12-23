@@ -144,6 +144,21 @@ function gitDirectories(start: string): { gitDir: string; commonDir: string } | 
   return undefined;
 }
 
+/**
+ * The folder at or above `start` that holds `.git`, a directory or a worktree's file: the top of the
+ * repository's working tree, where its `CODEOWNERS` paths are counted from.
+ */
+export function repositoryRoot(start: string): string | undefined {
+  let dir = resolve(start);
+  for (let depth = 0; depth < 64; depth += 1) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return undefined;
+    dir = parent;
+  }
+  return undefined;
+}
+
 /** A ref's commit, from its loose file or from `packed-refs`. */
 function resolveRef(commonDir: string, ref: string): string | undefined {
   if (!/^refs\/[\w./-]+$/.test(ref) || ref.includes("..")) return undefined;
