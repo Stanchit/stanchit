@@ -192,11 +192,13 @@ export function agentConfigFolders(projectRoot: string): Array<{ client: ClientK
 export async function agentConfigFiles(
   projectRoot: string,
   locate: (root: string, relativePath: string) => Promise<Located> = caseLocator(),
+  // `device push` lists a person's own folders alone, and never the project's.
+  folders: ReturnType<typeof agentConfigFolders> = agentConfigFolders(projectRoot),
 ): Promise<{ files: ConfigFile[]; searched: Array<{ path: string; scope: "project" | "user" }>; problems: Array<{ file: string; reason: string; scope: "project" | "user" }> }> {
   const files: ConfigFile[] = [];
   const searched: Array<{ path: string; scope: "project" | "user" }> = [];
   const problems: Array<{ file: string; reason: string; scope: "project" | "user" }> = [];
-  for (const { client, folder: written, extensions, scope } of agentConfigFolders(projectRoot)) {
+  for (const { client, folder: written, extensions, scope } of folders) {
     // A project's folder as a client on macOS or Windows opens it, whatever its case (`lib/case-paths.ts`).
     const found = scope === "project" ? await locate(projectRoot, relative(projectRoot, written).split(sep).join("/")) : undefined;
     if (found?.found === "several") {
@@ -204,18 +206,20 @@ export async function agentConfigFiles(
       continue;
     }
     const folder = found?.found === "one" ? found.path : written;
+    // A person's own folder is named from the home directory, wherever the project is.
+    const named = scope === "user" ? homePath(folder) : portablePath(folder, projectRoot);
     const patterns = extensions.map((extension) => ({ path: join(folder, `*${extension}`), scope }));
     let entries: Dirent[];
     try {
       entries = await readdir(folder, { withFileTypes: true });
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT" && code !== "ENOTDIR") problems.push({ file: portablePath(folder, projectRoot), reason: `could not be listed: ${code ?? (error as Error).message}`, scope });
+      if (code !== "ENOENT" && code !== "ENOTDIR") problems.push({ file: named, reason: `could not be listed: ${code ?? (error as Error).message}`, scope });
       searched.push(...patterns);
       continue;
     }
     if (entries.length > MAX_AGENT_FOLDER_ENTRIES) {
-      problems.push({ file: portablePath(folder, projectRoot), reason: `holds more than ${MAX_AGENT_FOLDER_ENTRIES.toLocaleString("en-US")} entries, so its agent files were not read`, scope });
+      problems.push({ file: named, reason: `holds more than ${MAX_AGENT_FOLDER_ENTRIES.toLocaleString("en-US")} entries, so its agent files were not read`, scope });
       searched.push(...patterns);
       continue;
     }
@@ -237,7 +241,11 @@ export async function agentConfigFiles(
 export function portablePath(absolute: string, projectRoot: string): string {
   const fromProject = relative(projectRoot, absolute);
   if (!fromProject.startsWith("..") && !isAbsolute(fromProject)) return fromProject.split(sep).join("/");
+  return homePath(absolute);
+}
 
+/** A path outside any project as the lock writes it: in the `~` form under the home directory, else absolute, `/`-separated. */
+export function homePath(absolute: string): string {
   const fromHome = relative(homedir(), absolute);
   if (!fromHome.startsWith("..") && !isAbsolute(fromHome)) return `~/${fromHome.split(sep).join("/")}`;
 
@@ -280,17 +288,17 @@ export interface Discovery {
   problems: Array<{ file: string; reason: string }>;
 }
 
-type ReadResult = { present: false } | { present: true; ok: true; value: unknown } | { present: true; ok: false; reason: string };
+export type ReadResult = { present: false } | { present: true; ok: true; value: unknown } | { present: true; ok: false; reason: string };
 
 /** Larger than a person's own config file: `~/.claude.json` keeps a history for every project and grows with it. */
-const MAX_USER_CONFIG_BYTES = 64 * 1024 * 1024;
+export const MAX_USER_CONFIG_BYTES = 64 * 1024 * 1024;
 
 /**
  * A config file, read only if it is a regular file within a size bound, so that a FIFO, a device or
  * a file of any size committed in its place is a problem rather than a wait or a crash. With
  * `projectRoot`, a path in the repository is not read through a symbolic link that leads out of it.
  */
-async function readConfigIfPresent(path: string, client: ClientKind, bounds: { projectRoot?: string; max: number }): Promise<ReadResult> {
+export async function readConfigIfPresent(path: string, client: ClientKind, bounds: { projectRoot?: string; max: number }): Promise<ReadResult> {
   const read = bounds.projectRoot !== undefined ? await readProjectFile(path, bounds.projectRoot, bounds.max) : await readRegularFile(path, bounds.max);
   if (typeof read !== "string") return read.problem === "does not exist" ? { present: false } : { present: true, ok: false, reason: read.problem };
   // Parsed as its client parses it, by the reader the control plane reads a repository's files with.

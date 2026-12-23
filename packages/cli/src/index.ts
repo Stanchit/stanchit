@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { resolve } from "node:path";
 import { runBom } from "./commands/bom";
 import { runCheck } from "./commands/check";
+import { runDevice } from "./commands/device";
 import { runInit } from "./commands/init";
 import { runLogin, runLogout } from "./commands/login";
 import { runPolicy } from "./commands/policy";
@@ -36,6 +37,8 @@ ${bold("Usage")}
   stanchit check                re-capture, diff against the lock, fail on drift
   stanchit review               show what changed and accept it into the lock
   stanchit push                 send the surface to a control plane, which decides the verdict
+  stanchit device push          send this machine's own MCP configs to a control plane, starting no server
+  stanchit device status        show what device push last sent from this machine
   stanchit login <server>       authorize a remote server once, in a browser
   stanchit logout <server>      delete the stored credentials for a server
   stanchit policy export        write each MCP client's allowlist of the servers and plugins mcp.lock approves
@@ -66,15 +69,16 @@ ${bold("Options")}
   --no-sandbox           init, review: start no plugin's own server in a Docker sandbox to read its tools
   --start-servers        init, review: start the servers mcp.lock does not pin as they start now without asking,
                          which is how they run with no terminal (the commands are shown either way)
-  --json                 machine-readable output (check, scan, policy)
+  --json                 machine-readable output (check, scan, policy, device status)
   --sarif                SARIF 2.1.0 output (check, scan)
   --junit                JUnit XML output, for any CI's test results view (check)
   --code-quality         GitLab Code Quality output, for the merge request widget (check)
   --sarif-steering       also emit steering passages as SARIF notes (off: an alert is a gate)
   --accept-all           accept every change without prompting (review)
   --force                re-pin over an existing lockfile, discarding it (init)
-  --api <url>            control plane to push to (push; or STANCHIT_API_URL), or to compare with (policy check)
-  --token <token>        collector token (push), or read token (policy check --api); or STANCHIT_TOKEN
+  --api <url>            control plane to push to (push, device push; or STANCHIT_API_URL), or to compare with (policy check)
+  --token <token>        collector token (push), device token (device push), or read token (policy check --api);
+                         or STANCHIT_TOKEN
   --project <name>       project to report under (push; else from CI, then the git remote, then the folder);
                          policy check --api: compare with that project's approvals only;
                          bom: the name the bill of materials gives what it describes
@@ -109,6 +113,7 @@ ${bold("Exit codes")}
      found is the only drift there is.
   run exits with the server's code. With --enforce, a server it refuses exits 1 when it differs
   from mcp.lock and 2 when it could not be checked.
+  device push exits 0 when the control plane took the reading, and 2 when nothing was sent.
 `;
 
 async function main(): Promise<ExitCode> {
@@ -216,6 +221,8 @@ async function main(): Promise<ExitCode> {
       return runCheck(options);
     case "push":
       return runPush({ ...options, apiUrl: values.api, token: values.token, project: values.project, ref: values.ref, commit: values.commit, watch: values.watch });
+    case "device":
+      return runDevice({ action: positionals[1], apiUrl: values.api, token: values.token, json: values.json, timeoutMs });
     case "review":
       return runReview({ ...options, acceptAll: values["accept-all"] });
     case "login":

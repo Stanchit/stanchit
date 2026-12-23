@@ -10,7 +10,22 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **`stanchit device push` sends a developer machine's own MCP configs to the control plane.** Run
+  on a schedule by device management (Jamf, Intune, Kandji), it reads each MCP client's config file
+  in the home directory, as `--user-configs` does, and sends every server they define to
+  `POST /api/v1/devices/reading` under the machine: a random device id kept in
+  `~/.config/stanchit/device.json`, the hostname, the OS user and the platform. The servers
+  `~/.claude.json` keeps for each project, where `claude mcp add` writes by default, go too, with
+  `"scope": "local"` and the project folder's path. It starts no server and reads no project
+  folder. Each server goes with its client, its file and its transport as `mcp.lock` writes it,
+  variables and headers by name only and a credential written literally left out, and a file or
+  entry that cannot be read goes as a problem. Until the first send it says on stderr what it reads,
+  what it sends and where; each send is kept, as sent, in
+  `~/.config/stanchit/device-last-sent.json`, owner-only, which `stanchit device status` prints. It
+  takes a device token, a collector token being refused, and it refuses more than 500 servers, or a
+  name or path too long for the control plane, before sending anything rather than cutting it.
 
 ## [0.33.0] - 2026-12-23
 
