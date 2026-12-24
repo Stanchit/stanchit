@@ -346,7 +346,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.33.0
+      - uses: Stanchit/stanchit@v0.34.0
 ```
 
 That runs `check` against the committed lock, with the stanchit release the action came with,
@@ -360,7 +360,7 @@ To post the findings on the pull request, give the job `pull-requests: write` an
 token:
 
 ```yaml
-      - uses: Stanchit/stanchit@v0.33.0
+      - uses: Stanchit/stanchit@v0.34.0
         with:
           args: --comment
         env:
@@ -371,7 +371,7 @@ To send each reading to a control plane instead, which decides the verdict and k
 add `id-token: write` to the permissions so the reading is signed by the build that sent it:
 
 ```yaml
-      - uses: Stanchit/stanchit@v0.33.0
+      - uses: Stanchit/stanchit@v0.34.0
         with:
           command: push
           api-url: ${{ vars.STANCHIT_API_URL }}
@@ -417,7 +417,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.33.0
+      - uses: Stanchit/stanchit@v0.34.0
         id: stanchit
         with:
           sarif: stanchit.sarif
@@ -456,7 +456,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.33.0
+      - uses: Stanchit/stanchit@v0.34.0
         id: check
         with:
           report: stanchit-report.json
@@ -476,7 +476,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: stanchit-report
-      - uses: Stanchit/stanchit@v0.33.0
+      - uses: Stanchit/stanchit@v0.34.0
         with:
           command: comment
           args: --report stanchit-report.json
@@ -526,7 +526,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.33.0
+      - uses: Stanchit/stanchit@v0.34.0
         id: check
         with:
           report: stanchit-report.json
@@ -546,7 +546,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: stanchit-report
-      - uses: Stanchit/stanchit@v0.33.0
+      - uses: Stanchit/stanchit@v0.34.0
         with:
           command: issue
           args: --report stanchit-report.json
@@ -588,7 +588,7 @@ stanchit-drift:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.33.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.34.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" check --json > stanchit-report.json'
   artifacts:
     when: always
@@ -604,7 +604,7 @@ stanchit-issue:
     action: prepare
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.33.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.34.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" issue --report stanchit-report.json'
 ```
 
@@ -634,7 +634,7 @@ stanchit:
   script:
     # From registry.npmjs.org into a fresh directory, with no .npmrc and no install scripts
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.33.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.34.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - stanchit="$tool/node_modules/.bin/stanchit"
     - '"$stanchit" check --code-quality > gl-code-quality.json || status=$?'
     - '"$stanchit" check --junit > stanchit.xml || true'
@@ -847,7 +847,8 @@ out of the output.
 `scan` exits 1 when anything isn't approved, and 2 when a config file can't be read. Output is
 human-readable by default, or `--json` and `--sarif`. To run it on a schedule from device
 management, a launchd agent, systemd timer or Task Scheduler entry that runs `stanchit scan
---lock <path> --json` and collects the output is enough.
+--lock <path> --json` and collects the output is enough. To send each machine's servers to the
+control plane instead, see [`device push`](#developer-machines-stanchit-device-push).
 
 ### Start servers through the launch wrapper
 
@@ -858,7 +859,7 @@ shell adds to the environment. `stanchit run` can, because it starts the server:
 ```json
 "memory": {
   "command": "npx",
-  "args": ["-y", "--prefix=/", "stanchit@0.33.0", "run", "--server", "memory", "--lock", "/etc/stanchit/mcp.lock",
+  "args": ["-y", "--prefix=/", "stanchit@0.34.0", "run", "--server", "memory", "--lock", "/etc/stanchit/mcp.lock",
            "--", "npx", "-y", "@modelcontextprotocol/server-memory@2.2.2"]
 }
 ```
@@ -1762,7 +1763,7 @@ stanchit:
       aud: https://stanchit.example.com # your control plane's address, as push is given it
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.33.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.34.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" push'
 ```
 
@@ -1784,6 +1785,129 @@ with credentials in it, and does not follow redirects, so the reading and the id
 the control plane you named and nowhere else.
 Without one, the reading is recorded as unverified, exactly as before -- `push` never fails for
 want of a token.
+
+### Developer machines (`stanchit device push`)
+
+`push` reads a repository in CI. The servers an agent on a laptop starts are mostly in its owner's
+own config files, which no repository holds and no build reads. `stanchit device push` reads those
+files on the machine it runs on and sends the servers they define to the control plane
+(`POST /api/v1/devices/reading`), under that machine, so the control plane can list developer
+machines' MCP servers beside the projects'. Device management (Jamf, Intune, Kandji) runs it on a
+schedule.
+
+**What it reads, and what it does not.** Each MCP client's own config file in the home directory,
+the right-hand column of the table under [30 seconds](#30-seconds), with Kiro's and Amazon Q's agent
+files there. From `~/.claude.json` it takes the servers it keeps for each project too
+(`projects.<path>.mcpServers`, where `claude mcp add` writes without `--scope user`), each with
+`"scope": "local"` and that project folder's path in `project`, as the file keys it, with the home
+directory written as `~`; every other server goes with `"scope": "user"`. It reads no project
+folder, and it starts no server. Each server goes with
+its name, its client, its file (the home directory written as `~`) and how it is reached, as
+`mcp.lock` would record it: environment variables and headers by name only, never a value, a URL
+without its query, and a credential written literally in a command or an argument left out.
+Nothing is filled in from the environment, so `${GITHUB_TOKEN}` goes as written. A file that
+cannot be read, or an entry that defines no server it can describe (a WebSocket server, say), goes
+as a problem, by the file's path and why.
+
+**What identifies the machine.** A random id, made on the first run and kept in
+`~/.config/stanchit/device.json` (under `XDG_CONFIG_HOME` when that is set), never derived from the
+hardware or the person; the hostname; the OS user it runs as; and the platform (`darwin`, `win32`,
+`linux`).
+
+**What the person sees.** Until something has been sent, each run first says on stderr which files
+it read, what it sends (a project folder's path among it), to which control plane, and where it
+keeps a copy. Every send is kept,
+exactly as sent, with when, where to, and what the control plane answered, in
+`~/.config/stanchit/device-last-sent.json`, readable by its owner only. `stanchit device status`
+prints it: the device, the servers by client, file and project, and any problems; `--json` prints
+the file.
+
+```sh
+STANCHIT_API_URL=https://stanchit.example.com STANCHIT_TOKEN=... npx stanchit device push
+npx stanchit device status
+```
+
+**The token.** Issue a device token in the dashboard; a collector token is refused (403). Every
+account on a machine can read the token file the examples below write, since the job runs as each
+of them, which is one more reason to give the job a device token and nothing broader.
+
+`device push` exits 0 when the control plane took the reading and 2 when nothing was sent: no token
+or address, the control plane refused it or could not be reached, or the reading is past the control
+plane's limits. Those are checked before anything is sent and never cut to fit: at most 500
+servers, a server name of 1 to 200 characters, a project path of at most 1,000, and a hostname and
+user name of at most 255.
+
+**From device management.** It has to run as the person, not as root or SYSTEM: their configs are
+in their home directory. Node.js 22 or later has to be on the machine. Signed installers are not
+provided yet, so install from npm, pinned to a version.
+
+On macOS, a LaunchAgent runs it at login and hourly for whoever is logged in. Install it as
+`/Library/LaunchAgents/com.example.stanchit-device.plist`, owned by root, mode 644:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.example.stanchit-device</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>export STANCHIT_TOKEN="$(cat '/Library/Application Support/Stanchit/token')"; exec stanchit device push</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>STANCHIT_API_URL</key>
+    <string>https://stanchit.example.com</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+</dict>
+</plist>
+```
+
+A Jamf Pro policy script, run as root, installs stanchit and the token, which Jamf passes as
+parameter 4, and starts the agent for whoever is logged in now:
+
+```sh
+#!/bin/sh
+set -eu
+/usr/local/bin/npm install -g stanchit@0.34.0
+mkdir -p "/Library/Application Support/Stanchit"
+printf '%s' "$4" > "/Library/Application Support/Stanchit/token"
+chmod 644 "/Library/Application Support/Stanchit/token"
+user=$(stat -f %Su /dev/console)
+if [ "$user" != "root" ]; then
+  launchctl bootstrap "gui/$(id -u "$user")" /Library/LaunchAgents/com.example.stanchit-device.plist || true
+fi
+```
+
+On Windows, a scheduled task runs it at logon and hourly as whoever is logged on. Register it as an
+administrator, from an Intune platform script for example, with `$DeviceToken` from the MDM's
+secret store:
+
+```powershell
+$dir = "$env:ProgramData\Stanchit"
+New-Item -ItemType Directory -Force $dir | Out-Null
+Set-Content -NoNewline -Path "$dir\token" -Value $DeviceToken
+Set-Content -Path "$dir\device-push.ps1" -Value @'
+$env:STANCHIT_TOKEN = (Get-Content -Raw "$env:ProgramData\Stanchit\token").Trim()
+$env:STANCHIT_API_URL = "https://stanchit.example.com"
+npx -y stanchit@0.34.0 device push
+'@
+$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dir\device-push.ps1`""
+$logon = New-ScheduledTaskTrigger -AtLogOn
+$hourly = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Hours 1)
+# BUILTIN\Users: the task runs as whoever is logged on, where their configs are.
+$principal = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545" -RunLevel Limited
+Register-ScheduledTask -TaskName "Stanchit device push" -Action $action -Trigger $logon, $hourly -Principal $principal -Force
+```
 
 See [stanchit.com](https://stanchit.com).
 
@@ -1856,7 +1980,7 @@ What a report contains, in full:
   "schema": 2,
   "installId": "3f9c2a7e-...",
   "runId": "9f3c1b80-...",
-  "auditVersion": "0.33.0",
+  "auditVersion": "0.34.0",
   "context": "ci",
   "serverCount": 7,
   "driftedServerCount": 1,
@@ -1923,8 +2047,8 @@ where a flag does the same job the flag wins.
 
 | Variable | Used by | What it does |
 | --- | --- | --- |
-| `STANCHIT_API_URL` | `push` | The control plane to push readings to. Same as `--api`. |
-| `STANCHIT_TOKEN` | `push`, `policy check --api` | The collector token issued in the dashboard. Same as `--token`. Keep it in a CI secret; `push` refuses an address with credentials in it. |
+| `STANCHIT_API_URL` | `push`, `device push` | The control plane to push readings to. Same as `--api`. |
+| `STANCHIT_TOKEN` | `push`, `device push`, `policy check --api` | The collector token issued in the dashboard, or for `device push` a device token. Same as `--token`. Keep it in a CI secret; `push` refuses an address with credentials in it. |
 | `STANCHIT_ID_TOKEN` | `push` | A CI identity token the pipeline minted for this job, which proves which build sent the reading. GitLab mints one into it with `id_tokens` (above); any CI that can mint an OpenID Connect token can set it. GitHub Actions, Buildkite and CircleCI need nothing here: `push` asks for one itself (on GitHub when the job has `id-token: write`). Bitbucket Pipelines hands its step token over in it (above). |
 | `STANCHIT_BUILD_AUDIENCE` | `push` | The audience `push` asks GitHub Actions, Buildkite or CircleCI to mint that token for. Defaults to the control plane's origin (from `--api` or `STANCHIT_API_URL`), which control plane 0.14.1 and later expect; before 0.28.0 it was `stanchit`, which they refuse unless their operator allows the shared audience. Change it only together with the control plane's setting of the same name. When set, it also takes the place of the control plane's address in the reading token's audience, which the control plane accepts because it is configured with the same value. Empty counts as unset, so `${{ vars.X }}` for an unset variable falls back to the default. |
 | `GITHUB_TOKEN` | `comment`, `check --comment`, `issue` | Lets `check` post its findings on the pull request under review, and `issue` keep the drift issue. In GitHub Actions pass `${{ secrets.GITHUB_TOKEN }}` to the step, with `pull-requests: write` for comments and `issues: write` for the issue. Without it, both post nothing and say so. |
@@ -1938,11 +2062,11 @@ where a flag does the same job the flag wins.
 | `STANCHIT_DOCS_URL` | `check --sarif` | Where each finding's "learn more" link points. Unset in this build, so SARIF findings carry no link rather than one that 404s. |
 | `STANCHIT_TELEMETRY_ENDPOINT` | `telemetry` | Where opt-in drift counts are sent. No collector is configured in this build; see above. |
 | `NO_COLOR` | all | Set to anything to turn colour off. Colour is also off when the output is not a terminal, or `TERM=dumb`. |
-| `XDG_CONFIG_HOME` | `login`, `telemetry`, `init`, `check`, `scan` | Where stored server credentials (`stanchit/auth`) and the telemetry preference (`stanchit/config.json`) live. Defaults to `~/.config`. On Linux, also where Zed's settings and VS Code's user data (and so Roo Code's settings) are looked for, and outside Windows where Devin's user directory is (`devin` in it, default `~/.config/devin`), as each of them reads it. |
-| `COPILOT_HOME`, `APPDATA` | `init`, `check`, `scan` | Where the Copilot CLI's config (default `~/.copilot`) and, on Windows, Claude Desktop's, Zed's, VS Code's and Devin's configs are looked for. |
-| `CODEX_HOME`, `GEMINI_CLI_HOME`, `KIRO_HOME` | `init`, `check`, `scan` | Where Codex's `config.toml` (default `~/.codex`), Gemini CLI's user settings (in place of the home directory) and Kiro's global settings and agents (default `~/.kiro`) are looked for, as each client reads the variable. |
-| `CLINE_MCP_SETTINGS_PATH`, `CLINE_DATA_DIR`, `CLINE_DIR` | `init`, `check`, `scan` | Where Cline's MCP settings are looked for, in that order of precedence, as Cline reads them. Default `~/.cline/data/settings/cline_mcp_settings.json`. |
-| `FLATPAK_XDG_CONFIG_HOME`, `VSCODE_APPDATA`, `VSCODE_PORTABLE` | `init`, `check`, `scan` | Where Zed's settings (in a Flatpak) and VS Code's user data, and so Roo Code's settings, are looked for, as Zed and VS Code read them. |
+| `XDG_CONFIG_HOME` | `login`, `telemetry`, `init`, `check`, `scan`, `device` | Where stored server credentials (`stanchit/auth`), the telemetry preference (`stanchit/config.json`), and the device id and the copy of what `device push` last sent (`stanchit/device.json`, `stanchit/device-last-sent.json`) live. Defaults to `~/.config`. On Linux, also where Zed's settings and VS Code's user data (and so Roo Code's settings) are looked for, and outside Windows where Devin's user directory is (`devin` in it, default `~/.config/devin`), as each of them reads it. |
+| `COPILOT_HOME`, `APPDATA` | `init`, `check`, `scan`, `device push` | Where the Copilot CLI's config (default `~/.copilot`) and, on Windows, Claude Desktop's, Zed's, VS Code's and Devin's configs are looked for. |
+| `CODEX_HOME`, `GEMINI_CLI_HOME`, `KIRO_HOME` | `init`, `check`, `scan`, `device push` | Where Codex's `config.toml` (default `~/.codex`), Gemini CLI's user settings (in place of the home directory) and Kiro's global settings and agents (default `~/.kiro`) are looked for, as each client reads the variable. |
+| `CLINE_MCP_SETTINGS_PATH`, `CLINE_DATA_DIR`, `CLINE_DIR` | `init`, `check`, `scan`, `device push` | Where Cline's MCP settings are looked for, in that order of precedence, as Cline reads them. Default `~/.cline/data/settings/cline_mcp_settings.json`. |
+| `FLATPAK_XDG_CONFIG_HOME`, `VSCODE_APPDATA`, `VSCODE_PORTABLE` | `init`, `check`, `scan`, `device push` | Where Zed's settings (in a Flatpak) and VS Code's user data, and so Roo Code's settings, are looked for, as Zed and VS Code read them. |
 
 These are read, never required, and set by the CI provider rather than by you:
 
