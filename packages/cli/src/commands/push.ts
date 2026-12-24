@@ -321,7 +321,7 @@ export function refuseApiUrl(apiUrl: string): string | undefined {
 }
 
 /** What an HTTP header value cannot hold. */
-const UNSENDABLE = /[\r\n\0]/;
+export const UNSENDABLE = /[\r\n\0]/;
 
 /** A label cut to `max` characters, ending in "…" when cut. For what names a thing to a reader, never for a key. */
 function cutLabel(text: string, max: number): string {
