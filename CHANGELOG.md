@@ -24,6 +24,24 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   finds no record. Rebuilt from the 39 runs so far, it holds 21,059 events across 5,385 of 11,410
   servers, the same server by server and run by run as `history.json` counts. The registry entry's
   repository and website are kept too: bounded, http(s) only, with the query and userinfo taken out.
+- **`stanchit device push` counts which MCP tools the machine's agents called.** It reads Claude
+  Code's session logs in `~/.claude/projects` (and `$CLAUDE_CONFIG_DIR/projects`), only those changed
+  in the last 7 UTC days, and sends in the reading's new `usage` object how many times each MCP tool
+  was called each day, by project folder, server and tool, with the calls it cannot put under a
+  server named in the machine's configs counted as `unmatched`. Of each call it takes only the name
+  and the day: no prompt, argument, result, file content or time of a call is sent or kept in the
+  copy on the machine. A call goes under a server by the names in `~/.claude.json`, the person's own
+  and those kept for the session's project, matched whole as Claude Code writes them into its tools'
+  names (`my.server` as `my_server`), so a tool whose name holds `__` stays whole; a plugin's server,
+  a claude.ai connector and a project's `.mcp.json` server are unmatched. The window is counted again
+  on every run and replaces the control plane's days, so runs never count a call twice. A run reads
+  at most 2 GiB of logs, newest first, and skips a line over 8 MiB, sending only the days it read in
+  full and saying so as a problem. The notice before the first send now says it reads the session
+  logs and sends only tool names and counts, and a machine told only of its configs by 0.34.0 is told
+  again, once, with the notice's version kept in `device.json`; `stanchit device status` shows the
+  counts sent. `--no-usage`, or `STANCHIT_USAGE=off`, reads no session log and sends no `usage`.
+  Codex's session logs are not read yet: the rollouts checked held no MCP tool call to confirm how one
+  is recorded.
 
 ## [0.34.0] - 2026-12-24
 

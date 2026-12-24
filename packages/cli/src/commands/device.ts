@@ -14,8 +14,14 @@
  * left out. Nothing is filled from the environment, so a file reads the same under the MDM's job as
  * in its owner's shell, and no variable's value has a way into what is sent.
  *
+ * It also counts which MCP tools the person's agents called, from Claude Code's session logs on the
+ * machine (`usage/`): per day, project folder, server and tool, how many calls, and nothing else of
+ * them. `--no-usage` (or `STANCHIT_USAGE=off`) leaves the logs unread and the counts out.
+ *
  * The person whose machine it is can see what leaves it: the first run says what it reads, what it
- * sends and where, and every send is kept in a file that `device status` prints.
+ * sends and where, and every send is kept in a file that `device status` prints. What it reads has
+ * grown since the first version, so the notice has a version, kept in `device.json`, and a machine
+ * told less than it now does is told again.
  */
 import { randomUUID } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
@@ -26,6 +32,7 @@ import { agentConfigFiles, agentConfigFolders, candidateConfigFiles, homePath, M
 import { CLIENT_MAP_KEY, declaredTransport, readServerEntries } from "../config/parsers";
 import type { ConfigFile } from "../config/types";
 import { configHome } from "../lib/config-home";
+import { hasControl } from "../lib/controls";
 import { EXIT_CLEAN, EXIT_INCOMPLETE, type ExitCode } from "../lib/exit";
 import { bold, dim, green, red, visibleControls, yellow } from "../lib/ui";
 import { USER_AGENT, VERSION } from "../lib/version";
@@ -34,6 +41,7 @@ import type { ClientKind, LockedTransport } from "../lock/types";
 import { writeOwnerOnly } from "../mcp/oauth";
 import { boundReason } from "../mcp/types";
 import { describeRefusal } from "../report/push-error";
+import { claudeCodeLogFolders, readDeviceUsage, USAGE_LIMITS, usageOffByEnv, type DeviceUsage } from "../usage";
 import { refuseApiUrl, UNSENDABLE } from "./push";
 
 export interface DeviceOptions {
@@ -43,6 +51,8 @@ export interface DeviceOptions {
   token?: string;
   /** `status` prints the record as JSON. */
   json?: boolean;
+  /** `push`: false (`--no-usage`) reads no session log and sends no tool-call counts. */
+  usage?: boolean;
   timeoutMs: number;
 }
 
@@ -70,6 +80,8 @@ export interface DeviceConfigs {
   problems: DeviceProblem[];
   /** The files that exist, absolute: each was read, whether or not it could be understood. */
   filesRead: string[];
+  /** Every project folder `~/.claude.json` keys, home written as `~`, with servers of its own or not: what a session's calls are attributed by. */
+  claudeProjects: string[];
 }
 
 /*
@@ -124,6 +136,7 @@ export async function readDeviceConfigs(): Promise<DeviceConfigs> {
   const servers: DeviceServer[] = [];
   const problems: DeviceProblem[] = agents.problems.map(({ file, reason }) => ({ file, reason }));
   const filesRead: string[] = [];
+  const claudeProjects: string[] = [];
   for (const file of files) {
     const at = homePath(file.path);
     // The reader discovery uses: a regular file within a bound, parsed as its client parses it.
@@ -172,20 +185,15 @@ export async function readDeviceConfigs(): Promise<DeviceConfigs> {
     if (file.client === "claude-code") {
       const projects = typeof read.value === "object" && read.value !== null ? (read.value as Record<string, unknown>)["projects"] : undefined;
       if (typeof projects === "object" && projects !== null) {
-        for (const [folder, entry] of Object.entries(projects)) take(entry, isAbsolute(folder) ? homePath(folder) : folder);
+        for (const [folder, entry] of Object.entries(projects)) {
+          const project = isAbsolute(folder) ? homePath(folder) : folder;
+          claudeProjects.push(project);
+          take(entry, project);
+        }
       }
     }
   }
-  return { servers, problems, filesRead };
-}
-
-/** The characters a control plane refuses in what it shows: C0 and C1 controls, and the two Unicode line separators. */
-function hasControl(value: string): boolean {
-  for (const char of value) {
-    const code = char.codePointAt(0) as number;
-    if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) return true;
-  }
-  return false;
+  return { servers, problems, filesRead, claudeProjects };
 }
 
 /** Whether any string inside a transport holds one. */
@@ -259,6 +267,45 @@ async function sentBefore(): Promise<boolean> {
   );
 }
 
+/*
+ * What the notice before a send has said, by version. 1 said the config files; a machine that has
+ * sent and keeps no version was told that much. 2 says the session logs too. The version is kept in
+ * `device.json` once a send that followed the notice succeeds, as the first send is what ends the
+ * first notice.
+ */
+const NOTICE_CONFIGS = 1;
+const NOTICE_USAGE = 2;
+
+/** The notice version `device.json` keeps, or 0. */
+async function noticeGiven(): Promise<number> {
+  try {
+    const held = JSON.parse(await readFile(devicePath(), "utf8")) as unknown;
+    const notice = typeof held === "object" && held !== null ? (held as Record<string, unknown>)["notice"] : undefined;
+    return typeof notice === "number" && Number.isInteger(notice) ? notice : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Keeps the notice version in `device.json`, beside the id, which is written back as it was read. */
+async function keepNotice(version: number): Promise<void> {
+  const path = devicePath();
+  try {
+    const held = JSON.parse(await readFile(path, "utf8")) as unknown;
+    // Only a file that holds an id: the next run would otherwise make a new device of this machine.
+    if (!deviceFile.safeParse(held).success) return;
+    await writeOwnerOnly(path, `${JSON.stringify({ ...(held as Record<string, unknown>), notice: version }, null, 2)}\n`);
+  } catch {
+    // Not kept, so the notice is given again on the next run, which errs on the side of telling.
+  }
+}
+
+/** A problem on one line, as a control plane takes it: a reason cut saying how much was left out. */
+function sendable({ file, reason }: DeviceProblem): DeviceProblem {
+  const flat = oneLine(reason);
+  return { file: oneLine(file), reason: flat.length <= MAX_PROBLEM_REASON ? flat : boundReason(flat, MAX_PROBLEM_REASON - 50) };
+}
+
 /** What the control plane answers a device reading with. */
 const deviceAnswer = z.object({ deviceId: z.string(), servers: z.number(), url: z.string() });
 
@@ -279,6 +326,14 @@ const lastSent = z.object({
       }),
     ),
     problems: z.array(z.object({ file: z.string(), reason: z.string() })),
+    usage: z
+      .object({
+        window: z.object({ from: z.string(), to: z.string() }),
+        rows: z.array(z.object({ day: z.string(), client: z.string(), project: z.string().nullable(), server: z.string(), tool: z.string(), calls: z.number() })),
+        unmatched: z.number(),
+        problems: z.array(z.object({ file: z.string(), reason: z.string() })),
+      })
+      .optional(),
   }),
   response: deviceAnswer.optional(),
 });
@@ -321,6 +376,7 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
   if (options.token !== undefined) {
     process.stderr.write(`${yellow("note:")} --token is visible to other processes on this machine; prefer STANCHIT_TOKEN.\n`);
   }
+  const readUsage = options.usage !== false && !usageOffByEnv();
 
   const configs = await readDeviceConfigs();
   const machine = hostname();
@@ -359,42 +415,74 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
   const device = await deviceId();
   if ("problem" in device) return refuse(device.problem);
 
+  /*
+   * Recomputed whole for the window on every run, and sent as counts and nothing else. Logs that
+   * cannot be read in full are problems of the usage, never a reason to send nothing: the configs go
+   * all the same.
+   */
+  let usage: DeviceUsage | undefined;
+  let usageLeftOut: string | undefined;
+  if (readUsage) {
+    const read = await readDeviceUsage(configs).catch((error: unknown) => ({ omitted: `the session logs could not be read: ${(error as Error).message}` }));
+    if ("omitted" in read) usageLeftOut = read.omitted;
+    else usage = { ...read.usage, problems: read.usage.problems.map(sendable).map((problem) => ({ ...problem, file: cut(problem.file, MAX_PROBLEM_FILE) })) };
+  }
+
   const body = {
     device: { id: device.id, hostname: machine, user, os: process.platform },
     collectorVersion: VERSION,
     servers: configs.servers,
     // `boundReason` says how much it left out after its cut, so it cuts short of the limit.
     // On one line: a control plane refuses a report whose reasons carry a parser's line breaks.
-    problems: configs.problems.map(({ file, reason }) => {
-      const flat = oneLine(reason);
-      return { file: oneLine(file), reason: flat.length <= MAX_PROBLEM_REASON ? flat : boundReason(flat, MAX_PROBLEM_REASON - 50) };
-    }),
+    problems: configs.problems.map(sendable),
+    ...(usage === undefined ? {} : { usage }),
   };
 
   /*
    * Said before the first send, and on every run until one succeeds: what is read, what leaves the
-   * machine and for where, and where the copy of it is kept. The MDM's log is not something the
-   * person reads, which is why the copy, and `device status`, exist.
+   * machine and for where, and where the copy of it is kept. Said again, once, to a machine that was
+   * told less than this run reads. The MDM's log is not something the person reads, which is why the
+   * copy, and `device status`, exist.
    */
-  if (!(await sentBefore())) {
+  const sent = await sentBefore();
+  const told = sent ? Math.max(NOTICE_CONFIGS, await noticeGiven()) : 0;
+  const tell = !sent || (readUsage && told < NOTICE_USAGE);
+  if (tell) {
     const read = configs.filesRead.map((path) => visibleControls(homePath(path)));
+    const logs = claudeCodeLogFolders()
+      .map((path) => visibleControls(homePath(path)))
+      .join(" and ");
     process.stderr.write(
       [
-        `${yellow("note:")} nothing has been sent from this machine yet. Each time it runs, stanchit device push:`,
+        sent
+          ? `${yellow("note:")} stanchit device push now also reads Claude Code's session logs. Each time it runs, stanchit device push:`
+          : `${yellow("note:")} nothing has been sent from this machine yet. Each time it runs, stanchit device push:`,
         `  reads  ${read.length > 0 ? read.join(", ") : "no MCP client config file, as none exists in this home directory"}`,
         "         (each MCP client's own config file in the home directory, with the servers ~/.claude.json keeps",
         "         for each project; it reads no project folder, and it starts no server)",
+        ...(readUsage ? [`         and Claude Code's session logs of the last ${USAGE_LIMITS.days} days (${logs}),`, "         for the MCP tools its agents called"] : []),
         "  sends  each server's name, client, file and how it is reached, with environment values, header values",
         "         and credentials left out, and for a server ~/.claude.json keeps for one project, that project",
         `         folder's path; and this machine's hostname (${visibleControls(machine)}), the OS user (${visibleControls(user)}),`,
-        `         the OS (${process.platform}) and a random device id`,
+        `         the OS (${process.platform}) and a random device id${readUsage ? ";" : ""}`,
+        ...(readUsage
+          ? [
+              "         and from the session logs only tool names and counts: how many times each MCP tool was called",
+              "         each day, by server and project folder, and never a prompt, an argument, a result, a file's",
+              "         content or the time of a call",
+            ]
+          : []),
         `  to     ${visibleControls(apiUrl)}`,
         `  keeps  a copy of what it sent in ${visibleControls(homePath(lastSentPath()))}; stanchit device status shows it`,
+        readUsage ? "  --no-usage, or STANCHIT_USAGE=off, leaves the session logs unread" : "  it reads no session log (--no-usage or STANCHIT_USAGE=off)",
         "",
       ].join("\n"),
     );
   }
-  for (const problem of body.problems) process.stderr.write(`${yellow("not read:")} ${visibleControls(problem.file)}: ${visibleControls(problem.reason)}\n`);
+  for (const problem of [...body.problems, ...(usage?.problems ?? [])]) {
+    process.stderr.write(`${yellow("not read:")} ${visibleControls(problem.file)}: ${visibleControls(problem.reason)}\n`);
+  }
+  if (usageLeftOut !== undefined) process.stderr.write(`${yellow("tool calls not sent:")} ${visibleControls(usageLeftOut)}\n`);
 
   const payload = JSON.stringify(body);
   let response: Response;
@@ -431,8 +519,14 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
     // Sent all the same, so not a failure of the run; the person just cannot see it here.
     process.stderr.write(`${red("not kept:")} the copy of what was sent could not be written to ${visibleControls(homePath(lastSentPath()))}: ${visibleControls((error as Error).message)}\n`);
   }
+  if (tell && readUsage) await keepNotice(NOTICE_USAGE);
 
   const lines = [`${green("✓")} sent ${body.servers.length} server(s) from ${bold(visibleControls(machine))} to ${visibleControls(apiUrl)}`];
+  if (usage) {
+    const calls = usage.rows.reduce((sum, row) => sum + row.calls, 0) + usage.unmatched;
+    const unmatched = usage.unmatched > 0 ? `, ${usage.unmatched} of them to a server none of this machine's configs names` : "";
+    lines.push(`  and ${calls} MCP tool call(s) counted from Claude Code's session logs, ${usage.window.from} to ${usage.window.to}${unmatched}`);
+  }
   if (answer) {
     // The control plane's words, escaped like any text this tool did not write.
     if (answer.servers !== body.servers.length) lines.push(`  ${yellow("note:")} the control plane recorded ${answer.servers} of them`);
@@ -444,9 +538,48 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
   return EXIT_CLEAN;
 }
 
+/** A path within a bound, said to be cut. */
+function cut(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
 /** How a server is reached, on one line: the command and its arguments, or the address. */
 function reached(transport: { type: string; command?: string; args?: string[]; url?: string }): string {
   return transport.type === "stdio" ? [transport.command ?? "", ...(transport.args ?? [])].join(" ") : `${transport.url ?? ""}`;
+}
+
+/**
+ * The tool calls a record sent: by client and project, each tool's calls across the window and on how
+ * many days, then what could not be matched to a server and what could not be read.
+ */
+function usageLines(usage: z.infer<typeof lastSent>["body"]["usage"], shown: (value: string) => string): string[] {
+  if (usage === undefined) return [dim("No tool calls were sent: no session log was read for this send.")];
+  const total = usage.rows.reduce((sum, row) => sum + row.calls, 0) + usage.unmatched;
+  const lines = [`${total} MCP tool call(s) from session logs, ${shown(usage.window.from)} to ${shown(usage.window.to)} (UTC)`];
+  const groups = new Map<string, Map<string, { server: string; tool: string; calls: number; days: Set<string> }>>();
+  for (const row of usage.rows) {
+    const group = JSON.stringify([row.client, row.project]);
+    const tools = groups.get(group) ?? new Map();
+    groups.set(group, tools);
+    const key = JSON.stringify([row.server, row.tool]);
+    const counted = tools.get(key) ?? { server: row.server, tool: row.tool, calls: 0, days: new Set<string>() };
+    counted.calls += row.calls;
+    counted.days.add(row.day);
+    tools.set(key, counted);
+  }
+  for (const [group, tools] of groups) {
+    const [client, project] = JSON.parse(group) as [string, string | null];
+    lines.push(`  ${bold(shown(client))} ${dim("·")} ${project === null ? "no project folder" : `project ${shown(project)}`}`);
+    const counted = [...tools.values()];
+    const servers = Math.max(...counted.map((entry) => entry.server.length));
+    const names = Math.max(...counted.map((entry) => entry.tool.length));
+    for (const entry of counted) {
+      lines.push(`    ${shown(entry.server.padEnd(servers))}  ${shown(entry.tool.padEnd(names))}  ${entry.calls} call(s) on ${entry.days.size} day(s)`);
+    }
+  }
+  if (usage.unmatched > 0) lines.push(`  ${usage.unmatched} call(s) to a server none of this machine's configs names`);
+  for (const problem of usage.problems) lines.push(`  ${yellow(shown(problem.file))}: ${shown(problem.reason)}`);
+  return lines;
 }
 
 async function deviceStatus(options: DeviceOptions): Promise<ExitCode> {
@@ -513,6 +646,7 @@ async function deviceStatus(options: DeviceOptions): Promise<ExitCode> {
     lines.push("", `${body.problems.length} problem(s)`);
     for (const problem of body.problems) lines.push(`  ${yellow(shown(problem.file))}: ${shown(problem.reason)}`);
   }
+  lines.push("", ...usageLines(body.usage, shown));
   lines.push("", dim(`Kept in ${shown(homePath(path))}.`));
   process.stdout.write(`${lines.join("\n")}\n`);
   return EXIT_CLEAN;
