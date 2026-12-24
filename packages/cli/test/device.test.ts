@@ -4,6 +4,7 @@
  * or kept.
  */
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
@@ -16,6 +17,7 @@ import { EXIT_CLEAN, EXIT_INCOMPLETE } from "../src/lib/exit";
 import { VERSION } from "../src/lib/version";
 import { lockTransport } from "../src/lock/build";
 import { configured } from "./helpers";
+import { assistant, prompt, result } from "./session-logs";
 
 /** What `os.hostname()` answers, when a test needs a machine name it cannot have. */
 const machine = vi.hoisted(() => ({ hostname: undefined as string | undefined }));
@@ -25,6 +27,7 @@ vi.mock("node:os", async (importOriginal) => {
 });
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /*
  * Shaped like real credentials, so that a redaction that only catches the obvious would let them
@@ -50,8 +53,10 @@ const LOCATIONS = [
   "CLINE_DIR",
   "COPILOT_HOME",
   "APPDATA",
+  "CLAUDE_CONFIG_DIR",
   "STANCHIT_TOKEN",
   "STANCHIT_API_URL",
+  "STANCHIT_USAGE",
 ];
 
 interface Received {
@@ -181,7 +186,7 @@ describe("device push", () => {
     expect(request?.headers["user-agent"]).toBe(`stanchit/${VERSION} (+https://github.com/Stanchit/stanchit)`);
 
     const body = JSON.parse(request?.body ?? "") as Record<string, unknown>;
-    expect(Object.keys(body)).toEqual(["device", "collectorVersion", "servers", "problems"]);
+    expect(Object.keys(body)).toEqual(["device", "collectorVersion", "servers", "problems", "usage"]);
     expect(body).toEqual({
       device: { id: expect.stringMatching(UUID_V4), hostname: hostname(), user: userInfo().username, os: process.platform },
       collectorVersion: VERSION,
@@ -216,6 +221,8 @@ describe("device push", () => {
         { file: "~/.cursor/mcp.json", reason: 'the server "socket" was not read: WebSocket transport is not supported by the MCP specification or the SDK' },
         { file: "~/.codeium/windsurf/mcp_config.json", reason: expect.stringMatching(/^not valid JSON/) },
       ],
+      // No session log on this machine: the window, with no call in it.
+      usage: { window: { from: expect.stringMatching(DAY), to: expect.stringMatching(DAY) }, rows: [], unmatched: 0, problems: [] },
     });
     // A server of the person's own carries no project; one kept for a project carries it, with nothing of the folder read.
     const sent = body["servers"] as Array<Record<string, unknown>>;
@@ -257,7 +264,8 @@ describe("device push", () => {
     expect(ids[0]).toMatch(UUID_V4);
     expect(ids[1]).toBe(ids[0]);
     const kept = JSON.parse(await readFile(devicePath(), "utf8")) as { id: string; createdAt: string };
-    expect(kept).toEqual({ id: ids[0], createdAt: expect.any(String) });
+    // And which notice it gave, so that a later version that reads more says so.
+    expect(kept).toEqual({ id: ids[0], createdAt: expect.any(String), notice: 2 });
     expect(Number.isNaN(Date.parse(kept.createdAt))).toBe(false);
 
     // What it reads, by name; what it sends, and where; and where the copy is kept.
@@ -269,7 +277,13 @@ describe("device push", () => {
     expect(first.stderr).toContain(`hostname (${hostname()}), the OS user (${userInfo().username})`);
     expect(first.stderr).toContain(`to     ${origin}`);
     expect(first.stderr).toContain("~/.config/stanchit/device-last-sent.json");
+    // The session logs: what is read from them, and that only names and counts are sent.
+    expect(first.stderr).toContain("and Claude Code's session logs of the last 7 days (~/.claude/projects),\n         for the MCP tools its agents called");
+    expect(first.stderr).toContain("the OS (" + process.platform + ") and a random device id;\n         and from the session logs only tool names and counts");
+    expect(first.stderr).toContain("never a prompt, an argument, a result, a file's\n         content or the time of a call");
+    expect(first.stderr).toContain("--no-usage, or STANCHIT_USAGE=off, leaves the session logs unread");
     expect(second.stderr).not.toContain("nothing has been sent");
+    expect(second.stderr).not.toContain("Each time it runs");
   });
 
   it("keeps exactly what it sent, owner-only, and device status shows it", async () => {
@@ -380,6 +394,113 @@ describe("device push", () => {
     expect(existsSync(lastSentPath())).toBe(false);
     // Nothing has been sent yet, so the next run says what it does again.
     expect((await push()).stderr).toContain("nothing has been sent from this machine yet");
+  });
+
+  it("sends how often each MCP tool was called, from Claude Code's session logs, and no prompt, argument or result", async () => {
+    await fixtures();
+    const web = join(home, "code", "web");
+    const when = new Date(Date.now() - 60_000).toISOString();
+    const day = when.slice(0, 10);
+    // What a session holds that must never leave the machine: built here, a credential among it.
+    const PROMPT = ["summarise", "the", "board", "deck", "for", "q3"].join(" ");
+    const ARGUMENT = ["sk", "live", "a".repeat(24)].join("_");
+    const RESULT = ["revenue", "was", "4.2", "million"].join(" ");
+    const CONTENT = ["BEGIN", "PRIVATE", "NOTES"].join("-");
+    await inHome(
+      ".claude/projects/-code-web/0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b.jsonl",
+      [
+        prompt(when, web, PROMPT),
+        assistant(when, web, [{ id: "toolu_1", name: "mcp__web-db__query", input: { sql: `select * from notes where key = '${ARGUMENT}'` } }], `The person asked: ${PROMPT}`),
+        result(when, web, "toolu_1", `${RESULT}\n${CONTENT}`),
+        assistant(when, web, [
+          { id: "toolu_2", name: "mcp__memory__recall", input: { query: ARGUMENT } },
+          { id: "toolu_3", name: "mcp__claude_ai_Notion__search", input: { query: PROMPT } },
+          { id: "toolu_4", name: "mcp__web-db__query", input: { path: CONTENT } },
+        ]),
+        result(when, web, "toolu_4", CONTENT),
+      ].join("\n"),
+    );
+    const run = await push();
+    expect(run.code).toBe(EXIT_CLEAN);
+    const body = JSON.parse(received[0]?.body ?? "") as { usage: unknown };
+    expect(body.usage).toEqual({
+      window: { from: expect.stringMatching(DAY), to: expect.stringMatching(DAY) },
+      rows: [
+        { day, client: "claude-code", project: "~/code/web", server: "memory", tool: "recall", calls: 1 },
+        { day, client: "claude-code", project: "~/code/web", server: "web-db", tool: "query", calls: 2 },
+      ],
+      // The claude.ai connector, which no config on the machine names.
+      unmatched: 1,
+      problems: [],
+    });
+    expect(run.stdout).toMatch(/and 4 MCP tool call\(s\) counted from Claude Code's session logs, \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}, 1 of them to a server none of this machine's configs names/);
+
+    // Kept as sent, and shown as counts.
+    const kept = await readFile(lastSentPath(), "utf8");
+    expect((JSON.parse(kept) as { body: { usage: unknown } }).body.usage).toEqual(body.usage);
+    const shown = await status();
+    expect(shown.stdout).toMatch(/4 MCP tool call\(s\) from session logs, \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2} \(UTC\)/);
+    expect(shown.stdout).toMatch(/claude-code · project ~\/code\/web\n +memory +recall +1 call\(s\) on 1 day\(s\)\n +web-db +query +2 call\(s\) on 1 day\(s\)/);
+    expect(shown.stdout).toContain("1 call(s) to a server none of this machine's configs names");
+    const json = await status(true);
+
+    // Nothing of what the session said, asked or was answered, anywhere.
+    for (const text of [PROMPT, ARGUMENT, RESULT, CONTENT]) {
+      expect(received[0]?.body).not.toContain(text);
+      expect(kept).not.toContain(text);
+      expect(run.stdout + run.stderr).not.toContain(text);
+      expect(shown.stdout + shown.stderr).not.toContain(text);
+      expect(json.stdout).not.toContain(text);
+    }
+    // Nor when the call was made, beyond its day.
+    expect(received[0]?.body).not.toContain(when);
+    expect(kept).not.toContain(when);
+  });
+
+  it("reads no session log and sends no usage with --no-usage, or STANCHIT_USAGE=off", async () => {
+    await fixtures();
+    const when = new Date(Date.now() - 60_000).toISOString();
+    await inHome(".claude/projects/-code-web/0c0c0c0c-0c0c-4c0c-8c0c-0c0c0c0c0c0c.jsonl", assistant(when, join(home, "code", "web"), [{ id: "toolu_1", name: "mcp__web-db__query" }]));
+    const run = await capture(() => runDevice({ action: "push", apiUrl: origin, token: "stch_device_test", usage: false, timeoutMs: 10_000 }));
+    expect(run.code).toBe(EXIT_CLEAN);
+    expect(Object.keys(JSON.parse(received[0]?.body ?? "") as object)).toEqual(["device", "collectorVersion", "servers", "problems"]);
+    expect(run.stderr).toContain("nothing has been sent from this machine yet");
+    expect(run.stderr).toContain("it reads no session log (--no-usage or STANCHIT_USAGE=off)");
+    expect(run.stderr).not.toContain("session logs of the last");
+    expect(run.stdout).not.toContain("MCP tool call");
+    expect(Object.keys((JSON.parse(await readFile(lastSentPath(), "utf8")) as { body: object }).body)).not.toContain("usage");
+    expect((await status()).stdout).toContain("No tool calls were sent: no session log was read for this send.");
+
+    setEnv({ STANCHIT_USAGE: "off" });
+    expect((await push()).code).toBe(EXIT_CLEAN);
+    expect(Object.keys(JSON.parse(received[1]?.body ?? "") as object)).toEqual(["device", "collectorVersion", "servers", "problems"]);
+  });
+
+  it("tells a machine that was told only of its configs that it now reads session logs, once", async () => {
+    await fixtures();
+    // As 0.34.0 left a machine: an id with no notice version, and a record of a send.
+    const id = randomUUID();
+    await mkdir(dirname(devicePath()), { recursive: true });
+    await writeFile(devicePath(), `${JSON.stringify({ id, createdAt: "2026-12-24T09:00:00.000Z" }, null, 2)}\n`);
+    await writeFile(lastSentPath(), JSON.stringify({ sentAt: "2026-12-24T09:00:00.000Z", api: origin, body: { device: { id, hostname: "h", user: "u", os: "darwin" }, collectorVersion: "0.34.0", servers: [], problems: [] } }));
+
+    // Reading no more than before, it has nothing new to say.
+    const unchanged = await capture(() => runDevice({ action: "push", apiUrl: origin, token: "stch_device_test", usage: false, timeoutMs: 10_000 }));
+    expect(unchanged.stderr).not.toContain("Each time it runs");
+
+    const told = await push();
+    expect(told.code).toBe(EXIT_CLEAN);
+    expect(told.stderr).toContain("note: stanchit device push now also reads Claude Code's session logs. Each time it runs, stanchit device push:");
+    expect(told.stderr).not.toContain("nothing has been sent");
+    expect(told.stderr).toContain("and Claude Code's session logs of the last 7 days (~/.claude/projects),\n         for the MCP tools its agents called");
+    expect(told.stderr).toContain("and from the session logs only tool names and counts");
+    // The same device, now with the notice it was given.
+    expect(JSON.parse(await readFile(devicePath(), "utf8"))).toEqual({ id, createdAt: "2026-12-24T09:00:00.000Z", notice: 2 });
+    expect(received.map((request) => (JSON.parse(request.body) as { device: { id: string } }).device.id)).toEqual([id, id]);
+
+    const again = await push();
+    expect(again.code).toBe(EXIT_CLEAN);
+    expect(again.stderr).not.toContain("Each time it runs");
   });
 
   it("is a usage error without push or status", async () => {
