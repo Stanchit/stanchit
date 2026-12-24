@@ -37,7 +37,8 @@ ${bold("Usage")}
   stanchit check                re-capture, diff against the lock, fail on drift
   stanchit review               show what changed and accept it into the lock
   stanchit push                 send the surface to a control plane, which decides the verdict
-  stanchit device push          send this machine's own MCP configs to a control plane, starting no server
+  stanchit device push          send this machine's own MCP configs, and how often its agents called each MCP
+                                  tool, to a control plane, starting no server
   stanchit device status        show what device push last sent from this machine
   stanchit login <server>       authorize a remote server once, in a browser
   stanchit logout <server>      delete the stored credentials for a server
@@ -66,6 +67,8 @@ ${bold("Options")}
                          PyPI releases on osv.dev (or STANCHIT_ADVISORIES=off, or policy.advisories.lookup;
                          push looks them up only when the control plane's policy does)
   --user-configs         also pin servers from your own configs (~/.claude.json, Claude Desktop, ...)
+  --no-usage             device push: read no session log, and send no counts of the MCP tools agents called
+                         (or STANCHIT_USAGE=off)
   --no-sandbox           init, review: start no plugin's own server in a Docker sandbox to read its tools
   --start-servers        init, review: start the servers mcp.lock does not pin as they start now without asking,
                          which is how they run with no terminal (the commands are shown either way)
@@ -143,6 +146,7 @@ async function main(): Promise<ExitCode> {
       "no-provenance": { type: "boolean", default: false },
       "no-advisories": { type: "boolean", default: false },
       "user-configs": { type: "boolean", default: false },
+      "no-usage": { type: "boolean", default: false },
       "no-sandbox": { type: "boolean", default: false },
       "start-servers": { type: "boolean", default: false },
       json: { type: "boolean", default: false },
@@ -222,7 +226,7 @@ async function main(): Promise<ExitCode> {
     case "push":
       return runPush({ ...options, apiUrl: values.api, token: values.token, project: values.project, ref: values.ref, commit: values.commit, watch: values.watch });
     case "device":
-      return runDevice({ action: positionals[1], apiUrl: values.api, token: values.token, json: values.json, timeoutMs });
+      return runDevice({ action: positionals[1], apiUrl: values.api, token: values.token, json: values.json, usage: values["no-usage"] !== true, timeoutMs });
     case "review":
       return runReview({ ...options, acceptAll: values["accept-all"] });
     case "login":

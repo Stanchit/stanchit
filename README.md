@@ -1792,8 +1792,9 @@ want of a token.
 own config files, which no repository holds and no build reads. `stanchit device push` reads those
 files on the machine it runs on and sends the servers they define to the control plane
 (`POST /api/v1/devices/reading`), under that machine, so the control plane can list developer
-machines' MCP servers beside the projects'. Device management (Jamf, Intune, Kandji) runs it on a
-schedule.
+machines' MCP servers beside the projects'. It also counts, from Claude Code's session logs, how
+often the agents on the machine called each MCP tool, so the control plane can compare what was
+used with what was approved. Device management (Jamf, Intune, Kandji) runs it on a schedule.
 
 **What it reads, and what it does not.** Each MCP client's own config file in the home directory,
 the right-hand column of the table under [30 seconds](#30-seconds), with Kiro's and Amazon Q's agent
@@ -1809,18 +1810,46 @@ Nothing is filled in from the environment, so `${GITHUB_TOKEN}` goes as written.
 cannot be read, or an entry that defines no server it can describe (a WebSocket server, say), goes
 as a problem, by the file's path and why.
 
+**Which MCP tools were called, from the session logs.** It reads Claude Code's session logs in
+`~/.claude/projects` (and in `$CLAUDE_CONFIG_DIR/projects` when that is set): each session's log
+and its subagents', and only those changed in the last 7 days (UTC). From each log it takes the MCP
+tool calls the agent made (`mcp__<server>__<tool>`), and of each call only its name and its day.
+It sends, in the reading's `usage`, for each day, project folder, server and tool, how many calls
+there were. It never sends a prompt, an argument, a result, a file's content or the time of a call,
+and none of them is kept in the copy on the machine either. Codex's session logs are not read yet.
+
+A call goes under a server by the names in the machine's own configs: the servers of the person's
+own in `~/.claude.json`, and those it keeps for the project the session ran in (the project folder
+that is the session's folder or contains it), a project's server standing for one's own of the same
+name as it does in Claude Code. Claude Code writes a server's name into its tools' names with every
+character other than a letter, a digit, `_` or `-` as `_` (`my.server` is `mcp__my_server__…`), and
+the server is matched by its whole name, so a tool whose own name holds `__` stays whole. A call to
+a server no config on the machine names (a plugin's, a claude.ai connector, one in a project's
+`.mcp.json`) is counted in `unmatched` and not listed. Each row goes with the session's folder as
+`project`, with the home directory written as `~`, or for a server kept for one project, that
+project's path; the tool goes as the log writes it.
+
+The 7 days are counted again from the logs on every run and replace what the control plane holds for
+them, so a second run in a day, or a lost copy, never counts a call twice. A run reads at most 2 GiB
+of logs, newest first, and skips a line longer than 8 MiB; when that leaves a day short, only the
+days read in full are sent, and the rest is said as a problem. A log it cannot read is a problem
+too, and neither stops the configs being sent. `--no-usage`, or `STANCHIT_USAGE=off`, reads no
+session log and sends no `usage`.
+
 **What identifies the machine.** A random id, made on the first run and kept in
 `~/.config/stanchit/device.json` (under `XDG_CONFIG_HOME` when that is set), never derived from the
 hardware or the person; the hostname; the OS user it runs as; and the platform (`darwin`, `win32`,
 `linux`).
 
 **What the person sees.** Until something has been sent, each run first says on stderr which files
-it read, what it sends (a project folder's path among it), to which control plane, and where it
-keeps a copy. Every send is kept,
+it read, that it reads Claude Code's session logs and sends only tool names and counts from them,
+what else it sends (a project folder's path among it), to which control plane, and where it keeps a
+copy. A machine that was told only of its config files, by 0.34.0, is told of the session logs on
+its next run, once: the notice it gave is kept in `device.json`. Every send is kept,
 exactly as sent, with when, where to, and what the control plane answered, in
 `~/.config/stanchit/device-last-sent.json`, readable by its owner only. `stanchit device status`
-prints it: the device, the servers by client, file and project, and any problems; `--json` prints
-the file.
+prints it: the device, the servers by client, file and project, any problems, and the tool calls
+sent, each tool's calls over the 7 days by project; `--json` prints the file.
 
 ```sh
 STANCHIT_API_URL=https://stanchit.example.com STANCHIT_TOKEN=... npx stanchit device push
@@ -2053,6 +2082,7 @@ where a flag does the same job the flag wins.
 | `STANCHIT_TOKEN` | `push`, `device push`, `policy check --api` | The collector token issued in the dashboard, or for `device push` a device token. Same as `--token`. Keep it in a CI secret; `push` refuses an address with credentials in it. |
 | `STANCHIT_ID_TOKEN` | `push` | A CI identity token the pipeline minted for this job, which proves which build sent the reading. GitLab mints one into it with `id_tokens` (above); any CI that can mint an OpenID Connect token can set it. GitHub Actions, Buildkite and CircleCI need nothing here: `push` asks for one itself (on GitHub when the job has `id-token: write`). Bitbucket Pipelines hands its step token over in it (above). |
 | `STANCHIT_BUILD_AUDIENCE` | `push` | The audience `push` asks GitHub Actions, Buildkite or CircleCI to mint that token for. Defaults to the control plane's origin (from `--api` or `STANCHIT_API_URL`), which control plane 0.14.1 and later expect; before 0.28.0 it was `stanchit`, which they refuse unless their operator allows the shared audience. Change it only together with the control plane's setting of the same name. When set, it also takes the place of the control plane's address in the reading token's audience, which the control plane accepts because it is configured with the same value. Empty counts as unset, so `${{ vars.X }}` for an unset variable falls back to the default. |
+| `STANCHIT_USAGE` | `device push` | `off` (or `0`, `false`, `no`) reads no session log and sends no counts of the MCP tools agents called, as `--no-usage` does. Any other value leaves it on. |
 | `GITHUB_TOKEN` | `comment`, `check --comment`, `issue` | Lets `check` post its findings on the pull request under review, and `issue` keep the drift issue. In GitHub Actions pass `${{ secrets.GITHUB_TOKEN }}` to the step, with `pull-requests: write` for comments and `issues: write` for the issue. Without it, both post nothing and say so. |
 | `STANCHIT_GITLAB_TOKEN` | `comment`, `check --comment`, `issue` | A GitLab token with the `api` scope (a project access token, Reporter or above), for merge request comments and the drift issue from GitLab CI, or from CircleCI, Buildkite or Jenkins building a GitLab project. GitLab's own `CI_JOB_TOKEN` cannot write notes or issues. A self-managed instance is reached only when named in `STANCHIT_GITLAB_API_URL` (or by GitLab CI's own `CI_API_V4_URL`), never an address made from a repository URL. |
 | `STANCHIT_BITBUCKET_TOKEN` | `comment`, `check --comment` | A Bitbucket access token with `pullrequest:write`, for pull request comments from Bitbucket Pipelines, CircleCI, Buildkite or Jenkins. |
@@ -2069,6 +2099,7 @@ where a flag does the same job the flag wins.
 | `CODEX_HOME`, `GEMINI_CLI_HOME`, `KIRO_HOME` | `init`, `check`, `scan`, `device push` | Where Codex's `config.toml` (default `~/.codex`), Gemini CLI's user settings (in place of the home directory) and Kiro's global settings and agents (default `~/.kiro`) are looked for, as each client reads the variable. |
 | `CLINE_MCP_SETTINGS_PATH`, `CLINE_DATA_DIR`, `CLINE_DIR` | `init`, `check`, `scan`, `device push` | Where Cline's MCP settings are looked for, in that order of precedence, as Cline reads them. Default `~/.cline/data/settings/cline_mcp_settings.json`. |
 | `FLATPAK_XDG_CONFIG_HOME`, `VSCODE_APPDATA`, `VSCODE_PORTABLE` | `init`, `check`, `scan`, `device push` | Where Zed's settings (in a Flatpak) and VS Code's user data, and so Roo Code's settings, are looked for, as Zed and VS Code read them. |
+| `CLAUDE_CONFIG_DIR` | `device push` | Where Claude Code keeps its session logs (`projects` in it) when it is not `~/.claude`. `device push` reads `~/.claude/projects` and, when this is set to an absolute path, its `projects` too. |
 
 These are read, never required, and set by the CI provider rather than by you:
 
