@@ -320,6 +320,7 @@ describe("the crawl's commit job, which holds the write token", () => {
   it("is the only crawl job that can write", () => {
     expect(commit).toContain("contents: write");
     expect(jobBlock(crawl, "crawl")).not.toContain("contents: write");
+    expect(jobBlock(crawl, "backfill")).not.toContain("contents: write");
   });
 
   it("leaves no token in .git/config", () => {
@@ -349,6 +350,7 @@ describe.skipIf(process.platform === "win32")("the crawl's artifact check and co
   const jobEnv = Object.fromEntries([...jobBlock(crawl, "commit").matchAll(/^\s+(GIT_CONFIG_\w+): "?([^"\n]*)"?$/gm)].map(([, name, value]) => [name!, value!]));
   const GOOD = {
     "history.json": '{"runs":[]}\n',
+    "records.json": '{"version":1,"runs":[],"servers":{}}\n',
     "drift-report.json": "{}\n",
     "drift-report.md": "# report\n",
     "corpus/ab/example.server_mcp-0123456789ab.lock": "{}\n",
@@ -424,6 +426,12 @@ describe.skipIf(process.platform === "win32")("the crawl's artifact check and co
     expect(verdict(await artifact({ ...GOOD, "history.json": "{ not json" })).status).toBe(1);
   });
 
+  it("refuses an artifact without its change record, or with one that is not JSON", async () => {
+    const { "records.json": _, ...withoutRecord } = GOOD;
+    expect(verdict(await artifact(withoutRecord)).status).toBe(1);
+    expect(verdict(await artifact({ ...GOOD, "records.json": "{ not json" })).status).toBe(1);
+  });
+
   it("commits exactly what the crawl wrote, deletions included, with no hook or fsmonitor run", async () => {
     const base = await realpath(await mkdtemp(join(tmpdir(), "stanchit-crawl-commit-")));
     dirs.push(base);
@@ -470,6 +478,99 @@ describe.skipIf(process.platform === "win32")("the crawl's artifact check and co
     // And the control: without the job's environment, the same repository runs both.
     git(worktree, "commit", "-q", "--allow-empty", "-m", "control");
     expect(await readFile(marker, "utf8")).toContain("hook.sh");
+  });
+});
+
+/*
+ * The change record is rebuilt from every commit on the state branch, once, by a job ahead of the
+ * crawl. Every other day that job reads one commit and stops, and the crawl's own restore stays one
+ * commit deep. The two steps that decide and hand over are run for real.
+ */
+describe.skipIf(process.platform === "win32")("the crawl's change-record backfill", () => {
+  const crawl = WORKFLOWS.find(({ name }) => name === "crawl.yml")!.text;
+  const backfill = jobBlock(crawl, "backfill");
+  const look = runScript(crawl, "Look for the change record");
+  const take = runScript(crawl, "Take the change record");
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+  });
+
+  async function tempDir(): Promise<string> {
+    const path = await realpath(await mkdtemp(join(tmpdir(), "stanchit-crawl-record-")));
+    dirs.push(path);
+    return path;
+  }
+
+  const env = (home: string, more: Record<string, string> = {}) => ({ PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1", ...more });
+  const git = (cwd: string, home: string, ...args: string[]): string => {
+    const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8", env: env(home) });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const bash = (script: string, cwd: string, vars: Record<string, string>) =>
+    spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], { cwd, encoding: "utf8", env: env(cwd, vars) });
+
+  /** A remote whose crawl-state branch has two commits, the last with or without records.json; and a checkout of it, as actions/checkout leaves one. */
+  async function remote(withRecord: boolean | "no branch"): Promise<{ base: string; checkout: string; tip: string }> {
+    const base = await tempDir();
+    const origin = join(base, "origin");
+    await mkdir(origin);
+    git(origin, base, "init", "-q", "-b", withRecord === "no branch" ? "main" : "crawl-state");
+    for (const day of [1, 2]) {
+      await writeFile(join(origin, "history.json"), JSON.stringify({ version: 1, runs: Array.from({ length: day }, (_, i) => ({ at: String(i) })) }));
+      if (withRecord === true && day === 2) await writeFile(join(origin, "records.json"), "{}");
+      git(origin, base, "add", "-A");
+      git(origin, base, "commit", "-qm", `crawl: day ${day}`);
+    }
+    const checkout = join(base, "checkout");
+    await mkdir(checkout);
+    git(checkout, base, "init", "-q");
+    git(checkout, base, "remote", "add", "origin", `file://${origin}`);
+    return { base, checkout, tip: git(origin, base, "rev-parse", "HEAD") };
+  }
+
+  async function outputs(checkout: string): Promise<{ status: number | null; out: string }> {
+    const file = join(checkout, "..", "github-output");
+    await writeFile(file, "");
+    const result = bash(look, checkout, { GITHUB_OUTPUT: file });
+    return { status: result.status, out: await readFile(file, "utf8") };
+  }
+
+  it("asks for a backfill, and names the commit to build it from, only when the branch has no record", async () => {
+    const without = await remote(false);
+    expect(await outputs(without.checkout)).toEqual({ status: 0, out: `needed=true\ncommit=${without.tip}\n` });
+    // Having looked at one commit, and no more.
+    expect(git(without.checkout, without.base, "rev-list", "--count", "origin/crawl-state")).toBe("1");
+
+    const withRecord = await remote(true);
+    expect(await outputs(withRecord.checkout)).toEqual({ status: 0, out: "" });
+    expect(await outputs((await remote("no branch")).checkout)).toEqual({ status: 0, out: "" });
+  });
+
+  it("fetches the branch's whole history in that job alone, and only when it builds the record", () => {
+    expect(backfill).toMatch(/- name: Fetch the state branch's history\n\s+if: steps\.record\.outputs\.needed == 'true'\n\s+run: git fetch --unshallow origin crawl-state/);
+    expect(crawl.match(/--unshallow/g)).toHaveLength(1);
+    expect(runScript(crawl, "Restore crawl state")).toContain("git fetch --depth 1 origin crawl-state");
+    expect(jobBlock(crawl, "crawl")).toMatch(/\n {4}needs: backfill\n/);
+  });
+
+  it("hands the record to the crawl only if it was built from the state the crawl restored", async () => {
+    const base = await tempDir();
+    const state = join(base, "crawl-state");
+    await mkdir(state);
+    git(state, base, "init", "-q");
+    git(state, base, "commit", "-q", "--allow-empty", "-m", "crawl: day 2");
+    const head = git(state, base, "rev-parse", "HEAD");
+    await mkdir(join(base, "temp", "change-record"), { recursive: true });
+    await writeFile(join(base, "temp", "change-record", "records.json"), '{"version":1}');
+
+    const other = head.replace(/^./, (c) => (c === "0" ? "1" : "0"));
+    expect(bash(take, base, { RUNNER_TEMP: join(base, "temp"), BUILT_FROM: other }).status).toBe(1);
+    await expect(readFile(join(state, "records.json"), "utf8")).rejects.toThrow();
+
+    expect(bash(take, base, { RUNNER_TEMP: join(base, "temp"), BUILT_FROM: head }).status).toBe(0);
+    expect(await readFile(join(state, "records.json"), "utf8")).toBe('{"version":1}');
   });
 });
 

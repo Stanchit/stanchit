@@ -10,7 +10,20 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **The crawl keeps a change record of every public server it has read.** `records.json`, beside
+  the corpus on the `crawl-state` branch and as public, holds for each server the counts
+  `history.json` keeps and one event for each run in which the server changed what it declares: the
+  run, how many changes of each severity and kind, and the tools, resources and prompts they were
+  scoped to (at most 20 names). A first reading, a re-baseline across a collector change and a run
+  that could not reach the server are not events. Each run appends its own, and names the commit
+  that holds the run before it; the runs since 11 November 2026 are rebuilt once from the branch's
+  history by `pnpm crawl:backfill`, which diffs each server's corpus file between the commits of
+  consecutive runs and which the workflow runs, in a read-only job of its own, the first time it
+  finds no record. Rebuilt from the 39 runs so far, it holds 21,059 events across 5,385 of 11,410
+  servers, the same server by server and run by run as `history.json` counts. The registry entry's
+  repository and website are kept too: bounded, http(s) only, with the query and userinfo taken out.
 
 ## [0.34.0] - 2026-12-24
 

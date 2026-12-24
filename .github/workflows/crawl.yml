@@ -27,11 +27,73 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The change record, records.json: for each server, the runs in which it changed what it declares
+  # and how. Each crawl appends its own run; the runs before the record was kept are rebuilt once,
+  # here, by diffing each server's corpus file between the commits of consecutive runs, on the first
+  # run that finds the branch without one. See packages/cli/src/crawl/backfill.ts.
+  # A job of its own, ahead of the crawl, so its minutes do not come out of the crawl's hour, which
+  # the crawl fills on some days by itself. Every other day it looks at the branch's last commit,
+  # finds the record and stops. Read-only, like the crawl: the history it reads is what strangers'
+  # servers sent.
+  backfill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      built: ${{ steps.record.outputs.needed }}
+      commit: ${{ steps.record.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for the change record
+        id: record
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin crawl-state >/dev/null 2>&1; then
+            git fetch --depth 1 origin crawl-state
+            if ! git cat-file -e origin/crawl-state:records.json 2>/dev/null; then
+              echo "needed=true" >> "$GITHUB_OUTPUT"
+              echo "commit=$(git rev-parse origin/crawl-state)" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      # The whole branch, this once: every commit on it is a run's state.
+      - name: Fetch the state branch's history
+        if: steps.record.outputs.needed == 'true'
+        run: git fetch --unshallow origin crawl-state
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: steps.record.outputs.needed == 'true'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.record.outputs.needed == 'true'
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - if: steps.record.outputs.needed == 'true'
+        run: pnpm install --frozen-lockfile
+      # Read from git objects up to the commit looked at above; nothing is checked out. Absolute
+      # paths, for the reason given at the crawl step.
+      - name: Backfill the change record
+        if: steps.record.outputs.needed == 'true'
+        env:
+          STATE_COMMIT: ${{ steps.record.outputs.commit }}
+        run: pnpm crawl:backfill --state "$RUNNER_TEMP/change-record" --repo "$GITHUB_WORKSPACE" --ref "$STATE_COMMIT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.record.outputs.needed == 'true'
+        with:
+          name: change-record
+          path: ${{ runner.temp }}/change-record/records.json
+          if-no-files-found: error
+          retention-days: 1
+
   # Parses what public registry servers send, so it holds no token that can write. The write token
   # used to sit in .git/config for the whole crawl (actions/checkout persists it), where code
   # execution through a parser bug could push to any unprotected ref or move a tag. It also skips
   # the shared pnpm cache, which it would otherwise write for jobs that run on develop.
   crawl:
+    # Not without the change record, when the branch has none: a run that wrote one holding only
+    # itself would publish a record missing every run before it, and the backfill would not run.
+    needs: backfill
     # Pinned rather than latest: the ubuntu-latest label began moving to Ubuntu 26 on 19 October
     # 2026, and a runner that changes underneath you is a variable nobody chose. Raise this
     # deliberately, with the rest of the matrix green.
@@ -51,10 +113,10 @@ jobs:
           # and this job must not read a cache other runs write.
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
-      # The state branch holds corpus/, one mcp.lock per server, and history.json. It is created on
-      # the first run. It was one corpus.lock of every server until that passed GitHub's 100 MB
-      # file limit at 305 MB: every commit below was refused, so each run started from nothing and
-      # no rate ever accumulated. See packages/cli/src/crawl/corpus.ts.
+      # The state branch holds corpus/, one mcp.lock per server, history.json and records.json. It
+      # is created on the first run. It was one corpus.lock of every server until that passed
+      # GitHub's 100 MB file limit at 305 MB: every commit below was refused, so each run started
+      # from nothing and no rate ever accumulated. See packages/cli/src/crawl/corpus.ts.
       - name: Restore crawl state
         run: |
           if git ls-remote --exit-code --heads origin crawl-state >/dev/null 2>&1; then
@@ -66,6 +128,26 @@ jobs:
             git -C crawl-state rm -rf . >/dev/null 2>&1 || true
           fi
 
+      # The change record the backfill job built, when the branch had none. Downloaded beside the
+      # worktree and copied in by name, so the artifact can put nothing else there.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.backfill.outputs.built == 'true'
+        with:
+          name: change-record
+          path: ${{ runner.temp }}/change-record
+      - name: Take the change record
+        if: needs.backfill.outputs.built == 'true'
+        env:
+          BUILT_FROM: ${{ needs.backfill.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # Built from the commit restored here, or it names runs this state does not hold.
+          if [ "$(git -C crawl-state rev-parse HEAD)" != "$BUILT_FROM" ]; then
+            echo "::error::the change record was built from another commit of crawl-state than the one restored"
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/change-record/records.json" crawl-state/records.json
+
       # The input goes through the environment, never into the command text. Interpolating
       # `${{ inputs.* }}` directly into `run:` lets the value close the quote and append a
       # command -- the standard Actions script-injection hole, and not one a security tool
@@ -76,10 +158,14 @@ jobs:
       # worktree committed below is `crawl-state` at the repository root. The crawl succeeded
       # every time and the commit step then found an empty directory and reported that the crawl
       # had recorded nothing, which is the opposite of what had happened.
+      # --state-commit is the commit the state came from, which holds the previous run: the change
+      # record names each run's commit, and a run cannot know its own until after it ends.
       - name: Crawl
         env:
           CRAWL_LIMIT: ${{ inputs.limit }}
-        run: pnpm crawl --state "$GITHUB_WORKSPACE/crawl-state" --timeout 20000 --concurrency 8 ${CRAWL_LIMIT:+--limit "$CRAWL_LIMIT"}
+        run: |
+          state_commit=$(git -C crawl-state rev-parse --verify --quiet HEAD || true)
+          pnpm crawl --state "$GITHUB_WORKSPACE/crawl-state" --state-commit "$state_commit" --timeout 20000 --concurrency 8 ${CRAWL_LIMIT:+--limit "$CRAWL_LIMIT"}
 
       # The new state, handed to the commit job: the only thing that crosses over. Hidden files
       # (the worktree's .git) are left out by default. Kept a day: the branch is the record, and
@@ -145,9 +231,10 @@ jobs:
           name: crawl-state
           path: ${{ runner.temp }}/crawl-state
 
-      # Only the layout the crawl writes (packages/cli/src/crawl/corpus.ts and state.ts): the
-      # history, the two reports, and corpus/<two hex>/<name>.lock. Plain files and directories
-      # only, so no link, and no hidden name, which is how a .git or a .gitattributes would arrive.
+      # Only the layout the crawl writes (packages/cli/src/crawl/corpus.ts, state.ts and
+      # records.ts): the history, the change record, the two reports, and
+      # corpus/<two hex>/<name>.lock. Plain files and directories only, so no link, and no hidden
+      # name, which is how a .git or a .gitattributes would arrive.
       - name: The artifact holds crawl state and nothing else
         env:
           STATE: ${{ runner.temp }}/crawl-state
@@ -165,7 +252,7 @@ jobs:
             else kind="special"; fi
             case "$kind:$path" in
               directory:corpus | directory:corpus/[0-9a-f][0-9a-f]) continue ;;
-              file:history.json | file:drift-report.md | file:drift-report.json) continue ;;
+              file:history.json | file:records.json | file:drift-report.md | file:drift-report.json) continue ;;
               file:corpus/[0-9a-f][0-9a-f]/*.lock)
                 name=${path#corpus/??/}
                 case "$name" in .* | */* | *[!A-Za-z0-9._-]*) ;; *) continue ;; esac ;;
@@ -174,11 +261,11 @@ jobs:
             echo "::error::unexpected $kind in the crawl artifact: $(printf '%q' "$path")"
             bad=1
           done < <(find . -mindepth 1 -print0)
-          for file in history.json drift-report.md drift-report.json; do
+          for file in history.json records.json drift-report.md drift-report.json; do
             [ -f "$file" ] || { echo "::error::the crawl artifact has no $file"; bad=1; }
           done
-          if [ "$bad" = 0 ] && ! jq empty history.json drift-report.json; then
-            echo "::error::the crawl artifact's history or report is not JSON"; bad=1
+          if [ "$bad" = 0 ] && ! jq empty history.json records.json drift-report.json; then
+            echo "::error::the crawl artifact's history, change record or report is not JSON"; bad=1
           fi
           exit "$bad"
 

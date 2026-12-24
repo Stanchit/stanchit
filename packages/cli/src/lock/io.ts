@@ -303,6 +303,11 @@ export async function readLockfile(path: string, options: { projectRoot?: string
     if (text.problem === LEAVES_PROJECT) throw new LockfileError(`${path} ${LEAVES_PROJECT}. Restore the lock from version control.`);
     throw new LockfileError(`could not read ${path}: it ${text.problem}`);
   }
+  return lockfileFromText(text, path);
+}
+
+/** `readLockfile` on text already read: parsed, every digest recomputed, and a stale one refused. `path` only names it in errors. */
+export function lockfileFromText(text: string, path: string): Lockfile {
   const lock = parseLockfile(text, path);
   const subjects: Record<string, LockedSubject> = {};
   for (const [name, subject] of Object.entries(lock.subjects)) {
