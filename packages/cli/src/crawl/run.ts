@@ -1,5 +1,6 @@
 /** One pass over the corpus: capture every server, compare against the pinned snapshot. */
 import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { diffLockfiles } from "../diff";
 import type { Change } from "../diff/types";
 import { buildLockedServer } from "../lock/build";
@@ -13,6 +14,8 @@ import type { Corpus, CrawlTarget } from "./registry";
 import type { FailureStreak, History, Outcome, RunRecord, ServerObservation } from "./state";
 import { CAPTURE_REVISION, emptyHistory, PRUNE_AFTER_ABSENT_RUNS, readHistory, writeHistory } from "./state";
 import { readCorpus, writeCorpus } from "./corpus";
+import type { Records, ServerMeta } from "./records";
+import { readRecords, recordRun, RECORDS_FILE, writeRecords } from "./records";
 
 export interface CrawlOptions {
   stateDir: string;
@@ -24,6 +27,12 @@ export interface CrawlOptions {
   /** Minimum gap between requests aimed at the same host. See `mapWithLimit`. */
   hostDelayMs?: number;
   now?: Date;
+  /**
+   * The state-branch commit the state directory was checked out at, which holds the run before
+   * this one. The change record names the commit behind each run, and a run cannot name its own:
+   * that commit is made after it ends, so the next run names it.
+   */
+  stateCommit?: string;
   onProgress?: (done: number, total: number, name: string, outcome: Outcome) => void;
 }
 
@@ -38,6 +47,8 @@ export interface CrawlResult {
   unreadable: string[];
   /** Subjects dropped from the corpus lock because the registry no longer lists them. */
   pruned: string[];
+  /** The change record as this run left it. See records.ts. */
+  records: Records;
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
@@ -154,6 +165,9 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
   const stored = await readCorpus(stateDir);
   const previous: Lockfile = { lockfileVersion: LOCKFILE_VERSION, subjects: stored.subjects };
   const history = await readHistory(stateDir).catch(() => emptyHistory());
+  // Before the capture, which takes most of an hour: a record that cannot be read stops the run here.
+  const storedRecords = await readRecords(stateDir);
+  const startedFrom = history.runs.at(-1)?.at;
 
   let done = 0;
   const timeoutMs = options.timeoutMs ?? 20_000;
@@ -284,8 +298,22 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
     pruned.push(name);
   }
 
+  const meta = new Map<string, ServerMeta>();
+  for (const target of corpus.targets) if (target.registry !== undefined) meta.set(target.name, target.registry);
+  const records = recordRun(storedRecords, {
+    history,
+    changes,
+    at,
+    meta,
+    // A pruned server's address is read from the snapshot it had before this run dropped it.
+    locked: (name) => own(subjects, name) ?? own(previous.subjects, name),
+    started: options.stateCommit !== undefined && startedFrom !== undefined ? { at: startedFrom, commit: options.stateCommit } : undefined,
+    now: options.now ?? new Date(),
+  });
+
   await writeCorpus(stateDir, subjects);
   await writeHistory(stateDir, history);
+  await writeRecords(join(stateDir, RECORDS_FILE), records);
 
-  return { run, history, changes, pruned: pruned.sort(), baselines: Object.keys(stored.subjects).length, unreadable: stored.unreadable };
+  return { run, history, changes, pruned: pruned.sort(), baselines: Object.keys(stored.subjects).length, unreadable: stored.unreadable, records };
 }

@@ -12,6 +12,8 @@
 import { z } from "zod";
 import type { ConfiguredServer, ConfiguredTransport } from "../config/types";
 import { USER_AGENT } from "../lib/version";
+import type { ServerMeta } from "./records";
+import { cleanPackage, cleanUrl, firstDistinct, MAX_URL_LENGTH } from "./records";
 import type { SandboxFetch, SandboxOptions } from "./sandbox";
 import { sandboxedStdio } from "./sandbox";
 
@@ -31,15 +33,24 @@ const remoteSchema = z.looseObject({
   url: z.string(),
 });
 
+/**
+ * Where the publisher says the server lives, kept for the change record (records.ts). Optional and
+ * forgiving: a field that is missing, the wrong type or longer than any address is dropped, never a
+ * reason to refuse the page, which would cost a hundred servers their reading.
+ */
+const urlField = z.string().max(MAX_URL_LENGTH).optional().catch(undefined);
+
 const entrySchema = z.looseObject({
   server: z.looseObject({
     name: z.string(),
     title: z.string().optional(),
     version: z.string().optional(),
     remotes: z.array(remoteSchema).optional(),
-  packages: z
+    packages: z
       .array(z.looseObject({ registryType: z.string().optional(), identifier: z.string().optional(), version: z.string().optional() }))
       .optional(),
+    repository: z.looseObject({ url: urlField }).optional().catch(undefined),
+    websiteUrl: urlField,
   }),
   _meta: z
     .looseObject({
@@ -81,6 +92,32 @@ export interface CrawlTarget extends ConfiguredServer {
   alternates?: ConfiguredTransport[];
   /** A registry package: fetched into a volume before `transport` can start. See sandbox.ts. */
   fetch?: SandboxFetch;
+  /** What the registry entry says about where the server lives, for the change record. Never dialled. */
+  registry?: ServerMeta;
+}
+
+type RegistryServer = z.infer<typeof entrySchema>["server"];
+
+/**
+ * The entry's addresses, packages, repository and website, each as far as it can be trusted: an
+ * address only if it is http(s), with the query, userinfo and any key-shaped path segment taken out
+ * as the lock does; a package only if it is npm, PyPI or OCI with a name and an exact version.
+ */
+export function registryMeta(server: RegistryServer): ServerMeta {
+  return {
+    remotes: firstDistinct((server.remotes ?? []).map((remote) => cleanUrl(remote.url)), (url) => url),
+    packages: firstDistinct(
+      (server.packages ?? []).map((pkg) => cleanPackage(pkg.registryType, pkg.identifier, pkg.version ?? server.version)),
+      (pkg) => `${pkg.ecosystem}:${pkg.name}@${pkg.version}`,
+    ),
+    repository: cleanUrl(server.repository?.url),
+    websiteUrl: cleanUrl(server.websiteUrl),
+  };
+}
+
+/** One page of the registry, parsed. Exported for the tests: the walk itself is `fetchCorpus`. */
+export function parseRegistryPage(body: unknown): z.infer<typeof pageSchema> {
+  return pageSchema.parse(body);
 }
 
 export interface Corpus {
@@ -151,7 +188,7 @@ export async function fetchCorpus(options: FetchCorpusOptions = {}): Promise<Cor
     });
     if (!response.ok) throw new Error(`registry ${url.pathname} → ${response.status}`);
 
-    const page = pageSchema.parse(await response.json());
+    const page = parseRegistryPage(await response.json());
     for (const entry of page.servers) {
       const official = entry._meta?.["io.modelcontextprotocol.registry/official"];
       // The registry keeps every published version; only the current one is a live target.
@@ -179,14 +216,20 @@ export async function fetchCorpus(options: FetchCorpusOptions = {}): Promise<Cor
         if (seen.has(entry.server.name) || targets.length >= limit) continue;
         seen.add(entry.server.name);
         stats.stdioSandboxed += 1;
-        targets.push({ name: entry.server.name, source: { client: "manual", file: "registry.modelcontextprotocol.io" }, transport: sandboxed.transport, fetch: sandboxed.fetch });
+        targets.push({
+          name: entry.server.name,
+          source: { client: "manual", file: "registry.modelcontextprotocol.io" },
+          transport: sandboxed.transport,
+          fetch: sandboxed.fetch,
+          registry: registryMeta(entry.server),
+        });
         continue;
       }
       stats.remote += 1;
 
       if (seen.has(entry.server.name) || targets.length >= limit) continue;
       seen.add(entry.server.name);
-      targets.push(toTarget(entry.server.name, remotes));
+      targets.push({ ...toTarget(entry.server.name, remotes), registry: registryMeta(entry.server) });
     }
 
     pages += 1;

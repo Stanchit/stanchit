@@ -24,6 +24,7 @@ const { values } = parseArgs({
     "include-stdio": { type: "boolean", default: false },
     "sandbox-image": { type: "string" },
     report: { type: "string" },
+    "state-commit": { type: "string" },
     json: { type: "boolean", default: false },
     quiet: { type: "boolean", default: false },
   },
@@ -31,6 +32,12 @@ const { values } = parseArgs({
 
 const stateDir = resolve(values.state);
 const limit = values.limit === undefined ? undefined : Number.parseInt(values.limit, 10);
+// The commit the state was checked out at, which the change record names as the last run's. Blank on a branch's first run.
+const stateCommit = values["state-commit"] === undefined || values["state-commit"] === "" ? undefined : values["state-commit"];
+if (stateCommit !== undefined && !/^[0-9a-f]{40}$/.test(stateCommit)) {
+  process.stderr.write("--state-commit takes a full commit id\n");
+  process.exit(2);
+}
 
 if (!values.quiet) process.stderr.write(`${dim("fetching the registry (12k+ entries; this takes a few minutes unless --limit is set)…")}\n`);
 const corpus = await fetchCorpus({
@@ -64,6 +71,7 @@ const result = await crawl({
   concurrency: Number.parseInt(values.concurrency, 10),
   delayMs: Number.parseInt(values.delay, 10),
   hostDelayMs: Number.parseInt(values["host-delay"], 10),
+  stateCommit,
   onProgress: values.quiet
     ? undefined
     : (done, total, name, outcome) => {
@@ -95,6 +103,8 @@ if (values.json) {
       ...(result.pruned.length > 0
         ? [dim(`  ${result.pruned.length} subject(s) dropped: no longer listed in the registry`), ""]
         : [""]),
+      dim(`Change record: ${Object.keys(result.records.servers).length} server(s), ${new Set(result.changes.map((change) => change.server)).size} with an event this run`),
+      "",
       stats.driftPerServerYear === null
         ? dim(
             stats.comparisons === 0
