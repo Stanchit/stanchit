@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.34.0] - 2026-12-24
+
 ### Added
 
 - **`stanchit device push` sends a developer machine's own MCP configs to the control plane.** Run
@@ -26,7 +30,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   `~/.config/stanchit/device-last-sent.json`, owner-only, which `stanchit device status` prints. It
   takes a device token, a collector token being refused, and it refuses more than 500 servers, or a
   name or path too long for the control plane, before sending anything rather than cutting it.
-
 ## [0.33.0] - 2026-12-23
 
 ### Added
