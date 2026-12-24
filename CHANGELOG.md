@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.35.0] - 2026-12-24
+
 ### Added
 
 - **The crawl keeps a change record of every public server it has read.** `records.json`, beside
@@ -42,7 +46,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   counts sent. `--no-usage`, or `STANCHIT_USAGE=off`, reads no session log and sends no `usage`.
   Codex's session logs are not read yet: the rollouts checked held no MCP tool call to confirm how one
   is recorded.
-
 ## [0.34.0] - 2026-12-24
 
 ### Added
