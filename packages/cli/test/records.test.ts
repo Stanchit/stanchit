@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ConfiguredServer } from "../src/config/types";
-import { backfillRecords } from "../src/crawl/backfill";
+import { BackfillError, backfillRecords, git } from "../src/crawl/backfill";
 import { writeCorpus } from "../src/crawl/corpus";
 import type { Records } from "../src/crawl/records";
 import {
@@ -475,5 +475,12 @@ describe("the backfill", () => {
     run(repo, "add", "-A");
     run(repo, "commit", "-q", "-m", "not state");
     await expect(backfillRecords({ repo, ref: "HEAD" })).rejects.toThrow(/history\.json/);
+  });
+
+  it("reports git ending before it reads its input as git's failure, not an unhandled EPIPE", async () => {
+    // Not a repository, so git exits at once; far more input than a pipe holds makes the write fail.
+    const notRepo = await tempDir("stanchit-backfill-");
+    const input = "HEAD:history.json\n".repeat(50_000);
+    await expect(git(notRepo, ["cat-file", "--batch"], input)).rejects.toBeInstanceOf(BackfillError);
   });
 });

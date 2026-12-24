@@ -77,8 +77,11 @@ export interface BackfillResult {
 
 export class BackfillError extends Error {}
 
-/** `git <args>` in `repo`, its whole output. Plumbing only: nothing it runs reads attributes, hooks or diff drivers. */
-function git(repo: string, args: string[], input?: string): Promise<Buffer> {
+/**
+ * `git <args>` in `repo`, its whole output. Plumbing only: nothing it runs reads attributes, hooks or
+ * diff drivers. Exported for its tests.
+ */
+export function git(repo: string, args: string[], input?: string): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = spawn("git", ["-C", repo, ...args], { stdio: ["pipe", "pipe", "pipe"] });
     const out: Buffer[] = [];
@@ -89,6 +92,14 @@ function git(repo: string, args: string[], input?: string): Promise<Buffer> {
     child.on("close", (code) => {
       if (code === 0) resolve(Buffer.concat(out));
       else reject(new BackfillError(`git ${args[0]} failed (${code}): ${Buffer.concat(err).toString("utf8").trim().slice(0, 500)}`));
+    });
+    /*
+     * git can exit before it reads its input -- not a repository, a ref it cannot resolve -- and
+     * writing to it then fails with EPIPE. The exit code already says what went wrong; left
+     * unhandled, the EPIPE would end the process instead of the backfill reporting it.
+     */
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") reject(error);
     });
     child.stdin.end(input ?? "");
   });
