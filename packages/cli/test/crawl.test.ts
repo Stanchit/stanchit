@@ -410,3 +410,59 @@ describe("the order servers are started in", () => {
     for (const name of ["b", "c", "d"]) expect(started.get(name)).toBeLessThan(250);
   });
 });
+
+describe("a crawl with a deadline", () => {
+  const none = (): undefined => undefined;
+
+  it("starts nothing once the deadline has passed, and leaves those results empty", async () => {
+    const started: string[] = [];
+    const results = await mapWithLimit(["a", "b", "c"], 2, 0, 0, none, async (name) => {
+      started.push(name);
+      return name;
+    }, { until: Date.now() - 1 });
+
+    expect(started).toEqual([]);
+    expect(results).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("reads to the end what it started, and starts nothing after the deadline", async () => {
+    const t0 = Date.now();
+    const results = await mapWithLimit(["a", "b", "c", "d"], 1, 0, 0, none, async (name) => {
+      await new Promise((done) => setTimeout(done, 200));
+      return name;
+    }, { until: t0 + 300 });
+
+    // Started at about 0 and 200 ms; the third would start at about 400, past the deadline.
+    expect(results).toEqual(["a", "b", undefined, undefined]);
+  });
+
+  it("begins where it is told in the start order, and wraps round", async () => {
+    const started: string[] = [];
+    await mapWithLimit(["a", "b", "c", "d"], 1, 0, 0, none, async (name) => {
+      started.push(name);
+      return name;
+    }, { startAt: 0.5 });
+
+    expect(started).toEqual(["c", "d", "a", "b"]);
+  });
+
+  it(
+    "keeps a server it did not reach as it was, neither read nor failing",
+    async () => {
+      const state = await stateDir();
+      await crawl({ stateDir: state, corpus: corpusOf([target("alpha", "base")]), now: new Date(T0), timeoutMs: 20_000 });
+      const before = (await readHistory(state)).servers["alpha"];
+
+      const cut = await crawl({ stateDir: state, corpus: corpusOf([target("alpha", "drifted")]), now: new Date(T0 + 40 * DAY), timeoutMs: 20_000, deadline: Date.now() - 1 });
+
+      expect(cut.run.notReached).toBe(1);
+      expect(cut.run.outcomes).toMatchObject({ baseline: 0, stable: 0, drifted: 0, unreachable: 0, "auth-required": 0 });
+      expect(cut.changes).toEqual([]);
+      expect(cut.history.servers["alpha"]).toEqual(before);
+      expect(cut.history.failures["alpha"]).toBeUndefined();
+      expect(Object.keys((await readCorpus(state)).subjects)).toEqual(["alpha"]);
+      expect(renderMarkdown(cut.history, summarize(cut.history))).toContain("1 server(s) not started");
+    },
+    120_000,
+  );
+});

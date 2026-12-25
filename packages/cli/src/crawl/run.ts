@@ -33,6 +33,13 @@ export interface CrawlOptions {
    * that commit is made after it ends, so the next run names it.
    */
   stateCommit?: string;
+  /**
+   * When to stop starting servers, as a time in milliseconds. A server already started is read to
+   * the end; the rest are not reached this run. The job running the crawl is cancelled at its time
+   * limit, and a cancelled run records nothing at all, so the crawl stops itself first and records
+   * what it read.
+   */
+  deadline?: number;
   onProgress?: (done: number, total: number, name: string, outcome: Outcome) => void;
 }
 
@@ -103,6 +110,16 @@ export function startOrder<T>(items: readonly T[], hostOfItem: (item: T) => stri
   return keyed.map((entry) => entry.index);
 }
 
+export interface StartOptions {
+  /** No item is started at or after this time, in milliseconds. Its result stays undefined. */
+  until?: number;
+  /**
+   * Where in the start order to begin, as a fraction of it; the order wraps round. Rotating a
+   * spread order keeps it spread: the seam joins each host's last turn to its first, a turn apart.
+   */
+  startAt?: number;
+}
+
 /** Exported for the tests. */
 export async function mapWithLimit<T, R>(
   items: T[],
@@ -111,10 +128,15 @@ export async function mapWithLimit<T, R>(
   hostDelayMs: number,
   hostOfItem: (item: T) => string | undefined,
   worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  // Results stay in the order of `items`, whatever order they were started in.
-  const results = new Array<R>(items.length);
-  const order = startOrder(items, hostOfItem);
+  options: StartOptions = {},
+): Promise<Array<R | undefined>> {
+  // Results stay in the order of `items`, whatever order they were started in. Filled, not sparse,
+  // so an item never started reads as undefined to every way of walking the array.
+  const results: Array<R | undefined> = Array.from({ length: items.length }, () => undefined);
+  const spread = startOrder(items, hostOfItem);
+  const offset = Math.floor((((options.startAt ?? 0) % 1) + 1) % 1 * spread.length);
+  const order = [...spread.slice(offset), ...spread.slice(0, offset)];
+  const until = options.until ?? Number.POSITIVE_INFINITY;
   let next = 0;
   let earliestStart = 0;
   /*
@@ -127,6 +149,7 @@ export async function mapWithLimit<T, R>(
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
       for (;;) {
+        if (Date.now() >= until) return;
         const index = order[next++];
         if (index === undefined) return;
         const item = items[index] as T;
@@ -233,7 +256,16 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
       options.onProgress?.(++done, corpus.targets.length, target.name, outcome);
       return result;
     },
+    {
+      until: options.deadline,
+      /*
+       * A different point each day, a golden-ratio step round the order, so a run its deadline cuts
+       * short leaves out a different stretch of the corpus each time rather than the same servers.
+       */
+      startAt: (Math.floor(now.getTime() / 86_400_000) * 0.6180339887498949) % 1,
+    },
   );
+  const notReached = captured.filter((result) => result === undefined).length;
 
   /*
    * Only servers captured on this pass are diffed. A server we could not reach is absent from
@@ -245,7 +277,7 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
   /** Captured, with a baseline the current collector would not have recorded the same way. */
   const rebaselined = new Set<string>();
   for (const result of captured) {
-    if (!result.entry) continue;
+    if (result?.entry === undefined) continue;
     // Own members only: a registry can list a server called `constructor` as well as anybody.
     setOwn(fresh, result.target.name, result.entry);
     const prior = own(previous.subjects, result.target.name);
@@ -266,6 +298,8 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
   for (const change of changes) changeKinds[change.kind] = (changeKinds[change.kind] ?? 0) + 1;
 
   for (const result of captured) {
+    // Not started before the deadline: no reading and no failure, so nothing about it changes.
+    if (result === undefined) continue;
     const name = result.target.name;
     if (result.failure) {
       outcomes[result.failure] += 1;
@@ -312,7 +346,16 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
     setOwn(history.servers, name, observation);
   }
 
-  const run: RunRecord = { at, targets: corpus.targets.length, outcomes, changeKinds, protocols, corpus: corpus.stats, driftedServers };
+  const run: RunRecord = {
+    at,
+    targets: corpus.targets.length,
+    outcomes,
+    changeKinds,
+    protocols,
+    corpus: corpus.stats,
+    driftedServers,
+    ...(notReached > 0 ? { notReached } : {}),
+  };
   history.runs.push(run);
 
   /*
