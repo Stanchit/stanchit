@@ -45,6 +45,26 @@ relays a stdio server's messages on the machine it runs on.
 [docs/comparison.md](docs/comparison.md) measures it against the other tools that pin MCP servers,
 field by field.
 
+**For a security team, the control plane holds the controls.** The CLI on its own keeps the
+approved state in `mcp.lock` and approvals in the repository's pull requests, which suits one
+team. Connect it to the [control plane](https://stanchit.com/docs/app), Stanchit's commercial
+product, and `stanchit push` replaces `check`: the approved baseline, the policy and every ruling
+live in one place, outside every repository, for every team.
+
+| Control | Who holds it, with the control plane |
+| --- | --- |
+| The policy: what is blocked, its exemptions, when an approval lapses | The security team. It is evaluated in the control plane, so no branch can change it |
+| Approving a change | An owner, admin or reviewer, by name. No CI token can, and editing `mcp.lock` changes nothing, since `push` reads no lock |
+| Which builds count | The builds the security team trusts for each project, by your CI's signed identity |
+| Developer machines | Client allowlists and `stanchit device push`, deployed through device management |
+| Visibility | One inventory and access map across every repository and enrolled laptop |
+| The record | One audit log, and a quarterly evidence report |
+| What developers do | Add one CI job to each repository |
+
+[Central MCP governance for security teams](https://stanchit.com/blog/central-mcp-governance)
+says how it works across many teams and what it does not cover, and
+[Enterprise](https://stanchit.com/enterprise) how it runs: hosted, in your VPC, or air-gapped.
+
 ---
 
 ## Why
