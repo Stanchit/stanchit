@@ -63,7 +63,48 @@ function hostOf(target: CrawlTarget): string | undefined {
   }
 }
 
-async function mapWithLimit<T, R>(
+/**
+ * The order items are started in, as indices into `items`: each host's items spread evenly over
+ * the pass instead of one after another.
+ *
+ * The registry lists servers by name, and one operator's servers share a name prefix and a host:
+ * on 23 December 2026, 625 `app.apick/*` servers in a row on one host, then 235 `com.a2awire/*`.
+ * Each waited its turn for the host, a second apart, and every worker was soon waiting on the
+ * same host, so the crawl ran at one server a second for a quarter of an hour. That pushed the
+ * job past its time limit on many days, and a cancelled run records nothing. Spread out, a host's
+ * turns come round about as often as its share of the corpus, which is rarely within a second.
+ *
+ * The j-th of a group's n items goes (j + phase) / n of the way through, where phase is how far in
+ * the group first appears. A host with several items is a group. Every item on a host of its own,
+ * or on none, is one group together, spread the same way, so the stretch of names a large host
+ * used to fill does not leave its items side by side with nothing to put between them. Within a
+ * group the original order is kept. Exported for the tests.
+ */
+export function startOrder<T>(items: readonly T[], hostOfItem: (item: T) => string | undefined): number[] {
+  const hosts = items.map(hostOfItem);
+  const counts = new Map<string, number>();
+  for (const host of hosts) if (host !== undefined) counts.set(host, (counts.get(host) ?? 0) + 1);
+
+  // "" is the group of items alone on their host; no host name is empty.
+  const groups = new Map<string, number[]>();
+  hosts.forEach((host, index) => {
+    const key = host !== undefined && (counts.get(host) ?? 0) > 1 ? host : "";
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, [index]);
+    else group.push(index);
+  });
+
+  const keyed: Array<{ index: number; key: number }> = [];
+  for (const group of groups.values()) {
+    const phase = (group[0] as number) / items.length;
+    group.forEach((index, j) => keyed.push({ index, key: (j + phase) / group.length }));
+  }
+  keyed.sort((a, b) => a.key - b.key || a.index - b.index);
+  return keyed.map((entry) => entry.index);
+}
+
+/** Exported for the tests. */
+export async function mapWithLimit<T, R>(
   items: T[],
   limit: number,
   delayMs: number,
@@ -71,7 +112,9 @@ async function mapWithLimit<T, R>(
   hostOfItem: (item: T) => string | undefined,
   worker: (item: T) => Promise<R>,
 ): Promise<R[]> {
+  // Results stay in the order of `items`, whatever order they were started in.
   const results = new Array<R>(items.length);
+  const order = startOrder(items, hostOfItem);
   let next = 0;
   let earliestStart = 0;
   /*
@@ -84,17 +127,24 @@ async function mapWithLimit<T, R>(
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
       for (;;) {
-        const index = next++;
-        const item = items[index];
-        if (index >= items.length || item === undefined) return;
+        const index = order[next++];
+        if (index === undefined) return;
+        const item = items[index] as T;
 
         // A shared clock rather than a per-worker sleep: the point is to cap the rate at which
         // requests leave this process, not to slow each worker down independently.
         if (delayMs > 0 || hostDelayMs > 0) {
           const host = hostOfItem(item);
           const now = Date.now();
-          const start = Math.max(now, earliestStart, host === undefined ? 0 : (hostFreeAt.get(host) ?? 0));
-          earliestStart = start + delayMs;
+          /*
+           * The process's slot is taken from the shared clock before any wait for the host, and
+           * the clock moves on from that slot. It used to move on from the host's turn, so one
+           * worker waiting on a busy host held back every other worker, whatever host each had
+           * next: the whole crawl went at that one host's pace.
+           */
+          const slot = Math.max(now, earliestStart);
+          earliestStart = slot + delayMs;
+          const start = Math.max(slot, host === undefined ? 0 : (hostFreeAt.get(host) ?? 0));
           if (host !== undefined) hostFreeAt.set(host, start + hostDelayMs);
           if (start > now) await sleep(start - now);
         }

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ConfiguredServer } from "../src/config/types";
-import { crawl } from "../src/crawl/run";
+import { crawl, mapWithLimit, startOrder } from "../src/crawl/run";
 import { MIN_SERVER_DAYS, renderMarkdown, summarize } from "../src/crawl/report";
 import type { Corpus, CrawlTarget } from "../src/crawl/registry";
 import type { History } from "../src/crawl/state";
@@ -368,5 +368,45 @@ describe("renderMarkdown", () => {
     const text = renderMarkdown(history, summarize(history));
     expect(text).toContain("Not enough observation time yet");
     expect(text).not.toMatch(/changes per server-year/i);
+  });
+});
+
+describe("the order servers are started in", () => {
+  const hostOf = (name: string): string | undefined => (name.startsWith("a") ? "a.example" : undefined);
+
+  it("spreads one host's servers through the pass instead of leaving them in a row", () => {
+    // As the registry lists them: one operator's servers together, in the middle of the names.
+    const names = [
+      ...Array.from({ length: 40 }, (_, i) => `m${String(i).padStart(2, "0")}`),
+      ...Array.from({ length: 20 }, (_, i) => `a${String(i).padStart(2, "0")}`),
+      ...Array.from({ length: 40 }, (_, i) => `z${String(i).padStart(2, "0")}`),
+    ];
+    const order = startOrder(names, hostOf).map((index) => names[index] as string);
+
+    expect([...order].sort()).toEqual([...names].sort());
+    const positions = order.flatMap((name, position) => (name.startsWith("a") ? [position] : []));
+    const gaps = positions.slice(1).map((position, i) => position - (positions[i] as number));
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(4);
+    // Each group keeps its own order.
+    expect(order.filter((name) => name.startsWith("a"))).toEqual(names.filter((name) => name.startsWith("a")));
+    expect(order.filter((name) => !name.startsWith("a"))).toEqual(names.filter((name) => !name.startsWith("a")));
+  });
+
+  it("does not hold every worker back while one waits for a busy host", async () => {
+    const names = ["a1", "a2", "a3", "b", "c", "d"];
+    const started = new Map<string, number>();
+    const t0 = Date.now();
+    const results = await mapWithLimit(names, 3, 10, 400, hostOf, async (name) => {
+      started.set(name, Date.now() - t0);
+      return name.toUpperCase();
+    });
+
+    expect(results).toEqual(["A1", "A2", "A3", "B", "C", "D"]);
+    // The host's own turns stay a gap apart.
+    const turns = ["a1", "a2", "a3"].map((name) => started.get(name) as number).sort((x, y) => x - y);
+    expect((turns[1] as number) - (turns[0] as number)).toBeGreaterThanOrEqual(390);
+    expect((turns[2] as number) - (turns[1] as number)).toBeGreaterThanOrEqual(390);
+    // Everything else starts at once, not after the host's last turn.
+    for (const name of ["b", "c", "d"]) expect(started.get(name)).toBeLessThan(250);
   });
 });
