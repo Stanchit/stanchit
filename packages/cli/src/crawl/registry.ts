@@ -21,10 +21,15 @@ const REGISTRY_URL = "https://registry.modelcontextprotocol.io/v0/servers";
 const PAGE_SIZE = 100;
 
 /**
- * The registry held over 12,000 entries when this was written and grows; a full walk is ~120
- * requests and several minutes. The cap is a backstop against a cursor that never terminates,
- * not a policy -- when it is hit the caller is told, rather than quietly handed a partial
- * corpus it would mistake for the whole registry.
+ * The cap is a backstop against a cursor that never terminates, not a policy -- when it is hit
+ * the caller is told, rather than quietly handed a partial corpus it would mistake for the whole
+ * registry.
+ *
+ * It was hit on every scheduled run from 11 November 2026, the first, to 25 December. The walk
+ * listed every version ever published, so 400 pages held 40,000 entries of which about 15,000
+ * were current, and it stopped in the names beginning `com.d`: the corpus was the registry's
+ * first part by name, and pruning, which a truncated walk switches off, never ran. The walk now
+ * asks for current versions only (`version=latest`), so a page is a hundred live entries.
  */
 const DEFAULT_MAX_PAGES = 400;
 
@@ -179,6 +184,8 @@ export async function fetchCorpus(options: FetchCorpusOptions = {}): Promise<Cor
   do {
     const url = new URL(REGISTRY_URL);
     url.searchParams.set("limit", String(PAGE_SIZE));
+    // Current versions only. The isLatest check below stays, for a registry that ignores this.
+    url.searchParams.set("version", "latest");
     if (cursor !== undefined) url.searchParams.set("cursor", cursor);
 
     const response = await fetch(url, {

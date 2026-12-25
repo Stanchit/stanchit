@@ -50,6 +50,8 @@ export interface DriftStats {
     unreachable: number;
     /** The last run stopped at the paging cap, so its corpus is a prefix of the registry. */
     truncatedCorpus: boolean;
+    /** Servers the last run had not started when its deadline came. */
+    notReached: number;
   };
   /**
    * Servers currently failing, split by how long they have been failing.
@@ -114,6 +116,7 @@ export function summarize(history: History): DriftStats {
       authRequired: last?.outcomes["auth-required"] ?? 0,
       unreachable: last?.outcomes.unreachable ?? 0,
       truncatedCorpus: last?.corpus.truncated ?? false,
+      notReached: last?.notReached ?? 0,
     },
     failing: { persistent, transient },
   };
@@ -223,6 +226,14 @@ export function renderMarkdown(history: History, stats: DriftStats): string {
           "The registry walk in this run **stopped at the paging cap**, so this corpus is a prefix of",
           "the registry rather than the whole of it. These counts are not comparable with a run that",
           "reached the end, and nothing was pruned from the corpus on the strength of it.",
+          "",
+        ]
+      : []),
+    ...(stats.coverage.notReached > 0
+      ? [
+          `This run reached its deadline with **${stats.coverage.notReached} server(s) not started**. They keep`,
+          "their previous reading and count neither as read nor as failing. Each run starts at a different",
+          "point in the corpus, so a run cut short does not leave out the same servers every day.",
           "",
         ]
       : []),

@@ -91,6 +91,12 @@ export interface RunRecord {
   corpus: CorpusStats;
   /** Server names that drifted in this run, so a spike can be explained. */
   driftedServers: string[];
+  /**
+   * Servers in the corpus the run had not started when its deadline came (`--deadline-minutes`).
+   * Each keeps its previous snapshot and counts neither as read nor as failing. Absent when every
+   * server was started, and on runs recorded before the crawl had a deadline.
+   */
+  notReached?: number;
 }
 
 export interface History {

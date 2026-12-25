@@ -83,6 +83,14 @@ describe("the corpus", () => {
     expect(headers["user-agent"]).toMatch(/^stanchit\/\d+\.\d+\.\d+ \(\+https:\/\//);
   });
 
+  it("asks for current versions only, so the page cap is not spent on superseded ones", async () => {
+    const fetchMock = mockRegistry();
+    await fetchCorpus();
+
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.searchParams.get("version")).toBe("latest");
+  });
+
   it("records that paging stopped at the cap, so a short corpus is not read as a shrinking one", async () => {
     mockRegistry({ ...PAGE, metadata: { nextCursor: "more" } });
     expect((await fetchCorpus({ maxPages: 1 })).stats.truncated).toBe(true);

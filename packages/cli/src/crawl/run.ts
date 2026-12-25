@@ -33,6 +33,13 @@ export interface CrawlOptions {
    * that commit is made after it ends, so the next run names it.
    */
   stateCommit?: string;
+  /**
+   * When to stop starting servers, as a time in milliseconds. A server already started is read to
+   * the end; the rest are not reached this run. The job running the crawl is cancelled at its time
+   * limit, and a cancelled run records nothing at all, so the crawl stops itself first and records
+   * what it read.
+   */
+  deadline?: number;
   onProgress?: (done: number, total: number, name: string, outcome: Outcome) => void;
 }
 
@@ -63,15 +70,73 @@ function hostOf(target: CrawlTarget): string | undefined {
   }
 }
 
-async function mapWithLimit<T, R>(
+/**
+ * The order items are started in, as indices into `items`: each host's items spread evenly over
+ * the pass instead of one after another.
+ *
+ * The registry lists servers by name, and one operator's servers share a name prefix and a host:
+ * on 23 December 2026, 625 `app.apick/*` servers in a row on one host, then 235 `com.a2awire/*`.
+ * Each waited its turn for the host, a second apart, and every worker was soon waiting on the
+ * same host, so the crawl ran at one server a second for a quarter of an hour. That pushed the
+ * job past its time limit on many days, and a cancelled run records nothing. Spread out, a host's
+ * turns come round about as often as its share of the corpus, which is rarely within a second.
+ *
+ * The j-th of a group's n items goes (j + phase) / n of the way through, where phase is how far in
+ * the group first appears. A host with several items is a group. Every item on a host of its own,
+ * or on none, is one group together, spread the same way, so the stretch of names a large host
+ * used to fill does not leave its items side by side with nothing to put between them. Within a
+ * group the original order is kept. Exported for the tests.
+ */
+export function startOrder<T>(items: readonly T[], hostOfItem: (item: T) => string | undefined): number[] {
+  const hosts = items.map(hostOfItem);
+  const counts = new Map<string, number>();
+  for (const host of hosts) if (host !== undefined) counts.set(host, (counts.get(host) ?? 0) + 1);
+
+  // "" is the group of items alone on their host; no host name is empty.
+  const groups = new Map<string, number[]>();
+  hosts.forEach((host, index) => {
+    const key = host !== undefined && (counts.get(host) ?? 0) > 1 ? host : "";
+    const group = groups.get(key);
+    if (group === undefined) groups.set(key, [index]);
+    else group.push(index);
+  });
+
+  const keyed: Array<{ index: number; key: number }> = [];
+  for (const group of groups.values()) {
+    const phase = (group[0] as number) / items.length;
+    group.forEach((index, j) => keyed.push({ index, key: (j + phase) / group.length }));
+  }
+  keyed.sort((a, b) => a.key - b.key || a.index - b.index);
+  return keyed.map((entry) => entry.index);
+}
+
+export interface StartOptions {
+  /** No item is started at or after this time, in milliseconds. Its result stays undefined. */
+  until?: number;
+  /**
+   * Where in the start order to begin, as a fraction of it; the order wraps round. Rotating a
+   * spread order keeps it spread: the seam joins each host's last turn to its first, a turn apart.
+   */
+  startAt?: number;
+}
+
+/** Exported for the tests. */
+export async function mapWithLimit<T, R>(
   items: T[],
   limit: number,
   delayMs: number,
   hostDelayMs: number,
   hostOfItem: (item: T) => string | undefined,
   worker: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
+  options: StartOptions = {},
+): Promise<Array<R | undefined>> {
+  // Results stay in the order of `items`, whatever order they were started in. Filled, not sparse,
+  // so an item never started reads as undefined to every way of walking the array.
+  const results: Array<R | undefined> = Array.from({ length: items.length }, () => undefined);
+  const spread = startOrder(items, hostOfItem);
+  const offset = Math.floor((((options.startAt ?? 0) % 1) + 1) % 1 * spread.length);
+  const order = [...spread.slice(offset), ...spread.slice(0, offset)];
+  const until = options.until ?? Number.POSITIVE_INFINITY;
   let next = 0;
   let earliestStart = 0;
   /*
@@ -84,17 +149,25 @@ async function mapWithLimit<T, R>(
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
       for (;;) {
-        const index = next++;
-        const item = items[index];
-        if (index >= items.length || item === undefined) return;
+        if (Date.now() >= until) return;
+        const index = order[next++];
+        if (index === undefined) return;
+        const item = items[index] as T;
 
         // A shared clock rather than a per-worker sleep: the point is to cap the rate at which
         // requests leave this process, not to slow each worker down independently.
         if (delayMs > 0 || hostDelayMs > 0) {
           const host = hostOfItem(item);
           const now = Date.now();
-          const start = Math.max(now, earliestStart, host === undefined ? 0 : (hostFreeAt.get(host) ?? 0));
-          earliestStart = start + delayMs;
+          /*
+           * The process's slot is taken from the shared clock before any wait for the host, and
+           * the clock moves on from that slot. It used to move on from the host's turn, so one
+           * worker waiting on a busy host held back every other worker, whatever host each had
+           * next: the whole crawl went at that one host's pace.
+           */
+          const slot = Math.max(now, earliestStart);
+          earliestStart = slot + delayMs;
+          const start = Math.max(slot, host === undefined ? 0 : (hostFreeAt.get(host) ?? 0));
           if (host !== undefined) hostFreeAt.set(host, start + hostDelayMs);
           if (start > now) await sleep(start - now);
         }
@@ -183,7 +256,16 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
       options.onProgress?.(++done, corpus.targets.length, target.name, outcome);
       return result;
     },
+    {
+      until: options.deadline,
+      /*
+       * A different point each day, a golden-ratio step round the order, so a run its deadline cuts
+       * short leaves out a different stretch of the corpus each time rather than the same servers.
+       */
+      startAt: (Math.floor(now.getTime() / 86_400_000) * 0.6180339887498949) % 1,
+    },
   );
+  const notReached = captured.filter((result) => result === undefined).length;
 
   /*
    * Only servers captured on this pass are diffed. A server we could not reach is absent from
@@ -195,7 +277,7 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
   /** Captured, with a baseline the current collector would not have recorded the same way. */
   const rebaselined = new Set<string>();
   for (const result of captured) {
-    if (!result.entry) continue;
+    if (result?.entry === undefined) continue;
     // Own members only: a registry can list a server called `constructor` as well as anybody.
     setOwn(fresh, result.target.name, result.entry);
     const prior = own(previous.subjects, result.target.name);
@@ -216,6 +298,8 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
   for (const change of changes) changeKinds[change.kind] = (changeKinds[change.kind] ?? 0) + 1;
 
   for (const result of captured) {
+    // Not started before the deadline: no reading and no failure, so nothing about it changes.
+    if (result === undefined) continue;
     const name = result.target.name;
     if (result.failure) {
       outcomes[result.failure] += 1;
@@ -262,7 +346,16 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
     setOwn(history.servers, name, observation);
   }
 
-  const run: RunRecord = { at, targets: corpus.targets.length, outcomes, changeKinds, protocols, corpus: corpus.stats, driftedServers };
+  const run: RunRecord = {
+    at,
+    targets: corpus.targets.length,
+    outcomes,
+    changeKinds,
+    protocols,
+    corpus: corpus.stats,
+    driftedServers,
+    ...(notReached > 0 ? { notReached } : {}),
+  };
   history.runs.push(run);
 
   /*
