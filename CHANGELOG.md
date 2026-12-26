@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.37.0] - 2026-12-26
+
 ### Added
 
 - **`@stanchit/core` reads a repository's agent files from their text.** `config/agent-files`
@@ -23,7 +27,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   both read the same files: the instruction files and folders, the settings files and how they turn
   plugins on, the marketplace and manifest names, and the digest a file is pinned by. Hooks in a
   settings file are read here only; the CLI does not pin them.
-
 ## [0.36.0] - 2026-12-26
 
 ### Added
