@@ -123,7 +123,7 @@ if (values.json) {
                 `So far ${stats.driftEvents} change(s) in ${stats.comparisons} comparison(s).`,
           )
         : `${bold("Drift rate:")} ${stats.driftPerServerYear.toFixed(2)} changes per server-year ` +
-          dim(`(${stats.serversEverDrifted}/${stats.serversEverSeen} servers ever changed, ${stats.serverDays.toFixed(1)} server-days observed)`),
+          dim(`(${stats.serversEverDrifted}/${stats.serversCompared} servers read twice or more ever changed, ${stats.serverDays.toFixed(1)} server-days observed)`),
       "",
       dim(`State in ${stateDir}`),
       "",
