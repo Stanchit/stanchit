@@ -28,6 +28,7 @@ import { createHash } from "node:crypto";
 import { isObject, PLUGIN_CLIENTS, type PluginClient } from "./clients";
 import { readPluginCode, type CodeFile } from "./code";
 import { pluginCodeFiles } from "./servers";
+import { MANIFEST_FILES, MARKETPLACE_FILES } from "@stanchit/core/plugins/paths";
 
 // Defined in `clients.ts`, so that reading server definitions needs nothing from this module; exported here as they always were.
 export { isObject, localSourcesAllowed, PLUGIN_CLIENTS, type PluginClient } from "./clients";
@@ -48,15 +49,8 @@ export const BUILT_IN_MARKETPLACES: Readonly<Record<string, { client: LockClient
   "awesome-copilot": { client: "copilot", repo: "github/awesome-copilot" },
 };
 
-/** Where each client looks for `marketplace.json` in a repository whose source names no `path`. */
-const MARKETPLACE_FILES: Record<string, readonly string[]> = {
-  "claude-code": [".claude-plugin/marketplace.json"],
-  // Copilot CLI's plugin reference, in the order it checks them.
-  copilot: ["marketplace.json", ".plugin/marketplace.json", ".github/plugin/marketplace.json", ".claude-plugin/marketplace.json"],
-};
-
-/** Where each client looks for a plugin's own manifest, for its `version`. */
-export const MANIFEST_FILES = [".claude-plugin/plugin.json", "plugin.json", ".plugin/plugin.json", ".github/plugin/plugin.json"];
+// Where each client looks for a marketplace's and a plugin's manifest: in @stanchit/core, which the control plane reads too.
+export { MANIFEST_FILES };
 
 /**
  * What the MCP servers a pinned plugin brings are read from: the plugin's files as this run hashed

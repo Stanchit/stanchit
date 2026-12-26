@@ -16,41 +16,16 @@
  * ways is not audited.
  */
 import { relative, sep } from "node:path";
-import { stableKey } from "@stanchit/core";
-import { jsonReason, parseJsonc, withoutBom } from "../config/jsonc";
+import { parseSettingsText, pluginSettings, PLUGIN_SETTINGS_FILES, splitPluginId, type DeclaredMarketplace, type EnabledPlugin, type SettingsFile } from "@stanchit/core/config/agent-files";
 import { caseLocator, severalReason } from "../lib/case-paths";
 import { readProjectFile } from "../lock/files";
-import type { LockClient } from "../lock/types";
-import { pluginKey } from "../lock/types";
-import { own } from "../lib/own";
 
-/** The settings files read, in the order their names go into a lock, with the client each belongs to. */
-export const PLUGIN_SETTINGS_FILES: ReadonlyArray<{ file: string; client: LockClient }> = [
-  { file: ".claude/settings.json", client: "claude-code" },
-  { file: ".github/copilot/settings.json", client: "copilot" },
-];
-
-/** A plugin the settings turn on: `enabledPlugins["name@marketplace"] === true`. */
-export interface EnabledPlugin {
-  /** The subject key: `plugin:name@marketplace`. */
-  key: string;
-  name: string;
-  marketplace: string;
-  /** Every settings file that enables it, in `PLUGIN_SETTINGS_FILES` order. */
-  files: string[];
-  /** The client of the first of them. */
-  client: LockClient;
-}
-
-/** A marketplace as a settings file declares it under `extraKnownMarketplaces`. */
-export interface DeclaredMarketplace {
-  name: string;
-  /** The `source` object, as written. */
-  source: unknown;
-  /** The settings file that declares it, and the client that file belongs to. */
-  file: string;
-  client: LockClient;
-}
+/*
+ * The settings files, what turns a plugin on, and how a settings file is parsed: in @stanchit/core,
+ * so the control plane reading a repository finds the same plugins. Re-exported for the CLI's own
+ * imports.
+ */
+export { PLUGIN_SETTINGS_FILES, splitPluginId, type DeclaredMarketplace, type EnabledPlugin };
 
 export interface PluginDiscovery {
   enabled: EnabledPlugin[];
@@ -66,21 +41,8 @@ export interface PluginDiscovery {
 /** Larger than any settings file. */
 const MAX_SETTINGS_BYTES = 1024 * 1024;
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
-/** Letters, digits, `.`, `_` and `-`, starting with a letter or digit: what Claude Code accepts on either side of the `@`. */
-const ID_PART = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
-/** `name@marketplace`, split at the last `@`, or nothing when it is not one. */
-export function splitPluginId(id: string): { name: string; marketplace: string } | undefined {
-  const at = id.lastIndexOf("@");
-  if (at <= 0) return undefined;
-  const name = id.slice(0, at);
-  const marketplace = id.slice(at + 1);
-  return ID_PART.test(name) && ID_PART.test(marketplace) ? { name, marketplace } : undefined;
-}
 
 /**
  * A committed JSON settings file in the repository at `projectRoot`, as `file` (its path there):
@@ -103,78 +65,22 @@ export async function readSettings(
     if (text.problem === "does not exist") return { present: false };
     return { present: true, file, reason: text.problem };
   }
-  const body = withoutBom(text);
-  try {
-    return { present: true, file, value: JSON.parse(body) as unknown };
-  } catch (strict) {
-    /*
-     * Leniently on a second try. Reading a file its client would refuse finds plugins the client
-     * would not load, which pins more than it needs to; refusing a file its client reads would pin
-     * less than it should.
-     */
-    try {
-      return { present: true, file, value: parseJsonc(body) };
-    } catch {
-      return { present: true, file, reason: `not valid JSON: ${jsonReason(strict, body)}` };
-    }
-  }
+  const parsed = parseSettingsText(text);
+  return "reason" in parsed ? { present: true, file, reason: parsed.reason } : { present: true, file, value: parsed.value };
 }
 
 export async function discoverPlugins(projectRoot: string): Promise<PluginDiscovery> {
-  const enabled = new Map<string, EnabledPlugin>();
-  const marketplaces = new Map<string, DeclaredMarketplace>();
-  const conflicts = new Map<string, string[]>();
-  const problems: PluginDiscovery["problems"] = [];
+  const read: SettingsFile[] = [];
   const filesRead: string[] = [];
-
   for (const { file: written, client } of PLUGIN_SETTINGS_FILES) {
-    const read = await readSettings(projectRoot, written);
-    if (!read.present) continue;
-    const file = read.file;
-    if ("reason" in read) {
-      problems.push({ file, reason: read.reason });
+    const found = await readSettings(projectRoot, written);
+    if (!found.present) continue;
+    if ("reason" in found) {
+      read.push({ file: found.file, client, reason: found.reason });
       continue;
     }
-    filesRead.push(file);
-    if (!isObject(read.value)) {
-      problems.push({ file, reason: "not a JSON object" });
-      continue;
-    }
-    const settings = read.value;
-
-    /*
-     * `additionalMarketplaces` is Claude Code's other spelling of the key; with both in one file it
-     * reads the canonical one and ignores the alias, and so does this.
-     */
-    const declared = isObject(own(settings, "extraKnownMarketplaces")) ? own(settings, "extraKnownMarketplaces") : own(settings, "additionalMarketplaces");
-    if (declared !== undefined && !isObject(declared)) problems.push({ file, reason: "extraKnownMarketplaces is not an object" });
-    for (const [name, entry] of Object.entries(isObject(declared) ? declared : {})) {
-      const source = isObject(entry) ? own(entry, "source") : undefined;
-      const existing = marketplaces.get(name);
-      if (existing === undefined) {
-        marketplaces.set(name, { name, source, file, client });
-      } else if (stableKey(existing.source ?? null) !== stableKey(source ?? null)) {
-        conflicts.set(name, [existing.file, file]);
-      }
-    }
-
-    const plugins = own(settings, "enabledPlugins");
-    if (plugins !== undefined && !isObject(plugins)) problems.push({ file, reason: "enabledPlugins is not an object" });
-    for (const [id, on] of Object.entries(isObject(plugins) ? plugins : {})) {
-      // Only `true` turns a plugin on. `false` is how a project keeps one off, and nothing else is a value the clients accept.
-      if (on !== true) continue;
-      const parts = splitPluginId(id);
-      if (!parts) {
-        problems.push({ file, reason: `enabledPlugins names ${JSON.stringify(id)}, which is not a plugin id (name@marketplace)` });
-        continue;
-      }
-      const key = pluginKey(parts.name, parts.marketplace);
-      const existing = enabled.get(key);
-      if (existing) existing.files.push(file);
-      else enabled.set(key, { key, ...parts, files: [file], client });
-    }
+    filesRead.push(found.file);
+    read.push({ file: found.file, client, value: found.value });
   }
-
-  // Maps rather than records, so a marketplace called `constructor` or `__proto__` is a name like any other.
-  return { enabled: [...enabled.values()].sort((a, b) => a.key.localeCompare(b.key)), marketplaces, conflicts, problems, filesRead };
+  return { ...pluginSettings(read), filesRead };
 }

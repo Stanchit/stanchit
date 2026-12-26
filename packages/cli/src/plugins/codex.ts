@@ -52,12 +52,11 @@ import { pluginKey, type LockedMarketplaceSource, type LockedPluginSource, type 
 import { own } from "../lib/own";
 import { MAX_MARKETPLACE_BYTES } from "./git";
 import { emptyReaderResult, failureOf, fetchSource, GITHUB_REPO, isObject, parseCatalogue, record, sealPlugin, str, Unpinned, whereOf, type Fetched, type Fetches, type FetchOptions, type Marketplace, type ReaderResult } from "./resolve";
+import { CODEX_MANIFEST_FILES, CODEX_MARKETPLACE_FILES } from "@stanchit/core/plugins/paths";
 
 export const CODEX_CONFIG_FILE = ".codex/config.toml";
-/** Where Codex looks for a marketplace at a root, in order; the first that exists is the one it reads. */
-export const CODEX_MARKETPLACE_FILES: readonly string[] = [".agents/plugins/marketplace.json", ".agents/plugins/api_marketplace.json", ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json"];
-/** Where Codex reads a plugin's manifest, for its version: the portable root manifest, then its compatibility ones. */
-export const CODEX_MANIFEST_FILES: readonly string[] = ["plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"];
+// Where Codex reads a marketplace and a plugin's manifest: in @stanchit/core, which the control plane reads too.
+export { CODEX_MANIFEST_FILES, CODEX_MARKETPLACE_FILES };
 
 export interface BuiltInMarketplace {
   repo: string;

@@ -227,3 +227,24 @@ export function pluginFileRole(path: string): PluginFileRole {
   if (matches(compared, CONTEXT_PATHS) || SKILL_FILE.test(compared)) return "context";
   return "other";
 }
+
+/*
+ * Where each client looks for a marketplace's and a plugin's manifest in a repository. Moved here
+ * from the CLI's plugin resolver so the control plane, reading a repository's committed files, knows
+ * the same names: a repository that commits one of these is itself a marketplace or a plugin.
+ */
+
+/** Where each client looks for \`marketplace.json\` in a repository whose source names no \`path\`. */
+export const MARKETPLACE_FILES: Readonly<Record<string, readonly string[]>> = {
+  "claude-code": [".claude-plugin/marketplace.json"],
+  // Copilot CLI's plugin reference, in the order it checks them.
+  copilot: ["marketplace.json", ".plugin/marketplace.json", ".github/plugin/marketplace.json", ".claude-plugin/marketplace.json"],
+};
+
+/** Where each client looks for a plugin's own manifest, for its \`version\`. */
+export const MANIFEST_FILES: readonly string[] = [".claude-plugin/plugin.json", "plugin.json", ".plugin/plugin.json", ".github/plugin/plugin.json"];
+
+/** Where Codex reads a marketplace: its own files, then the Claude and Cursor ones it also reads. */
+export const CODEX_MARKETPLACE_FILES: readonly string[] = [".agents/plugins/marketplace.json", ".agents/plugins/api_marketplace.json", ".claude-plugin/marketplace.json", ".cursor-plugin/marketplace.json"];
+/** Where Codex reads a plugin's manifest, for its version: the portable root manifest, then its compatibility ones. */
+export const CODEX_MANIFEST_FILES: readonly string[] = ["plugin.json", ".codex-plugin/plugin.json", ".claude-plugin/plugin.json"];
