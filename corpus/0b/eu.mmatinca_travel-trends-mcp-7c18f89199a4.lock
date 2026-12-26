@@ -1,0 +1,520 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "eu.mmatinca/travel-trends-mcp": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://travel-trends.mmatinca.eu/mcp/v1"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "travel-trends-public",
+        "version": "0.3.1"
+      },
+      "capabilities": {
+        "experimental": {},
+        "prompts": {
+          "listChanged": false
+        },
+        "resources": {
+          "listChanged": false,
+          "subscribe": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "tools": [
+        {
+          "name": "assess_trip",
+          "description": "Assess one trip: current disruption status for its destinations and dates.\n\n    Use this tool when the user asks whether a specific trip is affected by\n    strikes, weather, transport disruptions or other travel risks.\n    Give the destinations and the travel window (date_from/date_to,\n    YYYY-MM-DD). Destinations are the EU-27 ISO2 codes (Greece = \"EL\") PLUS the\n    non-EU27 countries we actively monitor: Norway (\"NO\", rail via Entur, live),\n    the United Kingdom (\"UK\" or \"GB\", transit via TfL, live), and Switzerland\n    (\"CH\", rail via SBB — key-pending, so it is reported as a declared blind\n    spot until the feed is keyed, never a false all-clear). A code we do not\n    monitor is rejected with {\"error\": \"unknown_country\"} rather than silently\n    all-cleared. Returns a Decision-Support answer, not raw data:\n      * travel_status: NORMAL | MINOR_DISRUPTION | MAJOR_DISRUPTION;\n      * actionable_lines: per-event DECISION-IMPACT guidance — what the\n        disruption means for THIS trip and what to do (e.g. \"affects regional\n        trains, not airports -> take a road airport transfer, leave ~30 min\n        earlier\"), or a clearly-labelled \"nothing material\" line when calm;\n      * confidence: a LABELLED model output (coverage/corroboration/recency/\n        blind-spots blend, not a probability) — read its caveats;\n      * sources_checked: proof of what was monitored (sources_ok, blind spots);\n      * events + caveats.\n    Sub-floor noise (a deep, far-field seismic blip) is omitted; calm is a\n    monitoring result for the window, never an invented forecast. Invalid\n    inputs return an explicit {\"error\": ...}; nothing is fabricated.\n\n    Top-level MCP-facing structure (additive; existing fields preserved):\n      * presentation: a three-section block — affects_your_trip[] (each\n        item with verified_sources[] as display-ready names, source_count,\n        corroborated flag (≥2 distinct sources), an honest for_you line\n        bound to destinations+dates only, report_url, first_detected_at,\n        last_verified_at); doesnt_affect_your_trip (the proof-of-work\n        pile — shown[] of {headline, reason_excluded}, additional_checked_count,\n        summary_line, total_checked); next_steps[] (deterministic — re-check\n        date, aviation-handoff watch when blind spot, per-active monitor URLs);\n      * track_record_ref: lean {window_days, flagged, ended, still_active,\n        monitoring_since, url} — numbers + URL only, no narrative;\n      * suggested_next_call: {tool, context} — the suggested follow-up\n        (watch_trip) when the user wants continued monitoring.\n    These exist so an LLM consumer can quote verbatim — every fact is\n    traceable to a named source or an input field, never invented.\n\n    Destinations also accept natural input: country names ('Spain', 'España',\n    'Spania'), IATA airport or city codes ('ALC', 'TSR', 'LON'), city names in\n    any common spelling ('Alicante'/'Alacant', 'București'/'Bucharest',\n    'München'/'Munich') and major rail stations ('Alicante Terminal', 'Gare de\n    Lyon'), resolved deterministically from local datasets (exact match after\n    Unicode folding — never fuzzy). The response discloses every mapping in\n    'resolved_locations' ([{input, canonical_name, country, lat, lon, type,\n    source, confidence}]); the legacy 'resolved' list is kept. A token that\n    cannot be placed is returned in 'unresolved_locations' with suggestions;\n    if at least one other token resolved, the verdict is still computed on the\n    resolved countries and marked 'degraded' (reason + missing tokens, plus a\n    caveat) — never a silent downgrade. When nothing resolves the call is\n    rejected with {'error': 'unknown_destination', 'unresolved_locations':\n    [...]}; a token in a country we do not monitor is rejected with\n    {'error': 'unknown_country'}.\n\n    Regional scope (weather): when the source publishes warning AREAS\n    (Meteoalarm areaDesc + EMMA_ID), each cited event carries\n    region_scope {level: region | no-match | country, matched[], places_checked,\n    method} — a NAME match between the areas and your resolved places / their\n    region and province (no geometry: Meteoalarm publishes no polygons). The\n    country-level travel_status is unchanged; travel_status_regional is the\n    status without the events whose areas name none of your places, and a\n    caveat says so. Weather events without area detail say \"country level\".\n\n    Optional `legs`: the trip as segments with a travel MODE —\n    [{\"from\": \"OTP\", \"to\": \"Valencia\", \"mode\": \"air\", \"date_from\": \"...\",\n    \"date_to\": \"...\"}, {\"from\": \"Valencia\", \"to\": \"Alicante\", \"mode\": \"rail\"}]\n    (mode: air | rail | road | sea; leg dates optional, default = the trip\n    window, must sit inside it). Endpoints are resolved like destinations and\n    are ADDED to them, so you may pass destinations: [] with legs only. The\n    answer then carries legs[]: per leg the resolved endpoints, countries,\n    domains_applicable for its mode (rail sources apply to rail legs, aviation\n    to air legs; weather/disaster/health/geopolitical/public order to all),\n    the events that hit THAT leg (a weather event whose areas name neither\n    endpoint is listed apart in events_not_in_your_regions), its own\n    travel_status, its own blind_spots and — for air legs — the\n    aviation_handoff. An unresolved endpoint is an\n    explicit {\"error\": \"unresolved_leg_endpoint\"} with suggestions.\n\n    Pass `lang` (e.g. \"de\", \"ro\", \"pl\", \"fr\", \"es\", \"it\"; default English) to\n    answer in the traveller's language — useful for a traveller\n    in a country whose language they do not speak. The response then carries a\n    `localized` block with the status sentence, an honest reassurance line\n    (calm ONLY when status is NORMAL), the decision-impact lines, AND — never\n    dropped — the localized caveats + blind_spots. Source-derived free text the\n    traveller cannot read (an event headline in the source language) is\n    AI-translated via Gemini and carries the label \"AI-translated — verify\n    against the linked official source\"; when no GEMINI_API_KEY is set or a\n    translation fails, the original source text is kept with an honest note —\n    never a fake translation. Our own wording falls back to English (flagged in\n    `localized.fallback_lang_parts`) when no template exists for `lang`; an\n    unknown `lang` answers in English and says so (`is_known_lang=false`).\n    Localization NEVER becomes a false all-clear and the aviation handoff is a\n    SIGNPOST that DISCLOSES the blind spot, not coverage.\n\n    Pass `audience` for role-specific operational actions (B2B travel-risk /\n    duty-of-care): one of \"tmc\" (travel management company / corporate travel\n    risk), \"hotel\", \"ota\", \"tour_operator\". The response then carries a\n    `persona` block: {audience, actions[]} where each action ties an affecting\n    event to that role's recommended steps (e.g. TMC: flexible-rebooking policy,\n    reroute inventory, proactive guest comms) — a PURE PROJECTION of the\n    audience-tagged recommendations already computed per event, each carrying a\n    `based_on` disclosure of the inputs it used. An unknown audience is reported\n    honestly with the valid set, never guessed. Omit `audience` for the default\n    (no persona block).\n    ",
+          "inputSchema": {
+            "properties": {
+              "audience": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Audience"
+              },
+              "date_from": {
+                "title": "Date From",
+                "type": "string"
+              },
+              "date_to": {
+                "title": "Date To",
+                "type": "string"
+              },
+              "destinations": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Destinations",
+                "type": "array"
+              },
+              "lang": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Lang"
+              },
+              "legs": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Legs"
+              }
+            },
+            "required": ["date_from", "date_to", "destinations"],
+            "title": "assess_tripArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "ui": {
+              "resourceUri": "ui://travel-trends/assessment-card",
+              "visibility": ["model", "app"]
+            }
+          },
+          "digest": "sha256:c34fa4740fad440ba18cf0e8f013c499f4bc9fe8b7df19694c2aad05da5769c3"
+        },
+        {
+          "name": "country_briefing",
+          "description": "Get today's published daily briefing, pre-formatted for end users.\n\n    Use this tool for a general \"what is happening today in EU travel\"\n    question that is not tied to one specific trip.\n    Returns the same payload as the underlying daily briefing artifact:\n    headline counts, one plain-language headline per active event,\n    monitoring coverage (sources_ok / blind_spots_count), backtest trust\n    figures, and a caveats list. Always relay caveats alongside numbers.\n    Optional ``country`` (EU-27 ISO2 alpha-2, Greece = \"EL\") narrows the\n    events list only — headline_counts / monitoring / trust stay\n    EU-27-wide, as flagged in the returned note. Missing artifact returns\n    ``{\"error\": \"unavailable\"}``.\n    ",
+          "inputSchema": {
+            "properties": {
+              "country": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Country"
+              }
+            },
+            "title": "country_briefingArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:5ca95278a7df3e416f9783e85b56604e7b0bb6977ff9d1d74e69be864c8d8d66"
+        },
+        {
+          "name": "country_tourism_profile",
+          "description": "Tourism profile for one EU-27 country — a decade of Eurostat data.\n\n    Use this tool for questions about a country's tourism statistics,\n    seasonality or visitor mix, not for live disruptions.\n    Pure projection of the published artifacts (countries/<code>.json +\n    competitiveness.json): yearly nights/arrivals totals with YoY, average\n    stay, seasonality (peak month and peak-to-mean ratio, formula disclosed),\n    domestic vs foreign visitor share, recovery vs 2019, growth vs the EU\n    average, and computed competitiveness insights (each labeled with its\n    basis). Every number is computed from the same public dataset the site\n    serves — nothing narrated, nothing estimated; links carry the citable\n    page + raw JSON. `code` is EU-27 ISO2 (Greece = \"EL\"). Unknown country ->\n    {\"error\": \"unknown_country\"}; missing artifact -> {\"error\": \"unavailable\"}.\n    ",
+          "inputSchema": {
+            "properties": {
+              "code": {
+                "title": "Code",
+                "type": "string"
+              }
+            },
+            "required": ["code"],
+            "title": "country_tourism_profileArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:6f598443b69207ba54df31d88dc3ec14a6ea32b8cab1c6409c337797aff34e40"
+        },
+        {
+          "name": "explain_silence",
+          "description": "Explain why a watched trip has produced no updates.\n\n    Use this tool when the user asks why they have not heard anything about\n    a watched trip. Returns {recheck_count, last_checked} (proof the trip\n    was actively monitored),\n    {suppressed:[{what, domain, country, score, floor, reason}]} (what we saw\n    for your destinations and dropped below the disclosed relevance floor —\n    e.g. a deep quake at modelled felt-intensity 3.39 < floor 4.0),\n    {confidence_during_window} (same recency input as assess_trip), and\n    {blind_spots:[{domain, country, note}]} — domains/countries we do NOT\n    monitor live, so silence there is NOT a guarantee (e.g. aviation-IT blind\n    spot => silence does not cover flights). Also {coverage_classes:[{class,\n    domain, label, monitored_in, not_monitored_in, via, statement}]} — per KIND\n    of disruption (on-track incidents and local rail operations, individual\n    flight delays, local road closures, country-level weather warnings…) where\n    it is observable to us and where NO configured source watches it, so \"your\n    train was stopped by an incident only a local blog reported\" is explainable\n    — plus {sources_consulted, sources_pending} per destination.\n    `since` optionally scopes the recheck window. Id is regex-validated;\n    unknown -> {\"error\": \"not_found\"}, malformed -> {\"error\": \"invalid_trip_id\"}.\n    ",
+          "inputSchema": {
+            "properties": {
+              "since": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Since"
+              },
+              "trip_id": {
+                "title": "Trip Id",
+                "type": "string"
+              }
+            },
+            "required": ["trip_id"],
+            "title": "explain_silenceArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:5e659ce3721a45a337db555ca93472acb92c323dcceaefc01f0e694b004b9303"
+        },
+        {
+          "name": "get_trip_updates_since",
+          "description": "The watched-trip updates log filtered to entries AFTER `since`.\n\n    The notification payload: everything logged for the trip strictly after\n    the `since` ISO-8601 timestamp (the user's last-seen time), oldest-first.\n    Returns {trip_id, since, new_update_count, updates}. Use this tool to\n    fetch the stored update entries the user has not seen yet; for a live\n    recomputed diff, use whats_changed instead. An empty `since` returns the whole\n    log. Id is regex-validated (^trip-[a-z0-9-]+$); unknown id ->\n    {\"error\": \"not_found\"}, malformed id -> {\"error\": \"invalid_trip_id\"}.\n    ",
+          "inputSchema": {
+            "properties": {
+              "since": {
+                "title": "Since",
+                "type": "string"
+              },
+              "trip_id": {
+                "title": "Trip Id",
+                "type": "string"
+              }
+            },
+            "required": ["since", "trip_id"],
+            "title": "get_trip_updates_sinceArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:810c7f1f7f1ed61d7a104c4aba732cc37adda2c6fd59be51306a889a3861fac1"
+        },
+        {
+          "name": "list_events",
+          "description": "List detected travel-disruption events for EU-27 tourism.\n\n    Use this tool to browse or filter current disruption events across\n    countries; for a question about one specific trip, use assess_trip.\n    Events are deterministic, rule-based detections over published live\n    snapshots and monthly indicators — thresholds are disclosed in each\n    event record; nothing is model-generated here. Filters: status (e.g.\n    \"active\"/\"resolved\"), country (EU-27 ISO2, Greece = \"EL\"), domain\n    (e.g. \"weather\", \"aviation\"), min_severity on the ordered scale\n    info < watch < warning < severe. Returns {count, events, filters};\n    on missing index returns {\"error\": \"unavailable\"}.\n    ",
+          "inputSchema": {
+            "properties": {
+              "country": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Country"
+              },
+              "domain": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Domain"
+              },
+              "min_severity": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Min Severity"
+              },
+              "status": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Status"
+              }
+            },
+            "title": "list_eventsArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:2075a7fe4bec8bdabbd0cb4e7bcd18032df9ae6fa213ef2d10c45d9ed70bb51c"
+        },
+        {
+          "name": "watch_trip",
+          "description": "Start monitoring one trip for disruption changes over time.\n\n    Use this tool when the user wants ongoing monitoring of a trip rather\n    than a one-off assessment (for a one-off answer, use assess_trip).\n    Persists the trip as a monitored object and returns its initial assessment\n    plus a random, unguessable trip_id AND a one-time `owner.owner_token`.\n    Store BOTH: the trip_id is the (public, shareable) URL handle, the\n    owner_token is the private key needed to change the trip's label or\n    webhook later. There is no stop call: monitoring ends by itself the day\n    after date_to.\n\n    CREATE vs REFRESH: called with just destinations+dates it CREATES a new\n    trip every time (it does NOT dedupe on identity — that is deliberate, so\n    nobody can reach your trip by guessing your itinerary). To update an\n    existing trip (change its label or webhook), call again passing BOTH its\n    `trip_id` and `owner_token`; a missing/wrong token is rejected. Each\n    pipeline run then re-evaluates the trip and appends an update ONLY when\n    something materially changes (a new/cleared event, a severity/status shift,\n    or a travel_status change) — never on a calm tick.\n    Args: destinations — EU-27 ISO2 codes (Greece = \"EL\") plus the non-EU27\n    countries we monitor: Norway \"NO\" (Entur, live), United Kingdom \"UK\"/\"GB\"\n    (TfL, live), Switzerland \"CH\" (SBB, key-pending → declared blind spot until\n    keyed); date_from/date_to (YYYY-MM-DD); optional label. An unmonitored code\n    is rejected with {\"error\": \"unknown_country\"} rather than a false all-clear.\n    Returns {trip_id, assessment, created_at}; invalid inputs return an explicit\n    {\"error\": ...}.\n\n    Destinations also accept natural input: IATA airport codes (e.g. 'TSR',\n    'AMS', 'ZRH') and major city names (e.g. 'Timișoara', 'Amsterdam',\n    'Zürich', 'London'), resolved deterministically to a monitored country\n    code. The initial assessment includes a 'resolved' list\n    ([{input, country, kind}]) disclosing how each token was mapped\n    (e.g. 'TSR -> RO via iata-airport'). A token that resolves to a country we\n    do not monitor is rejected with {'error': 'unknown_country'}; a token we\n    cannot resolve at all is rejected with\n    {'error': 'unknown_destination', 'tokens': [...]} — we reject not guess.\n\n    Pass `lang` (e.g. \"de\", \"ro\", \"pl\"; default English) to localise the\n    initial assessment into the traveller's language: the returned\n    assessment carries the same `localized` block as assess_trip (honest\n    reassurance, AI-translated-and-LABELLED source text, and the localized\n    caveats + blind_spots that are never dropped). Localization never becomes a\n    false all-clear; the aviation handoff discloses the blind spot, not coverage.\n\n    Pass `audience` (\"tmc\" | \"hotel\" | \"ota\" | \"tour_operator\") for role-specific\n    operational actions — the initial assessment then carries the same `persona`\n    block as assess_trip (audience + per-event role actions, projected from the\n    audience-tagged recommendations). Built for the B2B travel-risk buyer.\n\n    Pass `notify_webhook_url` (https only) to get PUSH delivery: on every\n    MATERIAL change the radar POSTs the update record (summary, status\n    transition, event report URLs) to your URL, signed HMAC-SHA256 over the\n    raw body (header X-TravelTrends-Signature: sha256=<hex>). The response\n    then includes `notify.secret` — shown ONLY once, never published; store\n    it to verify signatures. To change or remove the webhook later, re-call\n    with the trip_id + owner_token and the new notify_webhook_url (or \"\" to\n    remove delivery). After 5 consecutive delivery failures the webhook is\n    disabled with an honest notify_disabled entry in the trip's updates log.\n    Non-https or private-network URLs are rejected with\n    {\"error\": \"invalid_webhook_url\"}.\n    \n    Optional `legs` (same shape and semantics as in assess_trip) are persisted\n    with the trip; legs[] appears in the assessment returned here. The 6-hourly\n    radar check re-resolves the stored legs and their modes feed its decision\n    lines; whats_changed reports the trip-level delta and does not carry a\n    legs block.\n    ",
+          "inputSchema": {
+            "properties": {
+              "audience": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Audience"
+              },
+              "date_from": {
+                "title": "Date From",
+                "type": "string"
+              },
+              "date_to": {
+                "title": "Date To",
+                "type": "string"
+              },
+              "destinations": {
+                "items": {
+                  "type": "string"
+                },
+                "title": "Destinations",
+                "type": "array"
+              },
+              "label": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Label"
+              },
+              "lang": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Lang"
+              },
+              "legs": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Legs"
+              },
+              "notify_webhook_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Notify Webhook Url"
+              },
+              "owner_token": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Owner Token"
+              },
+              "trip_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Trip Id"
+              }
+            },
+            "required": ["date_from", "date_to", "destinations"],
+            "title": "watch_tripArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:4c5fa008667d0f14a8a967357d51bfbe1225600b6bca19b38b8bf4cc21a507bf"
+        },
+        {
+          "name": "whats_changed",
+          "description": "Report only what changed for a watched trip since a checkpoint.\n\n    Use this tool when the user asks for news on a trip already registered\n    with watch_trip; for the stored notification log rather than a live\n    diff, use get_trip_updates_since. Recomputes the\n    trip's current assessment and diffs it against the checkpoint at/just-\n    before `since` (or the last evaluation when `since` is omitted). Returns\n    {material, summary, added_events, removed_events, changed_events,\n    previous_travel_status, travel_status, confidence_from, confidence_to}.\n    `summary` is a plain-language line ('Since your last check: rail strike\n    CONFIRMED (was: announced); a road closure cleared; confidence 63->71%').\n    A non-material tick returns material=False with a clearly-flagged 'No\n    material change' summary — never invented churn. `since` is an optional\n    ISO-8601 timestamp (e.g. the user's last-seen time). Id is regex-validated\n    (^trip-[a-z0-9-]+$); unknown id -> {\"error\": \"not_found\"}, malformed id ->\n    {\"error\": \"invalid_trip_id\"}.\n\n    The response also forwards the presentation blocks from the current\n    assessment so the LLM consumer has full context alongside the delta:\n    presentation (affects_your_trip / doesnt_affect_your_trip / next_steps),\n    track_record_ref (90-day counts + URL), and suggested_next_call\n    (the suggested follow-up action). Forwarded in both material=True and\n    material=False branches; absent if upstream did not compute them\n    (legacy code paths) — never fabricated.\n\n    `audience` (optional: tmc | hotel | ota | tour_operator) attaches the\n    same `persona` block as assess_trip/watch_trip to the change alert —\n    audience-tagged actions for the events currently affecting the trip, so\n    the alert itself carries the operational next step. Unknown audience ->\n    honest error listing valid_audiences.\n    ",
+          "inputSchema": {
+            "properties": {
+              "audience": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Audience"
+              },
+              "since": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Since"
+              },
+              "trip_id": {
+                "title": "Trip Id",
+                "type": "string"
+              }
+            },
+            "required": ["trip_id"],
+            "title": "whats_changedArguments",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:5e9517a5ff898bb2172b3e04947222db12a20beb1fb9a74f0f87361e6b745934"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "ui://travel-trends/assessment-card",
+          "name": "assessment_card",
+          "title": "Trip risk brief card (MCP Apps template)",
+          "description": "Self-contained HTML for the assess_trip result: colorized status, event timeline, decision-impact next steps, labelled confidence with caveats, verified sources, and a watch_trip button.",
+          "mimeType": "text/html;profile=mcp-app",
+          "digest": "sha256:cb9bdd17d1d1c995b16ada0facf5ac14110bb377761584c60dc01f7291bfcd51"
+        }
+      ],
+      "digest": "sha256:642118571effa14132813bb1fc7fb7831bb914e6df445917bae30103d43c5ebb"
+    }
+  }
+}

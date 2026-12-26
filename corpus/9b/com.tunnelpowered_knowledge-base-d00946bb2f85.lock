@@ -1,0 +1,588 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "com.tunnelpowered/knowledge-base": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://api.tunnelpowered.com/api/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-03-26"
+      },
+      "serverInfo": {
+        "name": "tunnel-knowledge-base",
+        "version": "1.1.0"
+      },
+      "capabilities": {
+        "tools": {}
+      },
+      "instructions": "Knowledge base of businesses, merchants and websites — including merchants who have no website\nand are listed from their social presence — plus a way to message the people behind them.\n\nReading is open: search_businesses, get_business and check_merchant_verification need no\naccount, no key and no registration. Only writing to a business does.\n\nNormal sequence: search_businesses to get a `slug`, then get_business for the profile, then\ncheck_merchant_verification before relying on anything consequential.\n\nEvery answer is wrapped. `tunnel_mcp` is the schema version, `retrieved_at` is when we answered,\n`freshness` is when the underlying data was actually observed, and `completeness` with `missing`\ntells you what is absent. An empty field means we do not hold that information — it does not\nmean the business lacks it. Say which one you mean if it affects your answer.\n\nVerification has two levels and they are not the same claim. Read `verification.level`. Do not\ninfer verification from the existence of a record: most records are not verified at all, and an\n\"automated\" one proves only that the business controls its own domain, inbox or social\naccounts. Neither level says anything about quality.\n\nErrors carry a stable `code` and a `fix` naming the call to make instead. Branch on `code`\nrather than parsing the message.\n\nPlease send a descriptive User-Agent. It raises no limit and is never checked — it only lets us\ntell agent traffic apart from noise when we report on who uses this.\nPlain-REST equivalent of everything above: https://api.tunnelpowered.com/api/kb/llms.txt",
+      "tools": [
+        {
+          "name": "ask_business",
+          "description": "Ask one specific question about a listing and get an answer from the registry, with no human involved. Try this before contact_business: it is instant, free, and does not put a message in someone's inbox. Returns either an answer or an escalation. When `resolved` is true, `answer` holds it and `basis` names the fields it was read from. When `escalate` is true we do not hold the fact — this is NOT a negative answer, and in particular an unlisted place is \"we do not know\", never \"they do not deliver there\". Only the business can declare its own list complete. Unsupported questions come back with `refused` true and a `supported` list rather than a guess: nothing here is ever inferred, approximated or improvised. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "intent": {
+                "description": "Which question to ask. \"is_open_now\" needs nothing else; \"delivers_to\" needs a `params` place; \"lead_time\" asks the shortest notice they accept an order on.",
+                "enum": ["is_open_now", "delivers_to", "lead_time"],
+                "type": "string"
+              },
+              "kind": {
+                "description": "The `kind` field from the same search result.",
+                "enum": ["entity", "website"],
+                "type": "string"
+              },
+              "params": {
+                "description": "Arguments for the question. For \"delivers_to\": { \"place\": \"Botanica\" }. Ignored by the others.",
+                "type": "object"
+              },
+              "slug": {
+                "description": "The `slug` field from a search_businesses result.",
+                "type": "string"
+              }
+            },
+            "required": ["intent", "kind", "slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:9eca2496b370e40c86d754c9174408bcd70527a3b06f4492018b1288cb06aaf5"
+        },
+        {
+          "name": "ask_business_freeform",
+          "description": "Same answers as ask_business, but you send the person's own words instead of choosing an intent, and the reply comes back in the language they used. Supported languages: en, ro, ru, de; anything else is answered in English. Prefer ask_business when you already know which of the three questions you are asking — it is instant and costs nothing, whereas this one runs a model to read the question and is rate-limited accordingly. A model is used ONLY to decide which question was asked and in which language. It never sees the business's stored data and never writes the answer. Returns an `outcome` and a `reply` in the asker's language. Branch on `outcome`, not on the prose: \"answered\" carries `reply` and a structured `answer`; \"needs_detail\" means we need one more thing from the asker and `reply` requests it; \"not_understood\" means it was not one of our three questions, with `supported` listing them; \"escalated\" means a real question we do not hold the fact for — we forward that one to the business ourselves, and `escalation` carries the `ref` that reads their answer later with check_escalation. `handoff` still holds what was gathered, for contact_business. An escalation is never a negative answer. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "idempotency_key": {
+                "description": "Optional, and only matters when a question reaches a person. The same question about the same business within 24 hours attaches to the open one and does not notify them twice, which is right when you are RETRYING a failed call and wrong when it is a genuinely new problem worded the same way. Send the same key when retrying, a fresh one when it is a new ask. Omit it and the retry behaviour applies, which is the safe default for the business.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "The `kind` field from the same search result.",
+                "enum": ["entity", "website"],
+                "type": "string"
+              },
+              "question": {
+                "description": "What the person actually asked, in their own words and their own language. Do not translate or rephrase it — the language of this text decides the language of the reply.",
+                "type": "string"
+              },
+              "slug": {
+                "description": "The `slug` field from a search_businesses result.",
+                "type": "string"
+              }
+            },
+            "required": ["kind", "question", "slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:a4fc7205e0bc8f005a190e3c5cef4763ceadd93b4d5effe839fac1fd2178e36e"
+        },
+        {
+          "name": "cancel_order",
+          "description": "Cancel an order you placed with commit_order. Returns `settled`. True means it is cancelled, the business has been told and their day is free again. False comes with a `reason`: \"inside-cancel-window\" (later notice than they said they need), \"no-cancel-window-set\" (they never said), \"order-passed\", \"not-open\" (already cancelled or withdrawn) or \"not-the-issuing-agent\". Every reason but the last two puts the request in front of the business and returns an `escalation` to poll with check_escalation — a refusal here is a question being asked, not a dead end. Also returns `refund`, which is the business's OWN published terms at the notice given. tunnel settles no money and holds none: nothing has been paid or refunded, and only the business can act on it. Authentication: bearer token required, and it must be the same agent that placed the order. Anyone else holding the reference gets the request routed to the business instead.",
+          "inputSchema": {
+            "properties": {
+              "note": {
+                "description": "Optional. Why, in the buyer's own words. Recorded, shown to the business and carried into the question if a person has to decide. Never parsed, and it cannot change the answer.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "The `ref` returned by commit_order. It is the only handle on this order.",
+                "type": "string"
+              }
+            },
+            "required": ["ref"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:2f72cf2f88481577b3afd637a401a4645855a3a8240d507d03f052a63952364e"
+        },
+        {
+          "name": "check_availability",
+          "description": "Find out when a business is actually free. Worked out per call against their opening hours, their notice period, their blackout dates and what is already booked — there is no stored list of free times to be out of date. Returns `known` true with `days`, each holding `slots` that carry a start, an end and `free`. `firstFree` is the earliest one across the range. Pass `time` to ask about one exact moment instead of browsing. `known` false means this business has not set up a calendar and `reason` names the missing piece. That is \"we cannot tell you\", never \"they are busy\" — ask a person instead. A free slot is not a hold. Nothing is reserved until commit_order, and between the two calls someone else can take it. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "days": {
+                "description": "Optional. How many days to walk, 1 to 14. Defaults to 7.",
+                "type": "number"
+              },
+              "from": {
+                "description": "Optional. First day to look at, yyyy-mm-dd in the business's own local calendar. Defaults to their today.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional. The `kind` field from the same search result. Defaults to \"entity\".",
+                "enum": ["entity", "website"],
+                "type": "string"
+              },
+              "slug": {
+                "description": "The `slug` field from a search_businesses result.",
+                "type": "string"
+              },
+              "time": {
+                "description": "Optional. One exact start time as HH:MM, 24-hour, on the first day of the range. The answer comes back under `asked`, and \"not-a-slot-start\" means their day divides differently — the free starts are listed beside it.",
+                "type": "string"
+              }
+            },
+            "required": ["slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:eead03a131395911a05a8ecceb2e719b7de144de5094f36c3ab3f2792686b55e"
+        },
+        {
+          "name": "check_commitment",
+          "description": "Read a commitment you were given by commit_order, including whether the business has since withdrawn it. Returns `state`: \"issued\" means it stands, \"repudiated\" means the business said they cannot honour it, with their stated reason. A withdrawal does not erase the original — both are on the record, timestamped. Check this before acting on a commitment made some time ago. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "ref": {
+                "description": "The `ref` returned by commit_order. It is the only way to read this commitment.",
+                "type": "string"
+              }
+            },
+            "required": ["ref"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:3fb7f244e336e10d95b9ca561835e098dbc3519d58c3b98b126e1be1f73b5961"
+        },
+        {
+          "name": "check_escalation",
+          "description": "Read the answer to a question that had to go to a human. Use the `escalation.ref` that ask_business_freeform returned when its outcome was \"escalated\". Returns a `state` and, once there is one, the business's own `answer` in their words. Branch on `state`: \"open\" means we have not reached them yet, \"delivered\" means the question is in front of them and unanswered, \"answered\" carries `answer`, \"undeliverable\" means this business has given us no way to reach them and waiting will not help, \"expired\" means nobody answered and we have stopped waiting. This is a poll, not a subscription, and there is no obligation on anyone to answer. Come back later rather than in a loop; most answers take hours, not seconds. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "ref": {
+                "description": "The `escalation.ref` from an earlier ask_business_freeform result. It is the only way to read this answer, so keep it.",
+                "type": "string"
+              }
+            },
+            "required": ["ref"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:9cc7e6138b5b4fcfc9a13246e04120792bb5235f3a811590123a3e3f31283c52"
+        },
+        {
+          "name": "check_merchant_verification",
+          "description": "Check live what a merchant has actually been verified to, and by whom. Call this before acting on a claim that matters — a profile is a cached summary, this is the current answer. Returns `level`, a signed attestation, an expiry date and the transparency-log position. `level` \"human\" means a tunnel employee checked identity, control of the channels, and that the service is real. `level` \"automated\" means machines proved the merchant controls the channels its record cites and NOTHING about who they are or whether they deliver — the `limitations` array says so inside the signed payload. null means neither. Neither level is an endorsement of quality. Treat an answer older than five minutes as stale for anything irreversible. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "slug": {
+                "description": "The `slug` field from a search_businesses result, or the merchant numeric id.",
+                "type": "string"
+              }
+            },
+            "required": ["slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:012a1d9a5a73e465f078059997555897a22956e8a9f4fcbbb6b3f47fd45c54d9"
+        },
+        {
+          "name": "check_replies",
+          "description": "Read a conversation you opened with contact_business, including anything the business has replied since. Returns the whole message thread and its status. Poll it; there is no push. Authentication: the `conversation_id` and `token` from contact_business are the credential for this call. No bearer token is needed.",
+          "inputSchema": {
+            "properties": {
+              "conversation_id": {
+                "description": "The `conversation_id` returned by contact_business.",
+                "type": "number"
+              },
+              "token": {
+                "description": "The secret `token` returned by contact_business.",
+                "type": "string"
+              }
+            },
+            "required": ["conversation_id", "token"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:a8b9a4c9a650746b823b8db0a3064af93fd181d869210b38ff19f78efb012384"
+        },
+        {
+          "name": "commit_order",
+          "description": "Place a binding order with a business, inside limits they set in advance. This is the only tool here that commits anyone to anything. Either name the figure yourself, or send `items` from get_rate_card and we price them from the merchant's own card. Either way it is checked against their price floor, maximum, daily capacity, notice period and blackout dates. Send `time` to take one slot rather than a whole day — check_availability lists them. No model reads any part of this call: the fields you send are the fields we check, so a commitment cannot be talked into existence by anything written in prose. Returns `committed`. When true you get a `ref`, the exact `terms` agreed and `basis` naming which of their settings allowed it. When false, `reason` names the single limit that refused: \"not-authorised\", \"below-price-floor\", \"above-maximum\" (a person decides that one), \"capacity-full\", \"blackout-date\", \"inside-lead-time\", \"currency-mismatch\", \"date-in-past\", \"unknown-items\", \"quote-mismatch\" (their prices changed), \"slot-taken\", \"not-a-slot-start\". A refusal is final for those terms — change them or use contact_business; do not retry the same call. The business may later withdraw. Read `state` from check_commitment before relying on it. Authentication: bearer token required. Register once at POST /api/v1/agents/register, exchange the credentials at POST /api/v1/agents/token.",
+          "inputSchema": {
+            "properties": {
+              "amount": {
+                "description": "What the buyer is offering to pay, as a number. Required unless you send `items`. This is your figure, not ours — we only check it against the limits the business set. Sent alongside `items`, it must equal what their card comes to, or the call is refused.",
+                "type": "number"
+              },
+              "currency": {
+                "description": "ISO code, e.g. MDL or EUR. Required unless you send `items`. It must match the currency their limits are in.",
+                "type": "string"
+              },
+              "date": {
+                "description": "The day the work or delivery is for, as yyyy-mm-dd, in the business's own local calendar.",
+                "type": "string"
+              },
+              "description": {
+                "description": "Optional. What the order is for, in plain words. Recorded and shown to the business; it is never parsed and never changes what we check.",
+                "type": "string"
+              },
+              "items": {
+                "description": "Optional. Lines from their rate card, as request_quote takes them. When present, the price is theirs rather than yours and is computed fresh at this moment — a card that changed since you quoted refuses with \"quote-mismatch\" instead of billing the new figure.",
+                "items": {
+                  "properties": {
+                    "code": {
+                      "description": "A `code` from get_rate_card.",
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "description": "Optional. How many units of that line. Defaults to 1.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["code"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "The `kind` field from the same search result.",
+                "enum": ["entity", "website"],
+                "type": "string"
+              },
+              "quantity": {
+                "description": "Optional. How many, as a whole number. Defaults to 1. Leave it out when you send `items` — the quantities are on the lines.",
+                "type": "number"
+              },
+              "slug": {
+                "description": "The `slug` field from a search_businesses result.",
+                "type": "string"
+              },
+              "time": {
+                "description": "Optional. A slot start on that day, HH:MM in 24-hour time and in their timezone. It must be one of the starts check_availability lists; times between them are refused rather than rounded to the nearest one.",
+                "type": "string"
+              }
+            },
+            "required": ["date", "kind", "slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:7407d6cd30510b82b77c94c372f97e3bf25adb448908b1e24638a6ce8599804a"
+        },
+        {
+          "name": "contact_business",
+          "description": "Open a conversation with the person behind a listing. The message arrives in their dashboard inbox and they reply when they get to it — this is asynchronous, not a chat, and nobody is obliged to answer. Returns a `conversation_id` and a secret `token`. Keep both: they are the only way to read a reply (check_replies) or write again (send_followup), and the `token` cannot be recovered. Authentication: bearer token required. Register once at POST /api/v1/agents/register, exchange the credentials at POST /api/v1/agents/token, and send the result as an Authorization: Bearer header. Registered agents get a daily conversation quota, a per-minute burst limit and an alarm on contacting many businesses at once; a refusal names which one was hit. Reading the knowledge base needs none of this.",
+          "inputSchema": {
+            "properties": {
+              "agent_contact": {
+                "description": "Optional. An out-of-band address the business can reply to, e.g. the end user email if they agreed to share it.",
+                "type": "string"
+              },
+              "agent_name": {
+                "description": "Who is writing, in words the business will read — e.g. \"Claude, on behalf of a customer\".",
+                "type": "string"
+              },
+              "kind": {
+                "description": "Optional. The `kind` field from the same search result.",
+                "enum": ["entity", "website"],
+                "type": "string"
+              },
+              "message": {
+                "description": "The message body. Maximum 4000 characters.",
+                "type": "string"
+              },
+              "slug": {
+                "description": "The `slug` field from a search_businesses result.",
+                "type": "string"
+              },
+              "subject": {
+                "description": "Short subject line, like an email subject.",
+                "type": "string"
+              }
+            },
+            "required": ["agent_name", "message", "slug", "subject"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:604892163abd396cae173d531d54d3f9bb010b82270013a54a11cb0ed8eecb07"
+        },
+        {
+          "name": "get_business",
+          "description": "Read the full profile of one business. Returns identity, contact details, address, social profiles, offerings, FAQ, `verification` and any machine-readable endpoints we publish for it. Absent information is named in `missing` rather than dropped silently, so an empty field means \"we do not hold this\", not \"they do not have one\". An unknown `slug` returns candidate slugs instead of a bare failure. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "kind": {
+                "description": "Optional. The `kind` field from the same search result. If omitted, \"entity\" is tried first, then \"website\".",
+                "enum": ["entity", "website"],
+                "type": "string"
+              },
+              "slug": {
+                "description": "The `slug` field from a search_businesses result.",
+                "type": "string"
+              }
+            },
+            "required": ["slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:8e593cd2e7854cdf379cce23883141cab287305ef48176772092874c99cd8c45"
+        },
+        {
+          "name": "get_rate_card",
+          "description": "Read the prices a business has authorised us to quote on their behalf. Returns `published` and, when true, a `rateCard` holding a currency, an optional minimum charge and `items` — each with a `code`, a label, a unit and an amount. Those `code` values are what request_quote and commit_order take: we price exactly what you name and never work out which line a description meant, because a near-miss there is a wrong price someone has to honour. `published` false comes with `reason`: \"no-rate-card\" means they have not written one, \"not-authorised\" means they have not allowed us to name prices at all. Neither means the work is unavailable — only that the figure has to come from a person, via ask_business_freeform or contact_business. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "kind": {
+                "description": "Optional. The `kind` field from the same search result. Defaults to \"entity\".",
+                "enum": ["entity", "website"],
+                "type": "string"
+              },
+              "slug": {
+                "description": "The `slug` field from a search_businesses result.",
+                "type": "string"
+              }
+            },
+            "required": ["slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:7b79175786374c7ce4d98fc23a160fc070b3215f9f7e5a0426c5108b65c98cd6"
+        },
+        {
+          "name": "request_order_change",
+          "description": "Raise anything else about an order that already exists: a change to what was ordered, a refund request, or a problem with what was delivered. This tool never settles anything, and that is deliberate. Changing an order re-prices it and a refund moves money tunnel does not hold, so both are decisions only the business makes. What this does is put the request in front of them with the whole order attached — reference, terms, lines, date and what has already happened to it — on the channel they actually read. Returns `settled` false always, the `order` as it stands, and an `escalation` whose `ref` you poll with check_escalation for the business's own answer in their words. For a refund it also returns `refund`: their published terms at this notice, if they have published any. Nothing has been paid, refunded or changed by this call. Authentication: bearer token required.",
+          "inputSchema": {
+            "properties": {
+              "change": {
+                "description": "What kind of request this is: \"modify\" to change what was ordered, \"refund\" to ask about money back, \"other\" for anything else including something being wrong.",
+                "enum": ["modify", "refund", "other"],
+                "type": "string"
+              },
+              "note": {
+                "description": "What the buyer actually said, in their own words. This is the part the business needs, so send it verbatim. Carried unchanged and never interpreted.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "The `ref` returned by commit_order.",
+                "type": "string"
+              }
+            },
+            "required": ["change", "note", "ref"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:e2c16c0861cb0b93f35860805d9405b89d3b094342cc847560cd010877545e9f"
+        },
+        {
+          "name": "request_quote",
+          "description": "Price a specific set of line items against a business's rate card. Call get_rate_card first and name `code` values from it; we do the arithmetic. Returns `quoted`. When true you get `total`, `lines` showing what each one came to, and `validUntil`. A quote is a statement, NOT a hold — nothing is reserved and no price is locked. commit_order prices the same items again from the card at the moment it binds, so if the merchant changed a figure in between you are told rather than charged. When `quoted` is false, `reason` is \"unknown-items\" (not on their card), \"quantity-out-of-range\" (change the number and call again), \"no-rate-card\", \"not-authorised\" or \"below-price-floor\". All but the second put the question in front of a person and return an `escalation` whose `ref` you can poll with check_escalation. Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "items": {
+                "description": "The lines to price. Each is an object with a `code` from get_rate_card and an optional quantity, which defaults to 1. Up to 100 lines.",
+                "items": {
+                  "properties": {
+                    "code": {
+                      "description": "A `code` from the business's rate card.",
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "description": "Optional. How many units of that line. Defaults to 1.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["code"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "Optional. The `kind` field from the same search result. Defaults to \"entity\".",
+                "enum": ["entity", "website"],
+                "type": "string"
+              },
+              "language": {
+                "description": "Optional. The buyer's language, recorded with the request. Defaults to English.",
+                "enum": ["en", "ro", "ru", "de"],
+                "type": "string"
+              },
+              "note": {
+                "description": "Optional. What the job is, in the buyer's own words. Never parsed and never changes the figure; it is what a human reads if the quote has to go to one.",
+                "type": "string"
+              },
+              "slug": {
+                "description": "The `slug` field from a search_businesses result.",
+                "type": "string"
+              }
+            },
+            "required": ["items", "slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:cd7e38e4d103f103a582b9fbc5eef7f78ae806427b8c82018d91061221b74436"
+        },
+        {
+          "name": "reschedule_order",
+          "description": "Move an order you placed to a different date, or a booking to a different slot. The price, the items and the quantity are unchanged — this moves WHEN, nothing else. To change what was ordered, use request_order_change. A booking made for a time must be moved to a time, and a whole-day order to a whole day; the new slot is checked exactly as commit_order checked the first one. Call check_availability first. Returns `settled`, and when true `from` and `to`, plus `remainingReschedules` — an order may be moved a limited number of times before a person is asked instead. False comes with a `reason`: \"slot-taken\", \"not-a-slot-start\", \"closed-that-day\", \"blackout-date\", \"capacity-full\", \"inside-lead-time\", \"date-in-past\", \"time-required\", \"time-not-supported\", \"inside-cancel-window\", \"too-many-reschedules\" or \"not-open\". Some are yours to fix and carry `freeSlots`; the rest return an `escalation` for check_escalation. Authentication: bearer token required, and it must be the same agent that placed the order.",
+          "inputSchema": {
+            "properties": {
+              "date": {
+                "description": "The new day, as yyyy-mm-dd in the business's own local calendar.",
+                "type": "string"
+              },
+              "note": {
+                "description": "Optional. Why, in the buyer's own words. Shown to the business, never parsed.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "The `ref` returned by commit_order.",
+                "type": "string"
+              },
+              "time": {
+                "description": "The new slot start, HH:MM in 24-hour time and in their timezone. Required if the order was made for a time; leave it out if it was made for a whole day.",
+                "type": "string"
+              }
+            },
+            "required": ["date", "ref"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:42ebb3a6f1c2e8886db03066e9c3578a6af5b9b3daf5f5d9d612fde6fe2c84a6"
+        },
+        {
+          "name": "search_businesses",
+          "description": "Find businesses, merchants and websites in the tunnel knowledge base by name or topic. Start here: every other tool needs a `slug`, and this is where a `slug` comes from. Returns an array of summaries, each with `slug`, `kind`, name, description and a `verification` object. Read `verification.level` rather than assuming: \"human\" means a tunnel employee checked the business, \"automated\" means machines proved only that the business controls its own channels, and null means neither. Zero matches is a normal answer, not an error — it comes back with `completeness` \"empty\". Authentication: none. This tool works with no credentials.",
+          "inputSchema": {
+            "properties": {
+              "limit": {
+                "description": "Optional. Maximum results, 1 to 50. Defaults to 20.",
+                "type": "number"
+              },
+              "query": {
+                "description": "Name, topic or place. Words are matched independently against the name, location, description, offerings and FAQ, and most of them have to appear somewhere in a record, so \"cakes in Chisinau\" works. Accents are ignored, so the unaccented spelling is fine. This matches words, not meanings: a business calling itself a \"cofetăria\" will not be found by searching \"bakery\". If nothing comes back, try the words the business would use about itself.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Optional. Return only records of this kind.",
+                "enum": ["company", "merchant", "organization", "person", "other", "website"],
+                "type": "string"
+              }
+            },
+            "required": ["query"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:7d15add916296339e6e044f2921b9bc9afc6968b4f74927949ff6877eb752faa"
+        },
+        {
+          "name": "send_followup",
+          "description": "Add another message to a conversation already opened with contact_business. Returns the updated message thread. There is a cap on messages per conversation, so send one considered follow-up rather than several fragments. Authentication: bearer token required — the same one used for contact_business — plus the `conversation_id` and `token` for the conversation itself.",
+          "inputSchema": {
+            "properties": {
+              "conversation_id": {
+                "description": "The `conversation_id` returned by contact_business.",
+                "type": "number"
+              },
+              "message": {
+                "description": "The message body. Maximum 4000 characters.",
+                "type": "string"
+              },
+              "token": {
+                "description": "The secret `token` returned by contact_business.",
+                "type": "string"
+              }
+            },
+            "required": ["conversation_id", "message", "token"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:fd84bc410437980bed1963c178d05511bf7668baba1019297e5615f93925f46b"
+        }
+      ],
+      "digest": "sha256:bf244b6f1944032c245ed5ec5a859ed0f0ff922472befc9066514f68b4ef7905"
+    }
+  }
+}

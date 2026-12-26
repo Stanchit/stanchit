@@ -1,0 +1,2201 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.cyanheads/chembl-mcp-server": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://chembl.caseyjhand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "chembl-mcp-server",
+        "title": "chembl-mcp-server",
+        "version": "0.7.3",
+        "description": "Link compounds to protein targets, rank bioactivity (IC50/Ki/EC50), and look up drug mechanisms and indications over ChEMBL via MCP. STDIO or Streamable HTTP."
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {
+            "directoryRead": true
+          }
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Drug-discovery data over ChEMBL (EBI) — the curated link between compounds, protein targets, and measured bioactivity (IC50/Ki/EC50), plus drug mechanisms and indications. Canonical chains: (1) a UniProt accession from the uniprot/protein server → chembl_search_targets → chembl_get_bioactivities for the most potent leads on a target, or with molecule_chembl_id supplied alongside target_chembl_id to narrow to how potently one compound hits that one target; (2) chembl_search_molecules → chembl_get_drug_info for a drug's mechanism and indications; (3) a molecule's standard_inchi_key → the pubchem server for richer chemistry, a drug that reached approval (max_phase 4, kept after a withdrawal — read chembl_get_drug_info's withdrawn and warnings) → the openfda server for the FDA label and adverse events; (4) a bioactivity row's document_chembl_id → chembl_get_documents for the source paper's title, PMID, and DOI → the pubmed server for its abstract. For curated drugs by target or disease use chembl_search_drugs. To read a shortlist of known molecule IDs (name, max_phase, properties) in one call, send them as molecule_chembl_ids to chembl_search_molecules. To read the measurements from one assay or paper, send its ID as assay_chembl_id or document_chembl_id to chembl_get_bioactivities. Ranking trap: pchembl_value is comparable only within one standard_type — set the standard_type filter (mixing IC50 and Ki is a scientific error). Coverage trap: many measurements have no derivable pchembl_value and are absent from the default potency-ranked view — chembl_get_bioactivities returns them only under potency_view: \"null_potency\", which stages its own canvas table alongside the ranked one. Salt trap: a drug's measurements are split across its salts and other alternate forms, and a salt often ranks first in chembl_search_molecules — every molecule row names its family parent_chembl_id and every activity row its parent_molecule_chembl_id (merge a drug with its salts on it), chembl_get_bioactivities reads the whole family under include_alternate_forms: true, and chembl_get_drug_info always reports the family's withdrawal and boxed-warning flags, and reads its mechanisms, indications, and warnings (the lists named in sections, default all three; a list left out comes back empty with its count: truncated means ChEMBL holds rows that were not read, complete at 0 means it holds none, or for indications none at or above indication_phase_min when that is set), beside the queried form's own phase and first approval (a deuterated analog filed under an approved parent keeps its own; pass include_family_forms: true to list the family's member forms with each form's own phase, approval year, and flags). A popular target carries tens of thousands of measurements; chembl_get_bioactivities spills the selected view to a DataCanvas table (call chembl_dataframe_describe for its columns, then chembl_dataframe_query to SQL them; unavailable only where the server sets CANVAS_PROVIDER_TYPE=none), bounded by a row cap (CHEMBL_MAX_SPILL_ROWS) and a time budget (CHEMBL_SPILL_DEADLINE_MS) — read truncated: true as a bounded slice, not the complete view, with truncated_by naming the bound. Pass that canvas_id back and each later non-cursor call re-stages its table with its own rows, inline fits included — the view's default table, or the one a table_name names, so cohorts under different names sit side by side on one canvas for a JOIN. Data from ChEMBL, licensed CC BY-SA 3.0 — attribute ChEMBL (https://www.ebi.ac.uk/chembl/) in downstream use.",
+      "tools": [
+        {
+          "name": "chembl_dataframe_describe",
+          "title": "chembl-dataframe-describe",
+          "description": "List the tables and columns staged on a canvas by chembl_get_bioactivities — inspect before calling chembl_dataframe_query to write correct SQL. Returns each table with its row count, kind (table | view), and column names + types. Unavailable when the server sets CANVAS_PROVIDER_TYPE=none.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "canvas_id": {
+                "description": "Canvas ID returned by chembl_get_bioactivities — non-null whenever that call staged a table.",
+                "pattern": "^[A-Za-z0-9_-]{10}$",
+                "type": "string"
+              }
+            },
+            "required": ["canvas_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["tables"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `canvas_disabled`: The server runs with the canvas off (CANVAS_PROVIDER_TYPE=none), so no canvas exists. Other values are possible when a failure originates below the handler.",
+                        "examples": ["canvas_disabled"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "tables": {
+                "description": "Tables and views staged on the canvas.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One staged table or view on the canvas.",
+                  "properties": {
+                    "columns": {
+                      "description": "Columns available for SQL on this table.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One column available for SQL.",
+                        "properties": {
+                          "name": {
+                            "description": "Column name, e.g. \"pchembl_value\".",
+                            "type": "string"
+                          },
+                          "type": {
+                            "description": "Column type tag, e.g. \"DOUBLE\", \"VARCHAR\", \"BIGINT\".",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["name", "type"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "kind": {
+                      "description": "Whether the entry is a base table or a registered view.",
+                      "enum": ["table", "view"],
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Canvas-local table name, e.g. \"bioactivities\".",
+                      "type": "string"
+                    },
+                    "row_count": {
+                      "description": "Number of rows in the table (materialized COUNT for views).",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["columns", "kind", "name", "row_count"],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:931c3f449bef23bb998c2ebfe67b0210ed0888d07275bc38b9a0c9285be41eb5"
+        },
+        {
+          "name": "chembl_dataframe_query",
+          "title": "chembl-dataframe-query",
+          "description": "Run a read-only SQL SELECT over the bioactivity rows chembl_get_bioactivities staged on a canvas — rank, group, dedupe, and aggregate across the FULL set, not the inline preview. Reference each staged table by the name chembl_get_bioactivities returned — the table_name the call set, else bioactivities for its potency_ranked view and bioactivities_null_potency for null_potency; calls staged under different table_name values on one canvas hold separate cohorts a single query can JOIN; discover the staged tables and their columns with chembl_dataframe_describe. Compute honest aggregates here (e.g. SELECT parent_molecule_chembl_id, MEDIAN(pchembl_value) AS med FROM bioactivities WHERE standard_type = 'IC50' AND potential_duplicate IS NOT TRUE GROUP BY 1 ORDER BY 2 DESC, which merges a drug with its salts and drops likely repeat citations). Every row the SQL returns comes back on both structuredContent and content[], so bound the result in the SQL itself: project only the columns you need and set a LIMIT. truncated is true when the result exceeded the canvas row cap; page past it with ORDER BY a unique column (e.g. activity_id) and LIMIT/OFFSET written into the query, in place of any LIMIT it already has — offsets reach rows beyond the cap. Unavailable when the server sets CANVAS_PROVIDER_TYPE=none.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "canvas_id": {
+                "description": "Canvas ID returned by chembl_get_bioactivities — non-null whenever that call staged a table.",
+                "pattern": "^[A-Za-z0-9_-]{10}$",
+                "type": "string"
+              },
+              "sql": {
+                "description": "A read-only SELECT against the staged tables. Reference tables by the names chembl_get_bioactivities returned.",
+                "type": "string"
+              }
+            },
+            "required": ["canvas_id", "sql"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["row_count", "rows", "truncated"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `canvas_disabled`: The server runs with the canvas off (CANVAS_PROVIDER_TYPE=none), so no canvas exists. Other values are possible when a failure originates below the handler.",
+                        "examples": ["canvas_disabled"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "row_count": {
+                "description": "Number of rows materialized in this response.",
+                "type": "number"
+              },
+              "rows": {
+                "description": "Result rows (capped at the canvas row limit). Each row is a column→value map.",
+                "items": {
+                  "additionalProperties": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "truncated": {
+                "description": "True when the SQL result exceeded the canvas row cap, so rows is a bounded slice of the result set. Page past it with ORDER BY a unique column (e.g. activity_id) and LIMIT/OFFSET written into the query.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:f254545b1a4e5875cdf1f3a105867b28ec972a5802c266b2683228d0f75e7480"
+        },
+        {
+          "name": "chembl_get_assay",
+          "title": "chembl-get-assay",
+          "description": "Assay provenance behind bioactivity rows, for one assay or a shortlist in one call: description, type (binding / functional / ADMET / toxicity), BioAssay Ontology format (single protein, cell-based, organism-based, …), the target it measures, organism, cell type, tissue, strain, source document, and ChEMBL's 0–9 confidence score (9 = direct single protein target, lower = homologous, complex, or non-protein targets, 0 = no target assigned yet). Supply assay_chembl_ids from chembl_get_bioactivities rows: the first 100 distinct IDs are looked up and returned in the order given, the rest come back in deferred_ids to pass again, and an ID with no assay record (a compound or target ID included) is listed in not_found_ids rather than failing the call. Call this to judge whether measurements are comparable before ranking them together. Pass the returned assay_chembl_id to chembl_get_bioactivities to read the measurements in that assay.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "assay_chembl_ids": {
+                "description": "ChEMBL assay IDs from bioactivity rows' assay_chembl_id, e.g. [\"CHEMBL674637\", \"CHEMBL3877213\"]: 1–1000, any case. The first 100 distinct IDs are looked up; the rest come back in deferred_ids.",
+                "items": {
+                  "pattern": "^\\s*[Cc][Hh][Ee][Mm][Bb][Ll]\\d+\\s*$",
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["assay_chembl_ids"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["assays", "deferred_ids", "not_found_ids"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "assays": {
+                "description": "The assays found, in the order their IDs were given.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One assay: its provenance and confidence score.",
+                  "properties": {
+                    "assay_cell_type": {
+                      "description": "Cell line or cell type the assay ran in, e.g. \"A-431\". Null when ChEMBL records none, as for most assays that are not cell-based.",
+                      "type": ["string", "null"]
+                    },
+                    "assay_chembl_id": {
+                      "description": "ChEMBL assay ID.",
+                      "type": "string"
+                    },
+                    "assay_strain": {
+                      "description": "Strain of the organism the assay used, e.g. \"Sprague-Dawley\". Null when ChEMBL records none.",
+                      "type": ["string", "null"]
+                    },
+                    "assay_tissue": {
+                      "description": "Tissue the assay ran in, e.g. \"Liver\", \"Plasma\". Null when ChEMBL records none.",
+                      "type": ["string", "null"]
+                    },
+                    "assay_type": {
+                      "description": "Assay type code: B=binding, F=functional, A=ADMET, T=toxicity, P=physicochemical, U=unclassified. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "assay_type_description": {
+                      "description": "Human-readable assay type, e.g. \"Binding\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "bao_label": {
+                      "description": "BioAssay Ontology format of the assay, e.g. \"single protein format\", \"cell-based format\", \"organism-based format\", \"tissue-based format\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "confidence_description": {
+                      "description": "Human-readable confidence description, e.g. \"Direct single protein target assigned\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "confidence_score": {
+                      "description": "ChEMBL confidence score, 0–9: 9 = direct single protein target, 8 = homologous single protein, 7–4 = protein complexes or multiple proteins, 3–1 = a non-protein, subcellular, or non-molecular target, 0 = no target assigned yet (ChEMBL's default; target_chembl_id is then a placeholder such as Unchecked or ADMET). Null when absent from the record.",
+                      "type": ["number", "null"]
+                    },
+                    "description": {
+                      "description": "Assay description text. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "document_chembl_id": {
+                      "description": "ChEMBL document ID of the publication or deposited dataset that described the assay, e.g. \"CHEMBL3875233\" — pass to chembl_get_documents for its title, PMID, and DOI to cite. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "organism": {
+                      "description": "Organism ChEMBL records for the assay itself, not its target's organism. Null when the assay records none, even when the target is a human protein.",
+                      "type": ["string", "null"]
+                    },
+                    "target_chembl_id": {
+                      "description": "ChEMBL target ID the assay measures — chain to chembl_search_targets/chembl_get_bioactivities. Null when unassigned.",
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["assay_cell_type", "assay_chembl_id", "assay_strain", "assay_tissue", "assay_type", "assay_type_description", "bao_label", "confidence_description", "confidence_score", "description", "document_chembl_id", "organism", "target_chembl_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "deferred_ids": {
+                "description": "Distinct IDs past the first 100, not looked up, in the order given — pass them as assay_chembl_ids in another call. Empty when none.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: ChEMBL rate-limits the upstream request. Other values are possible when a failure originates below the handler.",
+                        "examples": ["rate_limited"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "not_found_ids": {
+                "description": "IDs looked up that ChEMBL holds no assay for — an unknown ID, or a compound, target, or document ID — in the order given. Empty when every ID looked up was found.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Present when not_found_ids or deferred_ids is non-empty: counts each and says where assay IDs come from and how to look up the deferred ones.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:3a7caef52abe0de07c1f98ec691546db5b808a7abc109c31a46f0d0ddcf3534f"
+        },
+        {
+          "name": "chembl_get_bioactivities",
+          "title": "chembl-get-bioactivities",
+          "description": "Read measurements for a molecule, target, assay, or source document. Supply at least one of molecule_chembl_id (from chembl_search_molecules), target_chembl_id (from chembl_search_targets), assay_chembl_id (from chembl_get_assay or an activity row), or document_chembl_id (from chembl_get_documents, chembl_get_assay, or an activity row). Every supplied ID narrows the same query: a molecule and target read that compound–target pair, and a molecule and document read that compound within one source. A drug's measurements are often split across its salts and other alternate forms, so molecule_chembl_id reads that one form unless include_alternate_forms widens it to the whole family under its parent (a salt's ID included), every view, page, and spill reading the same family. Filter by standard_type (IC50/Ki/EC50/…), minimum potency pchembl_value_min, assay_type, organism, and variant (wild type, or one recorded mutant such as \"T315I\"). Each row carries its activity_comment and data_validity_comment, its assay variant, its source document for citation, its family parent_molecule_chembl_id (merge a drug with its salts on it), ChEMBL's potential_duplicate flag for repeat citations, and its assay format (bao_label). Not every measurement has a derivable pchembl_value, so potency_view picks which side of that split you get: the default \"potency_ranked\" returns the measurements that have one, most potent first (ChEMBL sorts the rest first otherwise, which is why they are not merged), and \"null_potency\" returns exactly the measurements that have none. totalCount is the honest full match count across both views either way. Mixing measurement types (IC50 vs Ki) is a scientific error — set standard_type to compare like with like. A popular target carries tens of thousands of rows: results spill to a DataCanvas table (call chembl_dataframe_describe for its columns, then chembl_dataframe_query for honest aggregates across the staged set), while an inline preview answers the immediate question. Each view stages its own table by default (bioactivities / bioactivities_null_potency), so running both against one canvas_id lets a UNION ALL rebuild the full set; set table_name to stage a call under a name of your own instead, so cohorts from several calls (JAK1 vs JAK2, wild type vs a mutant, IC50 vs Ki) stay side by side on one canvas_id for a JOIN in chembl_dataframe_query. A canvas is minted only when a view spills; pass its canvas_id back and every later non-cursor call re-stages its table (table_name, else its view's default) with its own rows, even when they fit inline or none match, so a successful call never leaves rows from an earlier query under that name, and a spill that fails or is cancelled leaves the earlier table in place. The spill is bounded by a row cap (CHEMBL_MAX_SPILL_ROWS) and a time budget (CHEMBL_SPILL_DEADLINE_MS); when either stops it short of the view, truncated is true, truncated_by names the bound, and the table is a bounded slice, not the complete view. The inline rows are always capped at limit, so compare that against totalCount before treating them as the whole answer. Spilling needs the canvas, which is on unless the server sets CANVAS_PROVIDER_TYPE=none. Whenever a call stages nothing and rows remain past this page — the canvas is off, or the view fit inline with no canvas_id — nextCursor continues the view: pass it back as cursor, with the same filters and potency_view, for the next page. A cursor page is always returned inline and never staged, canvas or not.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "assay_chembl_id": {
+                "description": "Restrict to one assay, e.g. \"CHEMBL683040\" from chembl_get_assay or an activity row. A scope ID that works alone or combines with any other scope IDs.",
+                "pattern": "^\\s*(?:[Cc][Hh][Ee][Mm][Bb][Ll]\\d+\\s*)?$",
+                "type": "string"
+              },
+              "assay_type": {
+                "description": "Restrict to an assay type code: \"B\" (binding), \"F\" (functional), \"A\" (ADMET), \"T\" (toxicity), \"P\" (physicochemical), \"U\" (unassigned).",
+                "pattern": "^\\s*(?:(?:[Bb]|[Bb][Ii][Nn][Dd][Ii][Nn][Gg]|[Ff]|[Ff][Uu][Nn][Cc][Tt][Ii][Oo][Nn][Aa][Ll]|[Aa]|[Aa][Dd][Mm][Ee]|[Aa][Dd][Mm][Ee][Tt]|[Tt]|[Tt][Oo][Xx][Ii][Cc][Ii][Tt][Yy]|[Pp]|[Pp][Hh][Yy][Ss][Ii][Cc][Oo][Cc][Hh][Ee][Mm][Ii][Cc][Aa][Ll]|[Uu]|[Uu][Nn][Aa][Ss][Ss][Ii][Gg][Nn][Ee][Dd]|[Uu][Nn][Cc][Ll][Aa][Ss][Ss][Ii][Ff][Ii][Ee][Dd])\\s*)?$",
+                "type": "string"
+              },
+              "canvas_id": {
+                "description": "Optional canvas ID from a prior call to reuse the same canvas. With it, the call re-stages its table (table_name, else the selected potency_view's default) with this call's rows whether they spill, fit inline, or are empty, so a second query into the SAME table name REPLACES (overwrites) its prior rows once it succeeds — it does not append, and a spill that fails or is cancelled leaves them — while every table under another name is left intact, which is what lets both views, or several named cohorts, coexist on one canvas. Omit it and a fresh canvas is minted only if the view spills. Left untouched on a cursor page, which never stages.",
+                "pattern": "^\\s*$|^[A-Za-z0-9_-]{10}$",
+                "type": "string"
+              },
+              "cursor": {
+                "description": "Opaque continuation token from a previous call's nextCursor — resumes the view where that page ended. Omit for the first page. Re-send the same scope IDs, include_alternate_forms, filters, and potency_view that minted it (only limit may change; it sets this page's size); redeeming it against different filters walks a different result set. A cursor page is returned inline and never staged, even with the canvas enabled.",
+                "type": "string"
+              },
+              "document_chembl_id": {
+                "description": "Restrict to one source document, e.g. \"CHEMBL1129035\" from chembl_get_documents, an assay, or an activity row. A scope ID that works alone or combines with any other scope IDs.",
+                "pattern": "^\\s*(?:[Cc][Hh][Ee][Mm][Bb][Ll]\\d+\\s*)?$",
+                "type": "string"
+              },
+              "include_alternate_forms": {
+                "default": false,
+                "description": "Widen molecule_chembl_id to its whole family: the parent it belongs to and every salt and other alternate form ChEMBL files under it (a drug's measurements are often split across them). A salt's ID reaches its parent's family; each row keeps the molecule_chembl_id of the form it was measured on. Requires molecule_chembl_id; combines with every other scope ID and filter. Defaults to false: that one form's measurements only.",
+                "type": "boolean"
+              },
+              "limit": {
+                "description": "Maximum rows in the inline preview or cursor page, up to 1000 — a larger value is served at 1000, with a notice saying so. Defaults to the server default (25). With the canvas enabled, a view that spills still stages in full whatever the limit; when a call stages nothing, nextCursor reaches the rows past limit.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "molecule_chembl_id": {
+                "description": "ChEMBL molecule ID (from chembl_search_molecules), e.g. \"CHEMBL941\". One of the required scope IDs. Combines with any target, assay, or document supplied.",
+                "type": "string"
+              },
+              "organism": {
+                "description": "Restrict to a target organism, e.g. \"Homo sapiens\" (case-insensitive exact match).",
+                "type": "string"
+              },
+              "pchembl_value_min": {
+                "description": "Minimum pchembl_value (−log10 molar potency), e.g. 7 keeps sub-100 nM activities. Only valid on the potency_ranked view — the null_potency rows have no pchembl_value to compare against.",
+                "type": "number"
+              },
+              "potency_view": {
+                "default": "potency_ranked",
+                "description": "Which side of the pchembl_value presence split to retrieve. \"potency_ranked\" (default) returns the measurements that have a derivable pchembl_value, most potent first. \"null_potency\" returns exactly the measurements that have none — the rows the ranked view excludes, otherwise unreachable. The two partition the match set and stage to separate canvas tables.",
+                "enum": ["potency_ranked", "null_potency", ""],
+                "type": "string"
+              },
+              "standard_type": {
+                "description": "Restrict to one measurement type, e.g. \"IC50\", \"Ki\", \"EC50\". Matched exactly, case included — ChEMBL records distinct types that differ only by case, such as \"Kd\" and \"KD\". Set this to compare potencies validly.",
+                "type": "string"
+              },
+              "table_name": {
+                "description": "Name to stage this call's table under, so cohorts from several calls sit side by side on one canvas_id and chembl_dataframe_query can JOIN them (e.g. \"jak1_ic50\" and \"jak2_ic50\" for two targets). Letters, digits, and underscores, starting with a letter or underscore, up to 63 characters, not a SQL keyword; trimmed and lowercased (\"Jak1\" stages \"jak1\"). A table already holding that name on the canvas, another cohort's or the default of either view, is replaced when the call succeeds. Omit it (or leave it blank) to stage \"bioactivities\" for potency_ranked and \"bioactivities_null_potency\" for null_potency. Ignored on a cursor page, which never stages.",
+                "type": "string"
+              },
+              "target_chembl_id": {
+                "description": "ChEMBL target ID (from chembl_search_targets), e.g. \"CHEMBL203\". One of the required scope IDs. Combines with any molecule, assay, or document supplied.",
+                "pattern": "^\\s*(?:[Cc][Hh][Ee][Mm][Bb][Ll]\\d+\\s*)?$",
+                "type": "string"
+              },
+              "variant": {
+                "description": "Restrict to one assay variant of the target. \"wild_type\" keeps the measurements that record no variant; \"wild type\", \"wild-type\", \"wildtype\", and \"wt\" read the same, in any case. Any other value keeps those whose recorded assay_variant_mutation equals it whole, case-insensitively, with spaces beside \",\" or \"/\" ignored: a substitution (\"T315I\"), a deletion (\"F508del\"), a multi-mutant in the order ChEMBL records it (\"L858R,T790M\"; \"T790M,L858R\" matches nothing, and \"L858R\" alone matches only the single mutant), or \"UNDEFINED MUTATION\" for an unspecified mutant. Read assay_variant_mutation on unfiltered rows for the recorded strings.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["activities", "appliedFilters", "canvasDisabled", "canvas_id", "potency_view", "spilled", "staged_row_count", "table_name", "totalCount", "truncated", "truncated_by"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "activities": {
+                "description": "Bioactivity rows for the selected potency_view — the inline preview, the cursor page, or the full view when it fit without spilling.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One bioactivity measurement linking a compound, target, and assay.",
+                  "properties": {
+                    "activity_comment": {
+                      "description": "Depositor or curator comment on the result, free text such as \"Not Active\", \"Active\", or \"Inconclusive\" — often the only result when standard_value is null. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "activity_id": {
+                      "description": "ChEMBL activity row ID.",
+                      "type": "number"
+                    },
+                    "assay_chembl_id": {
+                      "description": "ChEMBL assay ID — pass to chembl_get_assay for provenance; it takes up to 100 distinct assay IDs in one call.",
+                      "type": "string"
+                    },
+                    "assay_description": {
+                      "description": "Assay description text. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "assay_type": {
+                      "description": "Assay type code: B=binding, F=functional, A=ADMET, T=toxicity, P=physicochemical, U=unclassified. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "assay_variant_accession": {
+                      "description": "UniProt accession of the variant protein, which can differ from the target's own. Null when no variant is recorded, and for UNDEFINED MUTATION.",
+                      "type": ["string", "null"]
+                    },
+                    "assay_variant_mutation": {
+                      "description": "Variant of the target protein the assay measured, as ChEMBL records it: a substitution (\"T315I\"), a deletion (\"F508del\"), several joined by \",\" or \"/\" (\"L858R,T790M\"), or \"UNDEFINED MUTATION\" for an unspecified mutant. Null when no variant is recorded.",
+                      "type": ["string", "null"]
+                    },
+                    "bao_label": {
+                      "description": "Assay format from the BioAssay Ontology, e.g. \"single protein format\", \"protein format\", \"cell-based format\"; \"assay format\" means no specific format was assigned. The format of the assay, not the type of the target: a single-protein target has cell-based rows too. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "data_validity_comment": {
+                      "description": "ChEMBL data-validity annotation, e.g. \"Outside typical range\", \"Potential transcription error\", \"Non standard unit for type\", or \"Manually validated\" (a value curators confirmed). Null when unannotated.",
+                      "type": ["string", "null"]
+                    },
+                    "document_chembl_id": {
+                      "description": "ChEMBL document ID of the publication or deposited dataset the measurement comes from — pass to chembl_get_documents for its title, PMID, and DOI to cite. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "document_year": {
+                      "description": "Publication year of the source document. Null when it has none, as for deposited datasets.",
+                      "type": ["number", "null"]
+                    },
+                    "molecule_chembl_id": {
+                      "description": "ChEMBL molecule ID of the measured compound.",
+                      "type": "string"
+                    },
+                    "molecule_pref_name": {
+                      "description": "Compound preferred name. Null for many research compounds.",
+                      "type": ["string", "null"]
+                    },
+                    "parent_molecule_chembl_id": {
+                      "description": "Family parent of the measured compound: the ID ChEMBL files its salts and other alternate forms under, and the one include_alternate_forms reads by. Equals molecule_chembl_id when the compound is its own parent; GROUP BY it to merge a drug with its salts. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "pchembl_value": {
+                      "description": "−log10(molar potency); the rank field. Null when underivable (non-standard type, censored relation).",
+                      "type": ["number", "null"]
+                    },
+                    "potential_duplicate": {
+                      "description": "ChEMBL's potential_duplicate flag: true when the value is likely a repeat citation of one reported in an earlier document rather than a new measurement — filter on potential_duplicate IS NOT TRUE before counting measurements per compound, which keeps a row whose flag is null. false does not prove the measurement independent. Null when ChEMBL records no flag.",
+                      "type": ["boolean", "null"]
+                    },
+                    "relation": {
+                      "description": "Original relation string from upstream.",
+                      "type": ["string", "null"]
+                    },
+                    "standard_relation": {
+                      "description": "Standardized relation, e.g. \"=\", \">\", \"<\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "standard_type": {
+                      "description": "Standardized activity type, e.g. \"IC50\", \"Ki\", \"EC50\" — the comparability key. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "standard_units": {
+                      "description": "Standardized units, e.g. \"nM\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "standard_value": {
+                      "description": "Standardized value in standard_units. Null when the measurement is missing — never 0.",
+                      "type": ["number", "null"]
+                    },
+                    "target_chembl_id": {
+                      "description": "ChEMBL target ID the compound was measured against.",
+                      "type": "string"
+                    },
+                    "target_organism": {
+                      "description": "Target organism, e.g. \"Homo sapiens\". Null when unspecified.",
+                      "type": ["string", "null"]
+                    },
+                    "target_pref_name": {
+                      "description": "Target preferred name. Null when unnamed.",
+                      "type": ["string", "null"]
+                    },
+                    "type": {
+                      "description": "Original (pre-standardization) activity type string from upstream.",
+                      "type": ["string", "null"]
+                    },
+                    "units": {
+                      "description": "Original units string from upstream.",
+                      "type": ["string", "null"]
+                    },
+                    "value": {
+                      "description": "Original value string from upstream — not coerced.",
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["activity_comment", "activity_id", "assay_chembl_id", "assay_description", "assay_type", "assay_variant_accession", "assay_variant_mutation", "bao_label", "data_validity_comment", "document_chembl_id", "document_year", "molecule_chembl_id", "molecule_pref_name", "parent_molecule_chembl_id", "pchembl_value", "potential_duplicate", "relation", "standard_relation", "standard_type", "standard_units", "standard_value", "target_chembl_id", "target_organism", "target_pref_name", "type", "units", "value"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "appliedFilters": {
+                "additionalProperties": false,
+                "description": "Filters as the server parsed them.",
+                "properties": {
+                  "assay_type": {
+                    "description": "The assay_type filter applied, or null.",
+                    "type": ["string", "null"]
+                  },
+                  "organism": {
+                    "description": "The organism filter applied, or null.",
+                    "type": ["string", "null"]
+                  },
+                  "pchembl_value_min": {
+                    "description": "The pchembl_value_min filter applied, or null.",
+                    "type": ["number", "null"]
+                  },
+                  "scope": {
+                    "description": "Every molecule, target, assay, or document ID that scoped the query. Under include_alternate_forms the molecule scope also names the family parent whose forms were read.",
+                    "type": "string"
+                  },
+                  "standard_type": {
+                    "description": "The standard_type filter applied, or null.",
+                    "type": ["string", "null"]
+                  },
+                  "variant": {
+                    "description": "The variant filter applied — \"wild_type\", or the variant string matched, spaces beside separators removed — or null.",
+                    "type": ["string", "null"]
+                  }
+                },
+                "required": ["assay_type", "organism", "pchembl_value_min", "scope", "standard_type", "variant"],
+                "type": "object"
+              },
+              "canvasDisabled": {
+                "description": "True when the server runs with the canvas off (CANVAS_PROVIDER_TYPE=none), so large sets could not spill — the inline rows are one page of the view, not the full set, and nextCursor continues it.",
+                "type": "boolean"
+              },
+              "canvas_id": {
+                "description": "Canvas ID holding the staged table — pass to chembl_dataframe_describe to list its columns, then to chembl_dataframe_query to run SQL over them. Null when nothing was staged: canvas disabled, a cursor page, or an inline fit with no canvas_id supplied.",
+                "type": ["string", "null"]
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `not_found`: include_alternate_forms is set and ChEMBL holds no molecule record for molecule_chembl_id, so there is no family to read. `rate_limited`: ChEMBL rate-limits the upstream request. `missing_filter`: No molecule, target, assay, or document ID was supplied to scope the query. `not_a_chembl_id`: molecule_chembl_id is not a ChEMBL ID like CHEMBL941, so it could match no measurement. `alternate_forms_without_molecule`: include_alternate_forms was set without molecule_chembl_id, so there was no molecule whose family to read. `contradictory_potency_filter`: pchembl_value_min was supplied alongside potency_view \"null_potency\", whose rows have no pchembl_value for the floor to compare against — the combination can only ever match zero measurements. `identifier_shape`: table_name, trimmed and lowercased, is not 1 to 63 letters, digits, or underscores starting with a letter or underscore. `identifier_reserved`: table_name is a reserved SQL keyword, which no canvas table can carry. `canvas_capacity_exhausted`: The view spilled with no canvas_id supplied, and the tenant already holds as many canvases as CANVAS_MAX_CANVASES_PER_TENANT allows, so none could be minted to stage it. Other values are possible when a failure originates below the handler.",
+                        "examples": ["not_found", "rate_limited", "missing_filter", "not_a_chembl_id", "alternate_forms_without_molecule", "contradictory_potency_filter", "identifier_shape", "identifier_reserved", "canvas_capacity_exhausted"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "nextCursor": {
+                "description": "Opaque token for the next page of this view — pass it back as cursor with the same filters and potency_view. Minted only when nothing was staged and rows remain past this page: with the canvas disabled, on a cursor page, or when the view fit inline with no canvas_id supplied. Absent on the last page and whenever the call staged a table (a spill, or an inline fit re-staged on a supplied canvas_id).",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Guidance when no measurements matched (naming the spelling ChEMBL records when the standard_type sent differs from it only by case), how to SQL the staged set, or which rows of the view an inline page holds and how to continue it — led by the disclosure that a limit above the maximum was served at the maximum.",
+                "type": "string"
+              },
+              "potency_view": {
+                "description": "Which view these rows came from: \"potency_ranked\" = measurements with a derivable pchembl_value; \"null_potency\" = measurements with none. Re-call with the other value to reach the rest of totalCount.",
+                "enum": ["potency_ranked", "null_potency"],
+                "type": "string"
+              },
+              "spilled": {
+                "description": "True when the view exceeded the inline preview and spilled to the canvas. False when it fit inline — including an inline fit re-staged on a supplied canvas_id, which table_name and staged_row_count report.",
+                "type": "boolean"
+              },
+              "staged_row_count": {
+                "description": "Rows actually registered on the canvas table — 0 when a re-staged view matched nothing. Null when nothing was staged. Below the view total when truncated is true.",
+                "type": ["number", "null"]
+              },
+              "table_name": {
+                "description": "Canvas table name holding the staged rowset, and the FROM target for chembl_dataframe_query SQL — the table_name the call supplied (trimmed and lowercased), else \"bioactivities\" for potency_ranked and \"bioactivities_null_potency\" for null_potency. Null when nothing was staged.",
+                "type": ["string", "null"]
+              },
+              "totalCount": {
+                "description": "Total matching measurements upstream — the honest full count spanning BOTH potency views, before any preview cap. The staged/preview rows are the selected view of this.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when a bound stopped the page walk short of the view — the CHEMBL_MAX_SPILL_ROWS row cap or the CHEMBL_SPILL_DEADLINE_MS time budget, as truncated_by says. The staged table is then a bounded slice, NOT the complete view, so aggregates over it are a sample. Narrow the filters to bring the view under the bound.",
+                "type": "boolean"
+              },
+              "truncated_by": {
+                "anyOf": [
+                  {
+                    "enum": ["row_cap", "time_budget"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The bound that cut the staged table short when truncated is true: \"row_cap\" — the CHEMBL_MAX_SPILL_ROWS cap; \"time_budget\" — the CHEMBL_SPILL_DEADLINE_MS budget ended the page walk, at its expiry or once what was left would not hold another page, so a re-call can stage more. Null when truncated is false."
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:5c30ab08f1a39eff75d9b65eda3d689975fb5d0fe9db956612c0b4949d185d02"
+        },
+        {
+          "name": "chembl_get_documents",
+          "title": "chembl-get-documents",
+          "description": "The publication, patent, or deposited dataset behind ChEMBL document IDs, for one document or a shortlist in one call: type, title, authors, journal, year, volume, issue, pages, PubMed ID, DOI, and patent number. Supply document_chembl_ids from the document_chembl_id of chembl_get_bioactivities rows or chembl_get_assay records: the first 100 distinct IDs are looked up and returned in the order given, the rest come back in deferred_ids to pass again, and an ID with no document record (a compound, target, or assay ID included) is listed in not_found_ids rather than failing the call. Call this to cite a measurement; a pubmed_id or doi chains to a PubMed or Crossref server for the abstract. Pass the returned document_chembl_id to chembl_get_bioactivities to read the measurements from that source.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "document_chembl_ids": {
+                "description": "ChEMBL document IDs from the document_chembl_id of bioactivity rows or assay records, e.g. [\"CHEMBL3351701\", \"CHEMBL1240298\"]: 1–1000, any case. The first 100 distinct IDs are looked up; the rest come back in deferred_ids.",
+                "items": {
+                  "pattern": "^\\s*[Cc][Hh][Ee][Mm][Bb][Ll]\\d+\\s*$",
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["document_chembl_ids"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["deferred_ids", "documents", "not_found_ids"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "deferred_ids": {
+                "description": "Distinct IDs past the first 100, not looked up, in the order given — pass them as document_chembl_ids in another call. Empty when none.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "documents": {
+                "description": "The documents found, in the order their IDs were given.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One document: the publication, patent, or dataset and how to cite it.",
+                  "properties": {
+                    "authors": {
+                      "description": "Author list as ChEMBL records it, e.g. \"Knight ZA, Shokat KM.\". Null when ChEMBL records none, as for patents and many datasets.",
+                      "type": ["string", "null"]
+                    },
+                    "doc_type": {
+                      "description": "PUBLICATION (a journal article), PATENT, DATASET (a deposited dataset, e.g. a PubChem BioAssay set), or BOOK. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "document_chembl_id": {
+                      "description": "ChEMBL document ID.",
+                      "type": "string"
+                    },
+                    "doi": {
+                      "description": "DOI, e.g. \"10.1021/jm501578n\"; a dataset deposited with ChEMBL carries a ChEMBL-minted 10.6019/ DOI. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "first_page": {
+                      "description": "First page as recorded, e.g. \"10176\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "issue": {
+                      "description": "Journal issue as recorded, e.g. \"23\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "journal": {
+                      "description": "Journal abbreviation, e.g. \"J Med Chem\". Null when ChEMBL records none, as for patents and nearly every dataset.",
+                      "type": ["string", "null"]
+                    },
+                    "last_page": {
+                      "description": "Last page as recorded, e.g. \"10191\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "patent_id": {
+                      "description": "Patent number, e.g. \"US-8470888-B2\". Null for anything but a patent.",
+                      "type": ["string", "null"]
+                    },
+                    "pubmed_id": {
+                      "description": "PubMed ID as a digit string, e.g. \"25383627\" — pass it to a PubMed server for the abstract. Null for patents, most datasets, and some publications.",
+                      "type": ["string", "null"]
+                    },
+                    "title": {
+                      "description": "Title as ChEMBL records it. Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "volume": {
+                      "description": "Journal volume as recorded, e.g. \"57\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "year": {
+                      "description": "Publication year, e.g. 2014. Null when ChEMBL records none, as for many datasets.",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["authors", "doc_type", "document_chembl_id", "doi", "first_page", "issue", "journal", "last_page", "patent_id", "pubmed_id", "title", "volume", "year"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: ChEMBL rate-limits the upstream request. Other values are possible when a failure originates below the handler.",
+                        "examples": ["rate_limited"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "not_found_ids": {
+                "description": "IDs looked up that ChEMBL holds no document for — an unknown ID, or a compound, target, or assay ID — in the order given. Empty when every ID looked up was found.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Present when not_found_ids or deferred_ids is non-empty: counts each and says where document IDs come from and how to look up the deferred ones.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:df2009e2031cc9fbb795188efe012b0b6d916b8e273ad249598a8441032a5a27"
+        },
+        {
+          "name": "chembl_get_drug_info",
+          "title": "chembl-get-drug-info",
+          "description": "Drug pharmacology from ChEMBL: mechanisms of action and their targets, indications and their phases, withdrawal and boxed-warning records, and the sources ChEMBL cites for each. The molecule_chembl_id can identify the parent, a salt, or another alternate form. Both flags and every list cover the family under parent_molecule_chembl_id, including isotope-labelled forms. max_phase and first_approval describe the queried form. Withdrawn drugs retain phase 4; read withdrawn and warnings for market status. Set indication_phase_min to filter indication rows before merging by MeSH/EFO pair. Each indication keeps the contributing forms, their own phases, and distinct references. A mechanism's target_chembl_id chains into chembl_get_bioactivities. Set sections to return only some of the three lists; a list left out is counted, not read. Set include_family_forms to also list the member forms of the family (the parent, salts, stereoisomers, and deuterated or radiolabelled analogs) with the own phase, approval year, and flags of each. Each list marks its retrieval state: \"complete\" covers the selected rows, \"truncated\" hit the page cap or was left out by sections, and \"failed\" leaves the list and its count unknown; see the matching *_failure.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "include_family_forms": {
+                "description": "Set true to also list the drug's family forms (the parent, its salts, stereoisomers, and deuterated or radiolabelled analogs) in family_forms, each at its own ID, name, phase, first-approval year, and flags, with family_forms_status, family_forms_total_count, and family_forms_failure. Default false: none of those four keys appears. Costs no extra request.",
+                "type": "boolean"
+              },
+              "indication_phase_min": {
+                "description": "Minimum recorded phase for indication rows, from −1 to 4 (4 = approved, 0.5 = early phase 1). Applied before rows merge. Omit for all indications.",
+                "maximum": 4,
+                "minimum": -1,
+                "type": "number"
+              },
+              "molecule_chembl_id": {
+                "description": "ChEMBL molecule ID (from chembl_search_molecules), e.g. \"CHEMBL939\" for gefitinib, or the molecule's standard InChIKey, e.g. \"XGALLCVXEZPNRQ-UHFFFAOYSA-N\". A salt or other alternate form answers with its parent's family, the same as the parent.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "sections": {
+                "description": "The lists to return, e.g. [\"mechanisms\"]: any of \"mechanisms\", \"indications\", and \"warnings\". Omit for all three. A list left out is counted, not read: its array comes back empty, \"truncated\" at the rows ChEMBL records for it, or \"complete\" when it records none. The header, withdrawn and black_box_warning included, is the same whatever this selects.",
+                "items": {
+                  "enum": ["mechanisms", "indications", "warnings"],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["molecule_chembl_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["black_box_warning", "first_approval", "indications", "indications_failure", "indications_rows_fetched", "indications_status", "indications_total_count", "max_phase", "mechanisms", "mechanisms_failure", "mechanisms_status", "mechanisms_total_count", "molecule_chembl_id", "parent_molecule_chembl_id", "pref_name", "warnings", "warnings_failure", "warnings_status", "warnings_total_count", "withdrawn"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "black_box_warning": {
+                "description": "Whether any form of the drug's family carries a boxed (\"black box\") warning on its label — the parent and every form ChEMBL files under it, salts and isotope-labelled and deuterated analogs included; warnings names the country and the label cited, and each warning's molecule_chembl_id names the form it is filed on. Null when no form read carries the flag and not every form could be read, as the notice then says — unknown, never a guessed false.",
+                "type": ["boolean", "null"]
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `not_found`: ChEMBL has no record for the requested identifier or structure. `rate_limited`: ChEMBL rate-limits the upstream request. Other values are possible when a failure originates below the handler.",
+                        "examples": ["not_found", "rate_limited"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "family_forms": {
+                "description": "Present only when include_family_forms is true. Every form of the family under parent_molecule_chembl_id, the queried form included, the parent first and then ascending ChEMBL ID. A form can have no name, phase, or approval year. Complete only when family_forms_status is \"complete\"; when \"failed\", it holds the queried form alone.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One form of the drug family, at its own record.",
+                  "properties": {
+                    "black_box_warning": {
+                      "description": "Whether ChEMBL flags this form as carrying a boxed warning. Null when unrecorded.",
+                      "type": ["boolean", "null"]
+                    },
+                    "first_approval": {
+                      "description": "This form's own year of first approval. Null when it records none.",
+                      "type": ["number", "null"]
+                    },
+                    "max_phase": {
+                      "description": "This form's own max clinical phase: 4 = approved, 3–1 = trial phase, 0.5 = early phase 1, −1 = clinical with the phase unknown. Null when ChEMBL records none for this form.",
+                      "type": ["number", "null"]
+                    },
+                    "molecule_chembl_id": {
+                      "description": "ChEMBL molecule ID of the form.",
+                      "type": "string"
+                    },
+                    "pref_name": {
+                      "description": "Preferred name of the form, e.g. \"OSIMERTINIB MESYLATE\". Null when unnamed.",
+                      "type": ["string", "null"]
+                    },
+                    "withdrawn": {
+                      "description": "Whether ChEMBL flags this form as withdrawn from the market in at least one country. Null when unrecorded.",
+                      "type": ["boolean", "null"]
+                    }
+                  },
+                  "required": ["black_box_warning", "first_approval", "max_phase", "molecule_chembl_id", "pref_name", "withdrawn"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "family_forms_failure": {
+                "anyOf": [
+                  {
+                    "enum": ["timeout", "upstream_error"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Present only when include_family_forms is true. Why the forms read failed, when family_forms_status is \"failed\": \"timeout\" = the request ran out of time before ChEMBL returned the forms; \"upstream_error\" = ChEMBL answered with an error or could not be reached. Null when it did not fail."
+              },
+              "family_forms_status": {
+                "description": "Present only when include_family_forms is true. Retrieval state of family_forms. \"complete\" = every form ChEMBL records for the family is listed. \"truncated\" = the single-request page cap bounded the read, so the list holds only the forms read (and the queried form). \"failed\" = the forms were not read (family_forms_failure says why), so family_forms is the queried form alone — NOT evidence that the family has no other forms; re-call chembl_get_drug_info to retry.",
+                "enum": ["complete", "truncated", "failed"],
+                "type": "string"
+              },
+              "family_forms_total_count": {
+                "description": "Present only when include_family_forms is true. The forms ChEMBL records for the family: the length of family_forms when the status is \"complete\"; the upstream total, which exceeds the forms read, when \"truncated\". Null when the read failed — unknown, never 1.",
+                "type": ["number", "null"]
+              },
+              "first_approval": {
+                "description": "The queried form's own year of first approval, e.g. 2003 — never the family's earliest, which would hand a deuterated analog approved years later its parent's year. A withdrawal does not clear it: read withdrawn and warnings for that. Null when this form records none — unapproved, or the year is unknown (ChEMBL records a few drugs' year on a salt alone).",
+                "type": ["number", "null"]
+              },
+              "indication_phase_min": {
+                "description": "Minimum recorded phase selected on indication rows. Present only when supplied.",
+                "type": "number"
+              },
+              "indications": {
+                "description": "Clinical indications in the selected phase range. Empty is authoritative only when indications_status is \"complete\". When \"truncated\", rows past the page cap can raise a phase or add a form or reference.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One clinical indication, listed once per MeSH/EFO pair across the drug and its alternate forms, with the highest phase reached for it and the phase each form reached.",
+                  "properties": {
+                    "efo_id": {
+                      "description": "EFO ontology ID, e.g. \"EFO:0003060\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "efo_term": {
+                      "description": "EFO disease term, e.g. \"non-small cell lung carcinoma\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "forms": {
+                      "description": "The forms of the drug the indication is recorded on, each with its own highest phase for it. Empty when ChEMBL names none.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One form the indication is recorded on, at its own phase.",
+                        "properties": {
+                          "max_phase_for_ind": {
+                            "description": "Max clinical phase THIS form reached for the indication — a deuterated analog can sit lower than its parent. Null when unknown.",
+                            "type": ["number", "null"]
+                          },
+                          "molecule_chembl_id": {
+                            "description": "A form of the drug the indication is recorded on — the parent, or one of its salts or other alternate forms.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["max_phase_for_ind", "molecule_chembl_id"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "max_phase_for_ind": {
+                      "description": "Max clinical phase reached for THIS indication (4 = approved, 3–1 = trial phase, 0.5 = early phase 1, −1 = phase unknown), the highest across the forms it is recorded on. Null when unknown.",
+                      "type": ["number", "null"]
+                    },
+                    "mesh_heading": {
+                      "description": "MeSH disease heading, e.g. \"Carcinoma, Non-Small-Cell Lung\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "mesh_id": {
+                      "description": "MeSH descriptor ID, e.g. \"D002289\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "refs": {
+                      "description": "Distinct sources from the rows included in this indication. Empty when none are cited.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One source ChEMBL cites for the record.",
+                        "properties": {
+                          "ref_id": {
+                            "description": "Identifier within the source as recorded, including comma-delimited trial IDs. Null when absent.",
+                            "type": ["string", "null"]
+                          },
+                          "ref_type": {
+                            "description": "Source type, e.g. \"DailyMed\", \"ClinicalTrials\", or \"PubMed\". Null when absent.",
+                            "type": ["string", "null"]
+                          },
+                          "ref_url": {
+                            "description": "Link to the source. Null when absent.",
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": ["ref_id", "ref_type", "ref_url"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["efo_id", "efo_term", "forms", "max_phase_for_ind", "mesh_heading", "mesh_id", "refs"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "indications_failure": {
+                "anyOf": [
+                  {
+                    "enum": ["timeout", "upstream_error"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the indication list failed, when indications_status is \"failed\": \"timeout\" = the request ran out of time before ChEMBL returned the list; \"upstream_error\" = ChEMBL answered with an error (a rate limit, a server error, a rejected request) or could not be reached. Null when the list did not fail."
+              },
+              "indications_rows_fetched": {
+                "description": "Indication rows fetched from ChEMBL for the molecule and its alternate forms, before rows recorded on several forms merge. When the status is \"truncated\", each row not fetched (indications_total_count minus this) can add at most one indication, so that difference bounds the indications missing. Null when the fetch failed.",
+                "type": ["number", "null"]
+              },
+              "indications_status": {
+                "description": "Retrieval state of the indication list. \"complete\" = every row ChEMBL records for the molecule and its alternate forms is present, so an empty array is a fact about the molecule. \"truncated\" = the single-request page cap bounded the list, so the array holds the indications of the rows fetched (indications_rows_fetched, fewer than indications_total_count); or sections left the list out, so it was counted, not read: the array is empty and indications_total_count is the rows ChEMBL records (indications_rows_fetched 0). \"failed\" = the list was not retrieved (the request ran out of time or ChEMBL answered with an error, as indications_failure says), so the empty array is unknown data, NOT evidence that none exist — re-call chembl_get_drug_info to retry.",
+                "enum": ["complete", "truncated", "failed"],
+                "type": "string"
+              },
+              "indications_total_count": {
+                "description": "When the status is \"complete\", the number of distinct indications — the returned array length, rows recorded on several forms counted once. When \"truncated\", the indication rows ChEMBL holds for the molecule and its alternate forms, an upper bound on the distinct indications. Counts apply to the selected phase range. Null when the fetch failed — the count is unknown, never 0.",
+                "type": ["number", "null"]
+              },
+              "max_phase": {
+                "description": "The queried form's own max clinical phase, as its ChEMBL record writes it: 4 = approved, 3–1 = trial phase, 0.5 = early phase 1, −1 = clinical with the phase unknown. Never the family's highest: ChEMBL files deuterated and isotope-labelled analogs under their parent, so the parent's phase would read an investigational analog as approved. A salt can record a lower phase than its parent — re-call with parent_molecule_chembl_id for the parent's own phase. A drug withdrawn from a market keeps 4: read withdrawn and warnings for that. Null when ChEMBL records no clinical development for this form.",
+                "type": ["number", "null"]
+              },
+              "mechanisms": {
+                "description": "Mechanisms of action. Empty is authoritative only when mechanisms_status is \"complete\".",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One mechanism of action linked to its molecular target.",
+                  "properties": {
+                    "action_type": {
+                      "description": "Action type, e.g. \"INHIBITOR\", \"AGONIST\", \"ANTAGONIST\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "mechanism_of_action": {
+                      "description": "Mechanism of action, e.g. \"Epidermal growth factor receptor erbB1 inhibitor\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "molecule_chembl_id": {
+                      "description": "The form of the drug the mechanism is recorded on — the parent, or one of its salts or other alternate forms. Null when ChEMBL names none.",
+                      "type": ["string", "null"]
+                    },
+                    "refs": {
+                      "description": "The sources ChEMBL cites for the record. Empty when it cites none.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One source ChEMBL cites for the record.",
+                        "properties": {
+                          "ref_id": {
+                            "description": "Identifier within the source as recorded, including comma-delimited trial IDs. Null when absent.",
+                            "type": ["string", "null"]
+                          },
+                          "ref_type": {
+                            "description": "Source type, e.g. \"DailyMed\", \"ClinicalTrials\", or \"PubMed\". Null when absent.",
+                            "type": ["string", "null"]
+                          },
+                          "ref_url": {
+                            "description": "Link to the source. Null when absent.",
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": ["ref_id", "ref_type", "ref_url"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "target_chembl_id": {
+                      "description": "ChEMBL target ID the mechanism acts on — chain to chembl_get_bioactivities. Null when unspecified.",
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["action_type", "mechanism_of_action", "molecule_chembl_id", "refs", "target_chembl_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "mechanisms_failure": {
+                "anyOf": [
+                  {
+                    "enum": ["timeout", "upstream_error"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the mechanism list failed, when mechanisms_status is \"failed\": \"timeout\" = the request ran out of time before ChEMBL returned the list; \"upstream_error\" = ChEMBL answered with an error (a rate limit, a server error, a rejected request) or could not be reached. Null when the list did not fail."
+              },
+              "mechanisms_status": {
+                "description": "Retrieval state of the mechanism list. \"complete\" = every row ChEMBL records for the molecule and its alternate forms is present, so an empty array is a fact about the molecule. \"truncated\" = the single-request page cap bounded the list, so the array is a prefix of mechanisms_total_count rows; or sections left the list out, so it was counted, not read: the array is empty and mechanisms_total_count is the rows ChEMBL records. \"failed\" = the list was not retrieved (the request ran out of time or ChEMBL answered with an error, as mechanisms_failure says), so the empty array is unknown data, NOT evidence that none exist — re-call chembl_get_drug_info to retry.",
+                "enum": ["complete", "truncated", "failed"],
+                "type": "string"
+              },
+              "mechanisms_total_count": {
+                "description": "Total mechanism rows ChEMBL holds for the molecule and its alternate forms. Exceeds the returned array length exactly when the status is \"truncated\". Null when the fetch failed — the count is unknown, never 0.",
+                "type": ["number", "null"]
+              },
+              "molecule_chembl_id": {
+                "description": "The ChEMBL molecule ID queried, as the molecule's own record writes it.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Disclosure of anything the lists and the family-level fields do not say for themselves: a list whose upstream fetch timed out or failed (so its emptiness means nothing), a list the page cap bounded, a list sections left out (with the rows ChEMBL records for it), a read of the family's forms that failed or was cut short (so withdrawn and black_box_warning may not cover every form), or — only when the mechanism and indication lists both came back complete and empty — that the molecule may be a research compound rather than a drug.",
+                "type": "string"
+              },
+              "parent_molecule_chembl_id": {
+                "description": "The parent of the queried molecule's family — the molecule itself when it is the parent or ChEMBL records no hierarchy for it. Both flags and every list cover this parent and every alternate form ChEMBL files under it (salts, isotope-labelled and deuterated analogs); max_phase and first_approval are the queried molecule's own — pass this ID as molecule_chembl_id for the parent's.",
+                "type": "string"
+              },
+              "pref_name": {
+                "description": "Preferred drug name, e.g. \"GEFITINIB\". Null when unnamed.",
+                "type": ["string", "null"]
+              },
+              "warnings": {
+                "description": "Withdrawal and boxed-warning records filed on the drug and its alternate forms, one per ChEMBL record. Empty is authoritative only when warnings_status is \"complete\".",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One withdrawal or boxed-warning record ChEMBL files on a form of the drug.",
+                  "properties": {
+                    "efo_id": {
+                      "description": "EFO ID of the adverse effect, e.g. \"EFO:0000712\". Null when unmapped.",
+                      "type": ["string", "null"]
+                    },
+                    "efo_term": {
+                      "description": "EFO term of the adverse effect, e.g. \"stroke\". Null when unmapped.",
+                      "type": ["string", "null"]
+                    },
+                    "molecule_chembl_id": {
+                      "description": "The form of the drug the record is filed on — the parent, or one of its salts or other alternate forms. Null when ChEMBL names none.",
+                      "type": ["string", "null"]
+                    },
+                    "refs": {
+                      "description": "The sources ChEMBL cites for the record. Empty when it cites none.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One source ChEMBL cites for the record.",
+                        "properties": {
+                          "ref_id": {
+                            "description": "Identifier within the source as recorded, including comma-delimited trial IDs. Null when absent.",
+                            "type": ["string", "null"]
+                          },
+                          "ref_type": {
+                            "description": "Source type, e.g. \"DailyMed\", \"ClinicalTrials\", or \"PubMed\". Null when absent.",
+                            "type": ["string", "null"]
+                          },
+                          "ref_url": {
+                            "description": "Link to the source. Null when absent.",
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": ["ref_id", "ref_type", "ref_url"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "warning_class": {
+                      "description": "Toxicity class, e.g. \"cardiotoxicity\", \"hepatotoxicity\". Null when ChEMBL records none.",
+                      "type": ["string", "null"]
+                    },
+                    "warning_country": {
+                      "description": "Where it applies: a country, a semicolon-separated list of them, \"Worldwide\", or a region such as \"European Union\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "warning_description": {
+                      "description": "Why the drug was withdrawn, e.g. \"Risk for heart attack and stroke\". Null when ChEMBL records none, as on boxed warnings.",
+                      "type": ["string", "null"]
+                    },
+                    "warning_type": {
+                      "description": "\"Withdrawn\" (pulled from the market where warning_country says) or \"Black Box Warning\" (a boxed warning on the label). Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "warning_year": {
+                      "description": "Year of the withdrawal, e.g. 2004. Null when ChEMBL records none, as on boxed warnings.",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["efo_id", "efo_term", "molecule_chembl_id", "refs", "warning_class", "warning_country", "warning_description", "warning_type", "warning_year"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "warnings_failure": {
+                "anyOf": [
+                  {
+                    "enum": ["timeout", "upstream_error"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why the warning list failed, when warnings_status is \"failed\": \"timeout\" = the request ran out of time before ChEMBL returned the list; \"upstream_error\" = ChEMBL answered with an error (a rate limit, a server error, a rejected request) or could not be reached. Null when the list did not fail."
+              },
+              "warnings_status": {
+                "description": "Retrieval state of the warning list. \"complete\" = every row ChEMBL records for the molecule and its alternate forms is present, so an empty array is a fact about the molecule. \"truncated\" = the single-request page cap bounded the list, so the array is a prefix of warnings_total_count rows; or sections left the list out, so it was counted, not read: the array is empty and warnings_total_count is the rows ChEMBL records. \"failed\" = the list was not retrieved (the request ran out of time or ChEMBL answered with an error, as warnings_failure says), so the empty array is unknown data, NOT evidence that none exist — re-call chembl_get_drug_info to retry.",
+                "enum": ["complete", "truncated", "failed"],
+                "type": "string"
+              },
+              "warnings_total_count": {
+                "description": "Total warning rows ChEMBL holds for the molecule and its alternate forms. Exceeds the returned array length exactly when the status is \"truncated\". Null when the fetch failed — the count is unknown, never 0.",
+                "type": ["number", "null"]
+              },
+              "withdrawn": {
+                "description": "Whether any form of the drug's family has been withdrawn from the market in at least one country — the parent and every form ChEMBL files under it, salts and isotope-labelled and deuterated analogs included; warnings says where, when, and why, and each warning's molecule_chembl_id names the form it is filed on. The drug can still be marketed elsewhere, and a withdrawal never lowers max_phase. Null when no form read carries the flag and not every form could be read, as the notice then says — unknown, never a guessed false.",
+                "type": ["boolean", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f2cca71595053cc5014e4991771c983cfe87261eb218ef2d79674f18ead091d8"
+        },
+        {
+          "name": "chembl_search_drugs",
+          "title": "chembl-search-drugs",
+          "description": "Find drugs and clinical candidates with a curated mechanism for a target, a recorded indication for a disease, or both in the same molecule family. Supply a target from chembl_search_targets, a disease term or ontology ID, or both. ChEMBL can file a mechanism on a protein complex or family rather than on the single protein, so to cover a protein, pass every target chembl_search_targets returns for its UniProt accession in target_chembl_ids (the first 100 distinct are searched). Each result represents a source record or matching pair, so a family may appear several times. Use parent_molecule_chembl_id with chembl_get_drug_info for warnings, cited evidence and withdrawal status.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "description": "Continuation from nextCursor. Resend the same target, indication and phase floor.",
+                "type": "string"
+              },
+              "indication": {
+                "description": "Case-insensitive substring of a MeSH heading or EFO term, or an exact disease identifier such as D015464, MESH:D015464, or EFO:0000339. Pasted Unicode dashes, curly quotes, and non-breaking spaces match as their ASCII forms.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Maximum evidence rows this page, up to 100.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max_phase_min": {
+                "description": "Minimum phase for each selected record. Phase 4 includes drugs withdrawn after approval.",
+                "maximum": 4,
+                "minimum": -1,
+                "type": "number"
+              },
+              "target_chembl_id": {
+                "description": "Target with a recorded drug mechanism, e.g. CHEMBL1862.",
+                "pattern": "^\\s*(?:[Cc][Hh][Ee][Mm][Bb][Ll]\\d+\\s*)?$",
+                "type": "string"
+              },
+              "target_chembl_ids": {
+                "description": "Targets searched as one set with target_chembl_id, e.g. [\"CHEMBL1962\", \"CHEMBL2093872\"]: a protein's single-protein target and the complexes and families that contain it, as chembl_search_targets lists them for its UniProt accession. Up to 1000, any case; an empty list reads as omitted. The first 100 distinct are searched and the rest come back in deferred_target_ids.",
+                "items": {
+                  "pattern": "^\\s*[Cc][Hh][Ee][Mm][Bb][Ll]\\d+\\s*$",
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["matches", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "deferred_target_ids": {
+                "description": "Distinct target IDs past the first 100, not searched, in the order given. Pass them as target_chembl_ids in another call. Absent when none were deferred.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `missing_filter`: Neither target nor indication was supplied. `invalid_cursor`: The cursor is invalid or belongs to a different query. `rate_limited`: ChEMBL rate-limits the upstream request. Other values are possible when a failure originates below the handler.",
+                        "examples": ["missing_filter", "invalid_cursor", "rate_limited"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "matches": {
+                "description": "Matching source records or pairs. An empty page with a cursor can be continued.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One source record, or a pair of source records linked by family parent.",
+                  "properties": {
+                    "indication": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "drugind_id": {
+                              "description": "ChEMBL indication record ID.",
+                              "type": "number"
+                            },
+                            "efo_id": {
+                              "description": "Disease ontology ID recorded in the EFO field.",
+                              "type": ["string", "null"]
+                            },
+                            "efo_term": {
+                              "description": "Recorded disease ontology term.",
+                              "type": ["string", "null"]
+                            },
+                            "max_phase_for_ind": {
+                              "description": "Highest phase for this form and indication.",
+                              "type": ["number", "null"]
+                            },
+                            "mesh_heading": {
+                              "description": "MeSH heading.",
+                              "type": ["string", "null"]
+                            },
+                            "mesh_id": {
+                              "description": "MeSH descriptor ID.",
+                              "type": ["string", "null"]
+                            },
+                            "molecule_chembl_id": {
+                              "description": "Form on which ChEMBL filed this source record.",
+                              "type": "string"
+                            },
+                            "molecule_max_phase": {
+                              "description": "Highest clinical phase recorded for this form across indications.",
+                              "type": ["number", "null"]
+                            },
+                            "pref_name": {
+                              "description": "Preferred name of this form, when available.",
+                              "type": ["string", "null"]
+                            }
+                          },
+                          "required": ["drugind_id", "efo_id", "efo_term", "max_phase_for_ind", "mesh_heading", "mesh_id", "molecule_chembl_id", "molecule_max_phase", "pref_name"],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Matching indication record when searching by disease."
+                    },
+                    "mechanism": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "action_type": {
+                              "description": "Curated action, such as INHIBITOR.",
+                              "type": ["string", "null"]
+                            },
+                            "max_phase": {
+                              "description": "Clinical phase on this mechanism record.",
+                              "type": ["number", "null"]
+                            },
+                            "mec_id": {
+                              "description": "ChEMBL mechanism record ID.",
+                              "type": "number"
+                            },
+                            "mechanism_of_action": {
+                              "description": "Mechanism as recorded by ChEMBL.",
+                              "type": ["string", "null"]
+                            },
+                            "molecule_chembl_id": {
+                              "description": "Form on which ChEMBL filed this source record.",
+                              "type": "string"
+                            },
+                            "molecule_max_phase": {
+                              "description": "Highest clinical phase recorded for this form across indications.",
+                              "type": ["number", "null"]
+                            },
+                            "pref_name": {
+                              "description": "Preferred name of this form, when available.",
+                              "type": ["string", "null"]
+                            },
+                            "target_chembl_id": {
+                              "description": "Target of the mechanism.",
+                              "type": ["string", "null"]
+                            }
+                          },
+                          "required": ["action_type", "max_phase", "mec_id", "mechanism_of_action", "molecule_chembl_id", "molecule_max_phase", "pref_name", "target_chembl_id"],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Matching mechanism record when searching by target."
+                    },
+                    "parent_molecule_chembl_id": {
+                      "description": "Family parent. Pass to chembl_get_drug_info.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["indication", "mechanism", "parent_molecule_chembl_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "nextCursor": {
+                "description": "Continuation for the next page. Absent at the end.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Guidance for an empty page, a limit served at the cap, or target IDs deferred past the cap.",
+                "type": "string"
+              },
+              "totalCount": {
+                "description": "Exact number of matching evidence rows when available. Null when unknown.",
+                "type": ["number", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:16021c4351d8a038c14074e8f55113b4bd711d0cbb5f9670ade62f1fce8d7442"
+        },
+        {
+          "name": "chembl_search_molecules",
+          "title": "chembl-search-molecules",
+          "description": "Discovery entry point for compounds. Find by name / ChEMBL ID / InChIKey with the default search_type=name (supply query), run a structure search with search_type exact | similarity | substructure (supply structure as a SMILES), or read a shortlist of known molecule IDs in one call with molecule_chembl_ids (the first 100 distinct are looked up, in the order given; the rest come back in deferred_ids and an ID with no molecule in not_found_ids). At least one of query, structure, or molecule_chembl_ids is required, structure is required for the three structure modes, and molecule_chembl_ids cannot be combined with query or structure. Returns ChEMBL ID, preferred name, canonical SMILES, formula, MW, AlogP, Lipinski violations, QED, max clinical phase, and the family parent_chembl_id on every row; only search_type=similarity adds a Tanimoto similarity percent. Chain molecule_chembl_id into chembl_get_bioactivities or chembl_get_drug_info. A salt often ranks ahead of its parent and carries a small share of the family's measurements, so check parent_chembl_id before chaining. A capped result carries nextCursor — pass it back as cursor with the same filters to read the next page.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "description": "Opaque continuation token from a previous call's nextCursor — resumes where that page ended. Omit for the first page. Re-send the same query/structure/filters that minted it (only limit may change; it sets this page's size); redeeming it against different filters walks a different result set.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Maximum molecules to return, up to 100 — a larger value is served at 100, with a notice saying so. Defaults to the server default (25) when omitted.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max_phase_min": {
+                "description": "Restrict to compounds at or above this max clinical phase, e.g. 4 for drugs that reached approval, withdrawn ones included. Applies to every search_type, to a query that is a ChEMBL ID or InChIKey (checked on its one record), and to molecule_chembl_ids; a compound with no recorded phase never passes, even at 0.",
+                "maximum": 4,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "molecule_chembl_ids": {
+                "description": "ChEMBL molecule IDs to read in one call, e.g. [\"CHEMBL941\", \"CHEMBL553\", \"CHEMBL3353410\"]: up to 1000, any case; an empty list reads as omitted. The first 100 distinct IDs are looked up and returned in the order given; the rest come back in deferred_ids and IDs with no molecule in not_found_ids. max_phase_min applies; search_type, similarity_threshold, limit, and cursor do not, and the notice names each one set. Cannot be combined with query or structure.",
+                "items": {
+                  "pattern": "^\\s*[Cc][Hh][Ee][Mm][Bb][Ll]\\d+\\s*$",
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "type": "array"
+              },
+              "query": {
+                "description": "Search text for search_type=name — a drug name, ChEMBL ID, or InChIKey, e.g. \"imatinib\" or \"CHEMBL25\". A canonical uppercase ChEMBL ID or an InChIKey (any case) resolves to that one record, with or without max_phase_min; a lowercase ChEMBL ID is searched as a name.",
+                "type": "string"
+              },
+              "search_type": {
+                "default": "name",
+                "description": "name = text lookup (query); exact = matches ChEMBL's canonical SMILES, so a compound written another way misses, and the notice says what ChEMBL holds with the same connectivity; similarity = Tanimoto ≥ threshold; substructure = contains the structure, but ChEMBL's substructure search matches nothing for a SMILES with E/Z bond-direction markers (/ or \\), so write the substructure without them (the notice gives the marker-free SMILES). All structure modes need `structure`.",
+                "enum": ["name", "exact", "similarity", "substructure"],
+                "type": "string"
+              },
+              "similarity_threshold": {
+                "default": 70,
+                "description": "Minimum Tanimoto similarity percent for search_type=similarity (40–100; ChEMBL rejects below 40). Every other search_type ignores it, and the notice names a value other than the default 70 as ignored.",
+                "maximum": 100,
+                "minimum": 40,
+                "type": "integer"
+              },
+              "structure": {
+                "description": "SMILES string for structure search, e.g. \"CC(=O)Oc1ccccc1C(=O)O\". Required when search_type is exact/similarity/substructure. Sent to ChEMBL unchanged; for substructure, omit the / and \\ E/Z markers (ChEMBL matches none with them).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["cap", "molecules", "shown", "totalCount", "totalCountCapped", "truncated"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "The limit that was applied.",
+                "type": "number"
+              },
+              "deferred_ids": {
+                "description": "Present only when molecule_chembl_ids was supplied: distinct IDs past the first 100, not looked up, in the order given — pass them as molecule_chembl_ids in another call. Empty when none.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: ChEMBL rate-limits the upstream request. `invalid_structure`: ChEMBL could not parse the SMILES of a similarity or substructure search. `missing_input`: None of query, structure, or molecule_chembl_ids was supplied, or a structure search_type was chosen without a structure. `conflicting_inputs`: molecule_chembl_ids was supplied with query or structure. Other values are possible when a failure originates below the handler.",
+                        "examples": ["rate_limited", "invalid_structure", "missing_input", "conflicting_inputs"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "molecules": {
+                "description": "Matching compounds (up to the limit).",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A compound matched by the search.",
+                  "properties": {
+                    "alogp": {
+                      "description": "Calculated AlogP lipophilicity, e.g. 1.31. Null when absent.",
+                      "type": ["number", "null"]
+                    },
+                    "canonical_smiles": {
+                      "description": "Canonical SMILES structure. Null when no structure is recorded.",
+                      "type": ["string", "null"]
+                    },
+                    "full_molformula": {
+                      "description": "Molecular formula, e.g. \"C9H8O4\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "max_phase": {
+                      "description": "Max clinical phase: 4 = reached approval, 3–1 = clinical trial phase, 0.5 = early phase 1, −1 = clinical with the phase unknown. Null when ChEMBL records no clinical development (a preclinical or research compound). The cheap druggability signal. A drug withdrawn from a market keeps 4, so 4 means it reached approval, not that it is on the market now: read chembl_get_drug_info's withdrawn and warnings for that.",
+                      "type": ["number", "null"]
+                    },
+                    "molecule_chembl_id": {
+                      "description": "ChEMBL molecule ID, e.g. \"CHEMBL25\". Pass to chembl_get_bioactivities or chembl_get_drug_info.",
+                      "type": "string"
+                    },
+                    "molecule_type": {
+                      "description": "Molecule type, e.g. \"Small molecule\". Null when absent.",
+                      "type": ["string", "null"]
+                    },
+                    "mw_freebase": {
+                      "description": "Molecular weight of the free base in g/mol, e.g. 180.16. Null when absent.",
+                      "type": ["number", "null"]
+                    },
+                    "num_ro5_violations": {
+                      "description": "Lipinski rule-of-five violation count (0–4). Null when not computed.",
+                      "type": ["number", "null"]
+                    },
+                    "parent_chembl_id": {
+                      "description": "The parent of the compound's family, e.g. \"CHEMBL553\" for erlotinib hydrochloride — the compound's own ID when it is the parent or ChEMBL records no hierarchy for it. A salt's measurements are a small share of its family's: pass the parent to chembl_get_drug_info, or set include_alternate_forms on chembl_get_bioactivities, to reach the whole family.",
+                      "type": "string"
+                    },
+                    "pref_name": {
+                      "description": "Preferred name, e.g. \"ASPIRIN\". Null for many research compounds.",
+                      "type": ["string", "null"]
+                    },
+                    "qed_weighted": {
+                      "description": "QED weighted drug-likeness score, 0–1. Null when not computed.",
+                      "type": ["number", "null"]
+                    },
+                    "similarity": {
+                      "description": "Tanimoto similarity percent (0–100) to the query structure. Present only on search_type=similarity results; on every other search_type the key is absent, not null.",
+                      "type": ["number", "null"]
+                    },
+                    "standard_inchi_key": {
+                      "description": "Standard InChIKey — chain to the pubchem server for richer chemistry. Null when absent.",
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["alogp", "canonical_smiles", "full_molformula", "max_phase", "molecule_chembl_id", "molecule_type", "mw_freebase", "num_ro5_violations", "parent_chembl_id", "pref_name", "qed_weighted", "standard_inchi_key"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "nextCursor": {
+                "description": "Opaque token for the next page — pass it back as cursor with the same filters. Absent when this page is the last one.",
+                "type": "string"
+              },
+              "not_found_ids": {
+                "description": "Present only when molecule_chembl_ids was supplied: IDs looked up that ChEMBL holds no molecule for — an unknown ID, or a target, assay, or document ID — in the order given. Empty when every ID looked up was found; a molecule that max_phase_min left out is not listed here.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Guidance when nothing matched — echoes the query and max_phase_min and suggests how to broaden, or, for molecule_chembl_ids, the counts of IDs with no molecule, rows max_phase_min left out, and IDs deferred past the cap, and each input that list mode ignored, or, for an exact structure search, names the compounds ChEMBL holds with the same connectivity or says why it could not tell — the disclosure that a limit above the maximum was served at the maximum, each input the chosen search_type ignored (query on a structure search, structure on a name search, a similarity_threshold other than 70 on any search but similarity), and, when totalCountCapped is true, why the total is a lower bound and how to narrow below it.",
+                "type": "string"
+              },
+              "shown": {
+                "description": "Number of molecules returned.",
+                "type": "number"
+              },
+              "totalCount": {
+                "description": "Total compounds matching before the limit was applied — a lower bound when totalCountCapped is true.",
+                "type": "number"
+              },
+              "totalCountCapped": {
+                "description": "True when totalCount is a lower bound: ChEMBL's ceiling for the search — 10000 for a name search, 30000 for a substructure search — or, with max_phase_min on a substructure search, the qualifying compounds among the first 30000 hits of a structure that has at least that many. Matches past the ceiling cannot be reached; narrow the query to bring them under it.",
+                "type": "boolean"
+              },
+              "truncated": {
+                "description": "True when the result was capped at the limit.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:15d660c0d6ccec23db1fe959d8ff659d07df57745509bc67ff916af6a71e56f5"
+        },
+        {
+          "name": "chembl_search_targets",
+          "title": "chembl-search-targets",
+          "description": "Resolve the ChEMBL target ID for chembl_get_bioactivities. Supply accession (UniProt, e.g. P00533), gene_symbol (an exact component synonym such as EGFR), or query (a substring of the preferred name or a component synonym, or a ChEMBL target ID such as CHEMBL203). With gene_symbol, query narrows by preferred name. Filter further by organism and target_type. Results include target type, organism, component UniProt accessions and gene symbols. Pass nextCursor back as cursor with the same filters to continue.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "accession": {
+                "description": "UniProt accession of a target component, e.g. \"P00533\". The most precise resolver — from the uniprot/protein server.",
+                "type": "string"
+              },
+              "cursor": {
+                "description": "Opaque continuation token from a previous call's nextCursor — resumes where that page ended. Omit for the first page. Re-send the same accession/gene_symbol/query/filters that minted it (only limit may change; it sets this page's size); redeeming it against different filters walks a different result set.",
+                "type": "string"
+              },
+              "gene_symbol": {
+                "description": "Gene symbol or other recorded component synonym, e.g. \"EGFR\" or \"COX-2\" (case-insensitive exact match).",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Maximum targets to return, up to 100 — a larger value is served at 100, with a notice saying so. Defaults to the server default (25) when omitted.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "organism": {
+                "description": "Restrict to a source organism by the scientific name ChEMBL records, e.g. \"Homo sapiens\" (case-insensitive exact match) — a common name such as \"human\" matches nothing.",
+                "type": "string"
+              },
+              "query": {
+                "description": "Case-insensitive substring of the preferred name or a component synonym, e.g. \"COX-2\"; pasted Unicode dashes, curly quotes, and non-breaking spaces match as their ASCII forms. With gene_symbol, query matches preferred names only. A ChEMBL target ID in any case, e.g. \"CHEMBL203\", instead matches that one target.",
+                "type": "string"
+              },
+              "target_type": {
+                "description": "Restrict to one target class, named in full, e.g. \"SINGLE PROTEIN\" or \"PROTEIN COMPLEX\" (exact match on the whole class, case-insensitive here) — a partial class such as \"PROTEIN\" matches nothing.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["cap", "shown", "targets", "totalCount", "truncated"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "The limit that was applied.",
+                "type": "number"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: ChEMBL rate-limits the upstream request. `missing_input`: None of query, accession, or gene_symbol was supplied. `invalid_cursor`: A target name search cursor has invalid branch positions. Other values are possible when a failure originates below the handler.",
+                        "examples": ["rate_limited", "missing_input", "invalid_cursor"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "nextCursor": {
+                "description": "Opaque token for the next page — pass it back as cursor with the same filters. Absent when this page is the last one.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Guidance when no target matched — echoes every filter sent, names the organism or target_type form ChEMBL matches, and suggests how to broaden — and the disclosure that a limit above the maximum was served at the maximum.",
+                "type": "string"
+              },
+              "shown": {
+                "description": "Number of targets returned.",
+                "type": "number"
+              },
+              "targets": {
+                "description": "Matching targets (up to the limit).",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A ChEMBL target resolved from the supplied protein identifier.",
+                  "properties": {
+                    "components": {
+                      "description": "Protein components with UniProt accessions and gene symbols.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One protein component of the target.",
+                        "properties": {
+                          "accession": {
+                            "description": "UniProt accession of the protein component, e.g. \"P00533\". Null when not a protein target.",
+                            "type": ["string", "null"]
+                          },
+                          "gene_symbols": {
+                            "description": "Gene symbols for this component, flattened from component synonyms. Empty when none are recorded.",
+                            "items": {
+                              "description": "A gene symbol for this component, e.g. \"EGFR\".",
+                              "type": "string"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": ["accession", "gene_symbols"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "organism": {
+                      "description": "Source organism, e.g. \"Homo sapiens\". Null when unspecified.",
+                      "type": ["string", "null"]
+                    },
+                    "pref_name": {
+                      "description": "Preferred target name, e.g. \"Epidermal growth factor receptor\". Null when unnamed.",
+                      "type": ["string", "null"]
+                    },
+                    "target_chembl_id": {
+                      "description": "ChEMBL target ID, e.g. \"CHEMBL203\". Pass to chembl_get_bioactivities as target_chembl_id.",
+                      "type": "string"
+                    },
+                    "target_type": {
+                      "description": "Target class: \"SINGLE PROTEIN\", \"PROTEIN COMPLEX\", \"PROTEIN FAMILY\", \"CELL-LINE\", \"ORGANISM\", etc.",
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["components", "organism", "pref_name", "target_chembl_id", "target_type"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total distinct targets matching the filters before pagination. The notice discloses any preferred-name-only count or when ChEMBL supplied no total and this is the number shown.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when the result was capped at the limit.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:34dd49b0d821345bdca88d88c4ea29b34177420aa9276301f4e6d9233c3a05b5"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "skill://chembl-guide/SKILL.md",
+          "name": "chembl-guide",
+          "description": "Gates and workflows for the chembl_* bioactivity tools, covering pinning a protein to its single-protein target, ranking leads without mixing mutants, salts, or repeat measurements, building a compound's target profile and selectivity with its inactive results, and checking assay provenance, source documents, and approval and withdrawal status. Use before ranking potencies, calling a compound selective or inactive, or saying what a drug hits or is approved for from chembl_* output.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:bb6db35026ab19706c0181dbaec425e5bdc1b7bcdd5fd10ed65111310c38f8aa"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "chembl://molecule/{chemblId}",
+          "name": "chembl-molecule",
+          "title": "chembl-molecule",
+          "description": "A molecule record by ChEMBL ID — the same shape a chembl_search_molecules row carries (ID, names, structures, properties, max clinical phase, family parent_chembl_id). Convenience injectable-context mirror of the per-molecule fetch.",
+          "mimeType": "application/json",
+          "digest": "sha256:3e8d7e0a6f5a01ac4d57c9567b4004fffa2efd87ee028cd2cfa9c3ddffc7c88b"
+        },
+        {
+          "uriTemplate": "chembl://target/{chemblId}",
+          "name": "chembl-target",
+          "title": "chembl-target",
+          "description": "A target record by ChEMBL target ID — pref_name, type, organism, and component UniProt accessions + gene symbols. Convenience injectable-context mirror of the per-target fetch.",
+          "mimeType": "application/json",
+          "digest": "sha256:a61ed439f4ce629f6881983142f4a2c3dfec098f002e9dbb3ed3fea8bf3eb454"
+        },
+        {
+          "uriTemplate": "skill://{+path}",
+          "name": "io.modelcontextprotocol/skills",
+          "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
+        }
+      ],
+      "digest": "sha256:a59f116b20c4aacef2c430ddc749811b696d2fd0c105c928578b503deb76cc12"
+    }
+  }
+}

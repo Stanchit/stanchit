@@ -1,0 +1,3382 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.cyanheads/noaa-climate-mcp-server": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://noaa-climate.caseyjhand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "noaa-climate-mcp-server",
+        "title": "noaa-climate-mcp-server",
+        "version": "0.10.1",
+        "description": "Search NOAA climate stations and datasets, fetch historical weather observations via MCP. STDIO or Streamable HTTP."
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {
+            "directoryRead": true
+          }
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "NOAA Climate Data Online (CDO) API v2 — historical weather observations and climate data.\nPrimary workflow: noaa_climate_find_locations → noaa_climate_find_stations → noaa_climate_fetch_data.\nDiscovery: noaa_climate_list_datasets → noaa_climate_list_data_categories → noaa_climate_list_data_types.\nLocation categories: noaa_climate_list_location_categories enumerates the 12 valid locationCategoryId values.\nCDO date range limits: daily datasets (GHCND etc.) max 1 year per request; monthly/annual (GSOM, GSOY) max 10 years.\nFor multi-year GHCND data at one station, noaa_climate_get_daily_summaries needs no token and takes TMAX, TMIN, PRCP, SNOW, SNWD or AWND. Page with nextOffset. If a canvas_id is returned, keep it private and use noaa_climate_dataframe_describe or noaa_climate_dataframe_query on this server for the full series.\nPrefer units=metric or units=standard for noaa_climate_fetch_data; omitted units preserve datatype-specific raw values, with guidance in the response. GHCND TMAX/TMIN use tenths °C, PRCP tenths mm, and SNOW/SNWD whole mm. Missing PRECIP_HLY/HPCP and PRECIP_15/QPCP observations carry missing=true with value omitted; GHCND flags.quality identifies failed quality checks without discarding values.\nCopy station IDs as listed. CDO tools trim whitespace, uppercase the namespace and all-lowercase IDs, preserve mixed-case IDs, and prefix bare 11-character GHCN IDs with GHCND:. CDO observation queries are limited to 4000 encoded characters; reduce filters and make separate calls when exceeded.\nSevere-weather events are a separate corpus: noaa_climate_search_storm_events reads the NCEI Storm Events Database (tornado, hail, flood, hurricane damage and casualties), needs no token, and requires a year selecting one export. Optional YYYY-MM-DD startDate/endDate match inclusive event-span overlap; missing or invalid source spans are excluded only when a date bound is active. County rows outside Alaska and the territories carry cdoLocationId (e.g. FIPS:53043), the locationId noaa_climate_find_stations and noaa_climate_fetch_data take for that county's stations over the event dates; countyFips filters to one county and never matches zone or marine rows. minTorFScale selects Tornado rows at or above an F/EF grade (0–5) and excludes unknown ratings.\nDisaster costs are a third corpus: noaa_climate_get_billion_dollar_disasters reads NCEI's retired Billion-Dollar Weather and Climate Disasters archive (1980–2024), needs no token, and reports every cost in whole US dollars. No years after 2024 are added; CPI-adjusted costs preserve the archive's adjustment without rebasing to current prices.\nClimate normals are a fourth source: noaa_climate_get_normals reads one station's 1991–2020 U.S. Climate Normals (monthly, daily, hourly, annualseasonal), NOAA's current baseline, from NCEI; it needs no token and takes a bare GHCN-Daily ID such as USW00024233 (the GHCND: form is accepted). Values stay in NCEI's native units (°F, inches, °F-days), and each carries a completeness flag: S standard, R/P/E fewer years or estimated. CDO's NORMAL_DLY/NORMAL_MLY/NORMAL_ANN/NORMAL_HLY datasets in noaa_climate_fetch_data are the superseded 1981–2010 normals.",
+      "tools": [
+        {
+          "name": "noaa_climate_dataframe_describe",
+          "title": "Describe NOAA Daily Data",
+          "description": "List the tables, rows and column types staged by noaa_climate_get_daily_summaries before writing SQL for noaa_climate_dataframe_query.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "canvas_id": {
+                "description": "Private canvas_id from noaa_climate_get_daily_summaries on this server.",
+                "pattern": "^[A-Za-z0-9_-]{10}$",
+                "type": "string"
+              }
+            },
+            "required": ["canvas_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["tables"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `canvas_disabled`: This server has no DataCanvas provider. `canvas_not_found`: The series expired or the ID is unknown on this server. Other values are possible when a failure originates below the handler.",
+                        "examples": ["canvas_disabled", "canvas_not_found"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "tables": {
+                "description": "Tables on this canvas.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One staged table.",
+                  "properties": {
+                    "columns": {
+                      "description": "All available columns.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "Column details.",
+                        "properties": {
+                          "engineType": {
+                            "description": "Exact DuckDB type.",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "SQL column name.",
+                            "type": "string"
+                          },
+                          "nullable": {
+                            "description": "Whether the column accepts null.",
+                            "type": "boolean"
+                          },
+                          "type": {
+                            "description": "Column type.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["name", "type"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "name": {
+                      "description": "SQL table name.",
+                      "type": "string"
+                    },
+                    "rowCount": {
+                      "description": "Dates staged.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["columns", "name", "rowCount"],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:84cd8d6a16e5c8dc694639e47ac825d0bf22c806fa8e65ddeb79fda02fec2e6e"
+        },
+        {
+          "name": "noaa_climate_dataframe_query",
+          "title": "Query NOAA Daily Data",
+          "description": "Run read-only DuckDB SQL on the full daily_summaries table staged by noaa_climate_get_daily_summaries. Use noaa_climate_dataframe_describe for columns. If truncated, aggregate or page with ORDER BY, LIMIT and OFFSET.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "canvas_id": {
+                "description": "Private canvas_id from noaa_climate_get_daily_summaries on this server.",
+                "pattern": "^[A-Za-z0-9_-]{10}$",
+                "type": "string"
+              },
+              "sql": {
+                "description": "Read-only SELECT, for example SELECT count(*) FROM daily_summaries.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["canvas_id", "sql"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["columns", "rowCount", "rows"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "columns": {
+                "description": "SQL projection order.",
+                "items": {
+                  "description": "Column name.",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `canvas_disabled`: This server has no DataCanvas provider. `canvas_not_found`: The series expired or the ID is unknown on this server. Other values are possible when a failure originates below the handler.",
+                        "examples": ["canvas_disabled", "canvas_not_found"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "rowCount": {
+                "description": "Number of rows returned.",
+                "type": "number"
+              },
+              "rows": {
+                "description": "JSON-safe values. BIGINT and DECIMAL return strings.",
+                "items": {
+                  "additionalProperties": {},
+                  "description": "One SQL row keyed by column.",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "truncated": {
+                "description": "True if the SQL result exceeded the server row limit.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:8479f595eee1ab3723330c5c0c05a4b8611aa2ca014577e0b8d0f7417c272f4a"
+        },
+        {
+          "name": "noaa_climate_fetch_data",
+          "title": "Fetch NOAA Climate Observation Data",
+          "description": "Fetch historical observation records from a NOAA CDO dataset for a given date range. For multi-year GHCND observations at one station (TMAX, TMIN, PRCP, SNOW, SNWD, AWND), use noaa_climate_get_daily_summaries. Requires datasetId, startDate, and endDate; optionally filter stations, locations, and datatypes. The encoded query is limited to 4000 characters; reduce filters and make separate calls if exceeded. Sub-daily, daily, and radar datasets allow 1 year; GSOM/GSOY/NORMAL_MLY/NORMAL_ANN allow 10 years, through the end of the corresponding calendar month. NORMAL_* datasets are the superseded 1981–2010 normals, dated in the API proxy year 2010; for the current 1991–2020 normals use noaa_climate_get_normals. Request units=metric or units=standard: omitted units retain datatype-specific raw scales. Examples: GHCND TMAX/TMIN tenths °C, PRCP tenths mm, SNOW/SNWD whole mm; GSOM/GSOY temperature/precipitation °C/mm; NORMAL_* temperature normals tenths °F and precipitation normals hundredths inches; PRECIP_HLY/HPCP and PRECIP_15/QPCP hundredths inches. These examples are not universal conversion rules. Missing precipitation rows omit value and carry missing=true; GHCND flags expose quality-check failures without dropping values. Selected GSOM and GSOY flags identify sources and days of extremes, and GSOM flags can include counts of missing or flagged days.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datasetId": {
+                "description": "Dataset ID to query (e.g., GHCND for daily data, GSOM for monthly, GSOY for annual, NORMAL_DLY/MLY/ANN/HLY for the superseded 1981–2010 normals, NEXRAD2/NEXRAD3 for weather radar); noaa_climate_get_normals serves the current 1991–2020 normals. Determines date range limit: GHCND/PRECIP_*/NORMAL_DLY/NORMAL_HLY/NEXRAD2/NEXRAD3 allow 1-year max per request; GSOM/GSOY/NORMAL_MLY/NORMAL_ANN allow 10-year max.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "datatypeId": {
+                "description": "One or more data type IDs to include (e.g., [\"TMAX\", \"TMIN\", \"PRCP\"]). Without this, all data types for the dataset are returned. Use noaa_climate_list_data_types to discover valid IDs. Optional.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "endDate": {
+                "description": "End date for observations (YYYY-MM-DD). Must be within 1 year of startDate for sub-daily/daily/radar datasets (GHCND, PRECIP_15, PRECIP_HLY, NORMAL_DLY, NORMAL_HLY, NEXRAD2, NEXRAD3) or within 10 years for monthly/annual datasets (GSOM, GSOY, NORMAL_MLY, NORMAL_ANN) — measured to the end of the calendar month that many years after startDate, so a full calendar year (2024-01-01 to 2024-12-31) always fits. For any NORMAL_* dataset use 2010-12-31.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "includemetadata": {
+                "default": true,
+                "description": "Include pagination metadata in the response. Defaults to true.",
+                "type": "boolean"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Maximum number of records to return (1–1000). Defaults to 25. Larger positive integers are clamped to 1000 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "locationId": {
+                "description": "One or more location IDs to filter by (e.g., [\"FIPS:37\", \"ZIP:98101\"]). Broader than stationId — returns data from all stations within the location. Optional.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first record to return for pagination. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sortField": {
+                "description": "Sort results by this field. Optional.",
+                "enum": ["datatype", "date", "station"],
+                "type": "string"
+              },
+              "sortOrder": {
+                "description": "Sort direction. Optional; defaults to asc.",
+                "enum": ["asc", "desc"],
+                "type": "string"
+              },
+              "startDate": {
+                "description": "Start date for observations (YYYY-MM-DD). For NORMAL_* datasets use 2010-01-01 — CDO dates its 1981–2010 normals in the proxy year 2010.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "stationId": {
+                "description": "One or more station IDs to filter by (e.g., [\"GHCND:USW00024233\"]). Obtain from noaa_climate_find_stations. Multiple IDs return comparative readings across stations. Optional.",
+                "items": {
+                  "description": "Station ID. Trims surrounding whitespace, uppercases the namespace and all-lowercase IDs, and preserves mixed-case IDs as published. Accepts bare 11-character GHCN aliases (USW00024233 → GHCND:USW00024233) and other namespaced IDs.",
+                  "minLength": 1,
+                  "pattern": "^\\s*(?:[A-Za-z]{2}[A-Za-z0-9_]{9}|[^:\\s]+:[^\\s]+)\\s*$",
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "units": {
+                "description": "Request metric or standard conversion. Omission preserves datatype-specific raw values: GHCND TMAX/TMIN tenths °C, PRCP tenths mm, SNOW/SNWD whole mm; GSOM/GSOY temperature/precipitation °C/mm; NORMAL_* temperature normals tenths °F and precipitation normals hundredths inches; HPCP/QPCP hundredths inches. Examples are not complete unit metadata. Under metric, CDO converts some NORMAL_* degree days, diurnal ranges, and standard deviations as if they were temperatures, which makes them wrong: -HTDD-NORMAL, -CLDD-NORMAL, -GRDD-TB4886, -GRDD-TB5086, and -DUTR-NORMAL on NORMAL_MLY and NORMAL_ANN; -STDDEV on NORMAL_MLY; -DUTR-NORMAL and -STDDEV on NORMAL_DLY. For those omit units and convert the raw values (whole °F-day degree days ×5/9, tenths-°F ranges and standard deviations ×1/18). Optional.",
+                "enum": ["standard", "metric"],
+                "type": "string"
+              }
+            },
+            "required": ["datasetId", "endDate", "startDate"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["effectiveQuery", "results", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "effectiveQuery": {
+                "description": "Summary of the effective query: dataset, date range, units, and any station/location/datatype filters applied.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `service_unavailable`: NOAA CDO API is unreachable or returning errors. `rate_limited`: NOAA CDO throttled the request — the configured token went over its rate limit. `date_range_exceeded`: endDate is past the end of the calendar month 1 year after startDate for sub-daily/daily/radar datasets (GHCND, PRECIP_*, NORMAL_DLY, NORMAL_HLY, NEXRAD2, NEXRAD3), or 10 years after it for monthly/annual datasets (GSOM, GSOY, NORMAL_MLY, NORMAL_ANN). `upstream_auth_failed`: NOAA CDO rejected the API token this server is configured with. `validation_error`: Bad dataset ID, date format, unknown station/location/datatype ID, or encoded observation query exceeding 4000 characters. Other values are possible when a failure originates below the handler.",
+                        "examples": ["service_unavailable", "rate_limited", "date_range_exceeded", "upstream_auth_failed", "validation_error"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when the requested offset is past the end of a non-empty result set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "additionalProperties": false,
+                "description": "Pagination metadata. Present when includemetadata=true.",
+                "properties": {
+                  "resultset": {
+                    "additionalProperties": false,
+                    "description": "Pagination cursor fields for this response.",
+                    "properties": {
+                      "count": {
+                        "description": "Total number of matching records.",
+                        "type": "number"
+                      },
+                      "limit": {
+                        "description": "Page size used for this response.",
+                        "type": "number"
+                      },
+                      "offset": {
+                        "description": "Zero-based starting index of this page, echoing the requested offset.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["count", "limit", "offset"],
+                    "type": "object"
+                  }
+                },
+                "required": ["resultset"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Composed guidance for station ID normalization, page-limit adjustments, routing from the 1981–2010 NORMAL_* datasets to the 1991–2020 normals, raw units, legacy NORMAL_* conversion exceptions and NCEI special-value codes, missing precipitation, GHCND quality-check failures, and empty or exhausted pages. Omitted when no guidance applies.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Flat array of observation records sorted by date by default.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single observation record.",
+                  "properties": {
+                    "attributes": {
+                      "description": "Untouched upstream attributes. GHCND positions are measurement, quality, source, observation time; other datasets have their own layouts documented at https://www.ncei.noaa.gov/pub/data/cdo/documentation/.",
+                      "type": "string"
+                    },
+                    "datatype": {
+                      "description": "Data type ID (e.g., TMAX, PRCP).",
+                      "type": "string"
+                    },
+                    "date": {
+                      "description": "Observation date-time in ISO 8601 format.",
+                      "type": "string"
+                    },
+                    "flags": {
+                      "additionalProperties": false,
+                      "description": "Decoded GHCND and supported GSOM/GSOY attributes. Unavailable positions remain omitted. Raw attributes and numeric values are retained.",
+                      "properties": {
+                        "dayOfOccurrence": {
+                          "description": "Day of a reported extreme, DD for GSOM or MMDD for GSOY, including leading zeros.",
+                          "type": "string"
+                        },
+                        "daysMissing": {
+                          "description": "Number of days missing or flagged in this GSOM statistic, if reported.",
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "measurement": {
+                          "description": "GHCND measurement flag; an explicit blank is preserved.",
+                          "type": "string"
+                        },
+                        "observationTime": {
+                          "description": "GHCND local observation time, preserving leading zeros and explicit blanks.",
+                          "type": "string"
+                        },
+                        "quality": {
+                          "description": "GHCND quality flag; a nonblank code means a failed quality check. Explicit blanks are preserved.",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "NOAA source flag. GHCND preserves explicit blanks, while GSOM and GSOY omit them.",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "missing": {
+                      "const": true,
+                      "description": "True for a documented PRECIP_HLY/HPCP or PRECIP_15/QPCP missing sentinel; value is omitted.",
+                      "type": "boolean"
+                    },
+                    "station": {
+                      "description": "Station ID that recorded this observation.",
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "Observed value, omitted for identified missing precipitation. With units omitted, scale depends on datatype: GHCND TMAX/TMIN tenths °C, PRCP tenths mm, SNOW/SNWD whole mm; GSOM/GSOY temperature/precipitation °C/mm; NORMAL_* temperature normals tenths °F, precipitation normals hundredths inches; HPCP/QPCP hundredths inches. Examples are not universal conversion rules.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["datatype", "date", "station"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total number of matching observation records before the page limit.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:ae6ab505b7891ea70f3800c7be46ffa3cc92fc59343e0dbddd69f4585bdc9943"
+        },
+        {
+          "name": "noaa_climate_find_locations",
+          "title": "Find NOAA Climate Locations",
+          "description": "Search for geographic locations by category (CITY, ST, CNTY, CNTRY, ZIP, CLIM_REG, etc.). Returns location IDs used in station search and data queries. Without locationCategoryId, returns all location types; noaa_climate_list_location_categories lists the valid values. Use locationCategoryId=ST to list US states (51 entries — small enough to retrieve completely). To find a location by name, pass nameContains alongside locationCategoryId — the CDO API has no name parameter, so this server enumerates the category and matches the substring itself. It works for any category under the size limit stated on nameContains, which is every category except ZIP; a datasetId or datacategoryId filter can bring a category back under that limit. For a category still too large, sort alphabetically with sortField=name and page through results. Location IDs: states as FIPS:37 (NC), cities as CITY:US530018 (Seattle), zip codes as ZIP:98101, countries as FIPS:US. Obtain location IDs here, then pass them to noaa_climate_find_stations or noaa_climate_fetch_data.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datacategoryId": {
+                "description": "Filter to locations with this data category (e.g., \"TEMP\"). Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "datasetId": {
+                "description": "Filter to locations covered by this dataset (e.g., \"GHCND\"). Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "endDate": {
+                "description": "Filter to locations with data on or before this ISO date (YYYY-MM-DD). Optional.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Maximum number of results to return (1–1000). Defaults to 25. Larger positive integers are clamped to 1000 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "locationCategoryId": {
+                "description": "Category filter. Use ST for states (51 entries), CNTY for counties, CITY for cities (large set — thousands of entries), CNTRY for countries, ZIP for zip codes, US_TERR for US territories, CLIM_REG for NOAA climate regions, CLIM_DIV for climate divisions, HYD_ACC/HYD_CAT/HYD_REG/HYD_SUB for hydrological categories. Call noaa_climate_list_location_categories when you do not know which category to use — it returns the authoritative set. Optional — omit to return all location types.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "nameContains": {
+                "description": "Substring of the location name, ignoring case, accents, curly versus straight quotes, dash variants and repeated whitespace. Leading and trailing spaces matter. Requires locationCategoryId. Matches across the whole category before paging, up to 4000 locations. Narrow larger categories with datasetId or datacategoryId. Example: locationCategoryId=\"CITY\" with nameContains=\"San José\". Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first result to return for pagination. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sortField": {
+                "description": "Sort results by this field. Use name with sortOrder=asc to browse alphabetically when searching for a specific city or location name. Optional.",
+                "enum": ["id", "name", "mindate", "maxdate", "datacoverage"],
+                "type": "string"
+              },
+              "sortOrder": {
+                "description": "Sort direction. Optional; defaults to asc.",
+                "enum": ["asc", "desc"],
+                "type": "string"
+              },
+              "startDate": {
+                "description": "Filter to locations with data on or after this ISO date (YYYY-MM-DD). Optional.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["results", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "appliedNameFilter": {
+                "description": "The nameContains value this response was filtered by. Present only when nameContains was supplied; every count below then describes the filtered set, not the whole category.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `service_unavailable`: NOAA CDO API is unreachable, returning errors, or returning an incomplete location list. `rate_limited`: NOAA CDO throttled the request — the configured token went over its rate limit. `upstream_auth_failed`: NOAA CDO rejected the API token this server is configured with. `validation_error`: nameContains is blank after normalization, startDate is after endDate, or NOAA CDO rejects a filter parameter. `name_filter_requires_category`: nameContains was supplied without a locationCategoryId to scope the enumeration. `name_filter_category_too_large`: The requested locationCategoryId holds more locations than nameContains can enumerate within its page budget. Other values are possible when a failure originates below the handler.",
+                        "examples": ["service_unavailable", "rate_limited", "upstream_auth_failed", "validation_error", "name_filter_requires_category", "name_filter_category_too_large"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when the requested offset is past the end of a non-empty result set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "additionalProperties": false,
+                "description": "Pagination metadata. Present when the API returns it.",
+                "properties": {
+                  "resultset": {
+                    "additionalProperties": false,
+                    "description": "Pagination cursor fields for this response.",
+                    "properties": {
+                      "count": {
+                        "description": "Total number of matching locations — the post-filter match count when appliedNameFilter is present.",
+                        "type": "number"
+                      },
+                      "limit": {
+                        "description": "Page size used for this response.",
+                        "type": "number"
+                      },
+                      "offset": {
+                        "description": "Zero-based starting index of this page, echoing the requested offset.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["count", "limit", "offset"],
+                    "type": "object"
+                  }
+                },
+                "required": ["resultset"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Page-limit adjustment and empty or exhausted-page guidance. Omitted when no guidance applies.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Matching locations.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single location entry.",
+                  "properties": {
+                    "datacoverage": {
+                      "description": "Fractional data coverage (0–1). Omitted when not provided by the API.",
+                      "type": "number"
+                    },
+                    "id": {
+                      "description": "Location ID (e.g., FIPS:37, CITY:US530018, ZIP:98101).",
+                      "type": "string"
+                    },
+                    "maxdate": {
+                      "description": "Latest date data is available for this location. Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "mindate": {
+                      "description": "Earliest date data is available for this location. Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable location name.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["id", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total number of matching locations before the page limit.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:b73ee07028e280dcb22235c22606c71fda36bcea4578baf6782cbfcefa80e4be"
+        },
+        {
+          "name": "noaa_climate_find_stations",
+          "title": "Find NOAA Climate Stations",
+          "description": "Search for weather observation stations by location, bounding box, dataset, and data type. Returns station IDs, names, coordinates, elevation, and data coverage dates. Filter by locationId (e.g., \"FIPS:37\" for all NC stations), extent (lat/lon bounding box), datasetId, datatypeId, and date range. Station IDs returned here are used as stationId in noaa_climate_fetch_data. A station must have data for the dataset and date range you want — filter by datasetId and startDate/endDate to ensure compatibility. Common station ID formats: GHCND:USW00024233, COOP:010008.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datacategoryId": {
+                "description": "Filter to stations with data in this category (e.g., \"TEMP\"). Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "datasetId": {
+                "description": "Filter to stations that have data in this dataset (e.g., \"GHCND\" for daily observations). Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "datatypeId": {
+                "description": "Filter to stations that record these data types (e.g., [\"TMAX\", \"TMIN\", \"PRCP\"]). Optional.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "endDate": {
+                "description": "Filter to stations with data on or before this ISO date (YYYY-MM-DD). Optional.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "extent": {
+                "description": "Bounding box as \"minLat,minLon,maxLat,maxLon\": four finite signed decimal or scientific numbers with optional surrounding whitespace, latitude ±90 and longitude ±180. Equal coordinates are accepted; reversed axes return no matches, without wrapping. Example: \"47.5,-122.4,47.7,-122.1\". Optional.",
+                "pattern": "^\\s*[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*,\\s*[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*,\\s*[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*,\\s*[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?\\s*$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Maximum number of results to return (1–1000). Defaults to 25. Larger positive integers are clamped to 1000 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "locationId": {
+                "description": "Filter to stations within this location ID (e.g., \"FIPS:37\" for NC, \"CITY:US530018\" for Seattle). Obtain from noaa_climate_find_locations. Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first result to return for pagination. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sortField": {
+                "description": "Sort results by this field. Optional.",
+                "enum": ["id", "name", "mindate", "maxdate", "datacoverage"],
+                "type": "string"
+              },
+              "sortOrder": {
+                "description": "Sort direction. Optional; defaults to asc.",
+                "enum": ["asc", "desc"],
+                "type": "string"
+              },
+              "startDate": {
+                "description": "Filter to stations with data on or after this ISO date (YYYY-MM-DD). Optional.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["results", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `service_unavailable`: NOAA CDO API is unreachable or returning errors. `rate_limited`: NOAA CDO throttled the request — the configured token went over its rate limit. `upstream_auth_failed`: NOAA CDO rejected the API token this server is configured with. `validation_error`: startDate is after endDate, or a filter parameter is not recognized by NOAA CDO (e.g., unknown locationId or datacategoryId). Other values are possible when a failure originates below the handler.",
+                        "examples": ["service_unavailable", "rate_limited", "upstream_auth_failed", "validation_error"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when the requested offset is past the end of a non-empty result set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "additionalProperties": false,
+                "description": "Pagination metadata. Present when the API returns it.",
+                "properties": {
+                  "resultset": {
+                    "additionalProperties": false,
+                    "description": "Pagination cursor fields for this response.",
+                    "properties": {
+                      "count": {
+                        "description": "Total number of matching stations.",
+                        "type": "number"
+                      },
+                      "limit": {
+                        "description": "Page size used for this response.",
+                        "type": "number"
+                      },
+                      "offset": {
+                        "description": "Zero-based starting index of this page, echoing the requested offset.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["count", "limit", "offset"],
+                    "type": "object"
+                  }
+                },
+                "required": ["resultset"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Page-limit adjustment and empty or exhausted-page guidance. Omitted when no guidance applies.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Matching stations.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single station entry.",
+                  "properties": {
+                    "datacoverage": {
+                      "description": "Fractional data coverage (0–1). Omitted when not provided.",
+                      "type": "number"
+                    },
+                    "elevation": {
+                      "description": "Station elevation. Unit depends on elevationUnit. Omitted when not provided.",
+                      "type": "number"
+                    },
+                    "elevationUnit": {
+                      "description": "Unit for elevation (e.g., \"Meters\"). Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "Station ID (e.g., GHCND:USW00024233, COOP:010008).",
+                      "type": "string"
+                    },
+                    "latitude": {
+                      "description": "Station latitude in decimal degrees. Omitted when not provided.",
+                      "type": "number"
+                    },
+                    "longitude": {
+                      "description": "Station longitude in decimal degrees. Omitted when not provided.",
+                      "type": "number"
+                    },
+                    "maxdate": {
+                      "description": "Latest date data is available at this station. Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "mindate": {
+                      "description": "Earliest date data is available at this station. Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Station name.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["id", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total number of matching stations before the page limit.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0205d11cdfeb74b4573cc6ad54df91fbcd95dd6ef26e038dbe692525e2094333"
+        },
+        {
+          "name": "noaa_climate_get_billion_dollar_disasters",
+          "title": "Get NOAA Billion-Dollar Disasters",
+          "description": "Query NOAA/NCEI’s retired Billion-Dollar Weather and Climate Disasters archive (1980–2024), with CPI-adjusted and unadjusted costs and deaths. No years after 2024 are added; CPI adjustments are preserved from the archive, not rebased to current prices. Every cost is in WHOLE US DOLLARS, converted from each export’s declared unit (declaredCostUnit): millions per event, billions per national year, millions per state year. Default calls return individual disasters; summary=true returns per-year counts and costs by class plus an \"All Disasters\" total. Filter with startYear/endYear (overlapping disasters included), disasterType (exact NCEI class, e.g. \"Tropical Cyclone\"), minCostInUsd, and state (two-letter postal code). coveredYears reports the export’s row-derived span and is omitted for DC’s empty event file. Under a state scope, per-event rows carry the NATIONAL cost of disasters that reached that state, never a state share, so summing states double-counts; per-year rows carry a binned range instead of a point estimate. Separate from CDO and noaa_climate_search_storm_events; no token required.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "disasterType": {
+                "description": "Restrict to one NCEI disaster class, written exactly as NCEI writes it. In summary mode this also drops the \"All Disasters\" total from each year, leaving only the named class. Optional.",
+                "enum": ["Drought", "Flooding", "Freeze", "Severe Storm", "Tropical Cyclone", "Wildfire", "Winter Storm"],
+                "type": "string"
+              },
+              "endYear": {
+                "description": "Latest year to include (1980 or later). The retired archive ends in 2024; years past coveredYears.last return no records rather than an error. Optional.",
+                "maximum": 9007199254740991,
+                "minimum": 1980,
+                "type": "integer"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Maximum number of disasters or years to return (1–100). Defaults to 50. Larger positive integers are clamped to 100 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "minCostInUsd": {
+                "description": "Floor on CPI-adjusted cost in whole US dollars — 1e9 is one billion. In summary mode this is compared against the year’s \"All Disasters\" total, or against the named disasterType when one is given; where only a binned range exists, the top of the bin has to clear the floor. Optional.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first matching record to return. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "startYear": {
+                "description": "Earliest year to include (1980 or later). A disaster whose span reaches into the range is included even when it began earlier. Optional — omit for the whole record.",
+                "maximum": 9007199254740991,
+                "minimum": 1980,
+                "type": "integer"
+              },
+              "state": {
+                "description": "Two-letter US postal code (e.g. \"CA\", \"TX\", \"PR\") scoping the query to NCEI’s per-state export instead of the national one. Per-event rows then carry the national cost of each disaster that reached the state, not a state share; per-year rows carry a binned cost range instead of a point estimate. Optional.",
+                "pattern": "^\\s*[A-Za-z]{2}\\s*$",
+                "type": "string"
+              },
+              "summary": {
+                "default": false,
+                "description": "Return per-year counts and costs by disaster class instead of individual disasters. Defaults to false.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["declaredCostUnit", "mode", "scope", "sourceFile", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "The limit that was applied. Omitted otherwise.",
+                "type": "number"
+              },
+              "costBasis": {
+                "const": "national",
+                "description": "Present when a state scope is queried in events mode: every cost below is the NATIONAL cost of a disaster that reached the state, not that state’s share of it, so adding states together double-counts. Omitted for the national scope and in summary mode.",
+                "type": "string"
+              },
+              "coveredYears": {
+                "additionalProperties": false,
+                "description": "Span of all rows before filtering or paging. Omitted only for the empty DC event export.",
+                "properties": {
+                  "first": {
+                    "description": "Earliest year present in the export.",
+                    "type": "number"
+                  },
+                  "last": {
+                    "description": "Latest year present in this archived export. The retired product covers no years after 2024.",
+                    "type": "number"
+                  }
+                },
+                "required": ["first", "last"],
+                "type": "object"
+              },
+              "declaredCostUnit": {
+                "description": "The cost unit this export declares in its own preamble, e.g. \"millions of dollars\". Every cost below is already in whole US dollars; this names the unit it was converted from.",
+                "type": "string"
+              },
+              "disasters": {
+                "description": "Individual disasters for the requested page. Present when mode is \"events\".",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single billion-dollar disaster.",
+                  "properties": {
+                    "beginDate": {
+                      "description": "Event start as an ISO calendar date (YYYY-MM-DD).",
+                      "type": "string"
+                    },
+                    "cpiAdjustedCostInUsd": {
+                      "description": "Damage in whole US dollars with the CPI adjustment preserved from the archived NCEI export; not rebased to current prices.",
+                      "type": "number"
+                    },
+                    "deaths": {
+                      "description": "Deaths NCEI attributes to the disaster.",
+                      "type": "number"
+                    },
+                    "disasterType": {
+                      "description": "One of NCEI’s seven disaster classes, e.g. \"Tropical Cyclone\".",
+                      "type": "string"
+                    },
+                    "endDate": {
+                      "description": "Event end as an ISO calendar date (YYYY-MM-DD).",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "NCEI’s event name, e.g. \"Hurricane Helene (September 2024)\".",
+                      "type": "string"
+                    },
+                    "unadjustedCostInUsd": {
+                      "description": "Damage in whole US dollars of the year the disaster occurred.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["beginDate", "cpiAdjustedCostInUsd", "deaths", "disasterType", "endDate", "name", "unadjustedCostInUsd"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `unknown_state`: The state code is well formed but NCEI publishes no export under it. `invalid_year_range`: startYear is later than endYear, so the range can never match a record. `malformed_export`: The CSV lacks required columns, a recognized cost unit, or valid rows. Only the DC event export may be empty. `service_unavailable`: NCEI is unreachable, returns HTML or a server error other than HTTP 504, or the national export is unavailable. Other values are possible when a failure originates below the handler.",
+                        "examples": ["unknown_state", "invalid_year_range", "malformed_export", "service_unavailable"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when offset is past the end of a non-empty match set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "mode": {
+                "description": "Which shape this response carries: \"events\" populates disasters, \"summary\" populates summaries.",
+                "enum": ["events", "summary"],
+                "type": "string"
+              },
+              "notice": {
+                "description": "Archive retirement and preserved CPI-adjustment disclosure, composed with any clamp, empty-page, exhaustion, or truncation guidance.",
+                "type": "string"
+              },
+              "scope": {
+                "description": "\"US\" for the national record, or the two-letter state code that was requested.",
+                "type": "string"
+              },
+              "shown": {
+                "description": "Records returned on this page. Omitted otherwise.",
+                "type": "number"
+              },
+              "sourceFile": {
+                "description": "The exact NCEI export this response was read from, e.g. \"events-US.csv\".",
+                "type": "string"
+              },
+              "summaries": {
+                "description": "Per-year tallies for the requested page. Present when mode is \"summary\".",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One year of the per-year record.",
+                  "properties": {
+                    "byDisasterType": {
+                      "description": "One entry per class the year’s row carries: the seven disaster classes plus the \"All Disasters\" total, or only the named class when disasterType was set.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One disaster class’s tally within the year.",
+                        "properties": {
+                          "confidenceBoundsInUsd": {
+                            "additionalProperties": false,
+                            "description": "NCEI’s uncertainty bands around costInUsd, in whole US dollars. Published on the national export only; omitted for a state scope, which reports costRangeInUsd instead.",
+                            "properties": {
+                              "lower75": {
+                                "description": "Lower bound of the 75% confidence interval, in whole US dollars.",
+                                "type": "number"
+                              },
+                              "lower90": {
+                                "description": "Lower bound of the 90% confidence interval, in whole US dollars.",
+                                "type": "number"
+                              },
+                              "lower95": {
+                                "description": "Lower bound of the 95% confidence interval, in whole US dollars.",
+                                "type": "number"
+                              },
+                              "upper75": {
+                                "description": "Upper bound of the 75% confidence interval, in whole US dollars.",
+                                "type": "number"
+                              },
+                              "upper90": {
+                                "description": "Upper bound of the 90% confidence interval, in whole US dollars.",
+                                "type": "number"
+                              },
+                              "upper95": {
+                                "description": "Upper bound of the 95% confidence interval, in whole US dollars.",
+                                "type": "number"
+                              }
+                            },
+                            "required": ["lower75", "lower90", "lower95", "upper75", "upper90", "upper95"],
+                            "type": "object"
+                          },
+                          "costInUsd": {
+                            "description": "CPI-adjusted cost in whole US dollars. Omitted for a state scope, where NCEI publishes costRangeInUsd instead of a point estimate.",
+                            "type": "number"
+                          },
+                          "costRangeInUsd": {
+                            "additionalProperties": false,
+                            "description": "The cost bin NCEI publishes for a state scope in place of a point estimate. Omitted on the national export.",
+                            "properties": {
+                              "high": {
+                                "description": "Top of the bin, in whole US dollars.",
+                                "type": "number"
+                              },
+                              "low": {
+                                "description": "Bottom of the bin, in whole US dollars.",
+                                "type": "number"
+                              }
+                            },
+                            "required": ["high", "low"],
+                            "type": "object"
+                          },
+                          "disasterType": {
+                            "description": "One of the seven disaster classes, or \"All Disasters\" for the year’s total.",
+                            "type": "string"
+                          },
+                          "eventCount": {
+                            "description": "Billion-dollar disasters of this class in the year.",
+                            "type": "number"
+                          }
+                        },
+                        "required": ["disasterType", "eventCount"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "year": {
+                      "description": "The calendar year these tallies cover.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["byDisasterType", "year"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Records matching every filter across the whole export, before offset and limit.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when more matches exist beyond this page. Omitted otherwise.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:df66297a5f4daa945b1ef414ee913846ebd9b65cac9073c37a091a891d6eab6a"
+        },
+        {
+          "name": "noaa_climate_get_daily_summaries",
+          "title": "Get NOAA Daily Summaries",
+          "description": "Read multi-year GHCN-Daily observations at one station without a token. Request TMAX, TMIN, PRCP, SNOW, SNWD or AWND. Dates ascend and absent measurements are omitted. Check flags.quality before aggregating. When DuckDB is enabled, offset is 0, and totalCount exceeds limit, the full series stages under canvas_id for noaa_climate_dataframe_query or noaa_climate_dataframe_describe; if staging is unavailable, the page still returns with a notice to continue paging with nextOffset.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datatypeId": {
+                "description": "One or more GHCN-Daily element codes. Repeated codes count once.",
+                "items": {
+                  "description": "Daily element code.",
+                  "enum": ["TMAX", "TMIN", "PRCP", "SNOW", "SNWD", "AWND"],
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "endDate": {
+                "description": "Last date, inclusive (YYYY-MM-DD).",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Dates per page, default 25. Above 1000 clamped with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based date offset. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "startDate": {
+                "description": "First date, inclusive (YYYY-MM-DD).",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                "type": "string"
+              },
+              "stationId": {
+                "description": "One station from noaa_climate_find_stations. Trims surrounding whitespace, strips a GHCND: prefix (GHCND:USW00024233 → USW00024233), and uppercases an ID written all in lowercase. IDs are matched case-sensitively, so a mixed-case legacy ID such as US10adam002 is sent as written.",
+                "minLength": 1,
+                "pattern": "^\\s*(?:[Gg][Hh][Cc][Nn][Dd]:)?[A-Za-z]{2}[A-Za-z0-9_]{9}\\s*$",
+                "type": "string"
+              },
+              "units": {
+                "description": "Metric (°C, mm, m/s) or US standard (°F, inches, mph). Omit for native GHCN scales.",
+                "enum": ["metric", "standard"],
+                "type": "string"
+              }
+            },
+            "required": ["datatypeId", "endDate", "startDate", "stationId"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["hasMore", "limit", "offset", "results", "stationId", "totalCount", "unitLabels", "units"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "canvas_id": {
+                "description": "Private bearer token for the full series on this server, minted only at offset 0 when DuckDB is enabled and totalCount exceeds limit.",
+                "pattern": "^[A-Za-z0-9_-]{10}$",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `validation_error`: Dates are reversed or NCEI rejected a parameter. `service_unavailable`: NCEI is unavailable or returned unexpected data. `rate_limited`: NCEI throttled the request. Other values are possible when a failure originates below the handler.",
+                        "examples": ["validation_error", "service_unavailable", "rate_limited"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "Offset beyond the last date of a nonempty series.",
+                "type": "boolean"
+              },
+              "hasMore": {
+                "description": "True if more dates follow this page.",
+                "type": "boolean"
+              },
+              "limit": {
+                "description": "Applied page size in dates.",
+                "type": "number"
+              },
+              "nextOffset": {
+                "description": "Offset for the next page when available.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "Normalization, quality, staging fallback, and paging guidance.",
+                "type": "string"
+              },
+              "offset": {
+                "description": "Requested date offset.",
+                "type": "number"
+              },
+              "results": {
+                "description": "Requested dates in ascending order.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One day with available observations.",
+                  "properties": {
+                    "AWND": {
+                      "additionalProperties": false,
+                      "description": "Average wind speed.",
+                      "properties": {
+                        "attributes": {
+                          "description": "Original comma-delimited GHCND attributes.",
+                          "type": "string"
+                        },
+                        "flags": {
+                          "additionalProperties": false,
+                          "description": "Decoded attribute slots, preserving explicit blanks.",
+                          "properties": {
+                            "measurement": {
+                              "description": "Measurement flag. T with zero means trace.",
+                              "type": "string"
+                            },
+                            "observationTime": {
+                              "description": "Local observation time as reported, including 2400 or a blank.",
+                              "type": "string"
+                            },
+                            "quality": {
+                              "description": "A nonblank quality flag indicates a failed check.",
+                              "type": "string"
+                            },
+                            "source": {
+                              "description": "Source code.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "value": {
+                          "description": "Value in the unit listed for this datatype in unitLabels.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["value"],
+                      "type": "object"
+                    },
+                    "PRCP": {
+                      "additionalProperties": false,
+                      "description": "Precipitation.",
+                      "properties": {
+                        "attributes": {
+                          "description": "Original comma-delimited GHCND attributes.",
+                          "type": "string"
+                        },
+                        "flags": {
+                          "additionalProperties": false,
+                          "description": "Decoded attribute slots, preserving explicit blanks.",
+                          "properties": {
+                            "measurement": {
+                              "description": "Measurement flag. T with zero means trace.",
+                              "type": "string"
+                            },
+                            "observationTime": {
+                              "description": "Local observation time as reported, including 2400 or a blank.",
+                              "type": "string"
+                            },
+                            "quality": {
+                              "description": "A nonblank quality flag indicates a failed check.",
+                              "type": "string"
+                            },
+                            "source": {
+                              "description": "Source code.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "value": {
+                          "description": "Value in the unit listed for this datatype in unitLabels.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["value"],
+                      "type": "object"
+                    },
+                    "SNOW": {
+                      "additionalProperties": false,
+                      "description": "Snowfall.",
+                      "properties": {
+                        "attributes": {
+                          "description": "Original comma-delimited GHCND attributes.",
+                          "type": "string"
+                        },
+                        "flags": {
+                          "additionalProperties": false,
+                          "description": "Decoded attribute slots, preserving explicit blanks.",
+                          "properties": {
+                            "measurement": {
+                              "description": "Measurement flag. T with zero means trace.",
+                              "type": "string"
+                            },
+                            "observationTime": {
+                              "description": "Local observation time as reported, including 2400 or a blank.",
+                              "type": "string"
+                            },
+                            "quality": {
+                              "description": "A nonblank quality flag indicates a failed check.",
+                              "type": "string"
+                            },
+                            "source": {
+                              "description": "Source code.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "value": {
+                          "description": "Value in the unit listed for this datatype in unitLabels.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["value"],
+                      "type": "object"
+                    },
+                    "SNWD": {
+                      "additionalProperties": false,
+                      "description": "Snow depth.",
+                      "properties": {
+                        "attributes": {
+                          "description": "Original comma-delimited GHCND attributes.",
+                          "type": "string"
+                        },
+                        "flags": {
+                          "additionalProperties": false,
+                          "description": "Decoded attribute slots, preserving explicit blanks.",
+                          "properties": {
+                            "measurement": {
+                              "description": "Measurement flag. T with zero means trace.",
+                              "type": "string"
+                            },
+                            "observationTime": {
+                              "description": "Local observation time as reported, including 2400 or a blank.",
+                              "type": "string"
+                            },
+                            "quality": {
+                              "description": "A nonblank quality flag indicates a failed check.",
+                              "type": "string"
+                            },
+                            "source": {
+                              "description": "Source code.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "value": {
+                          "description": "Value in the unit listed for this datatype in unitLabels.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["value"],
+                      "type": "object"
+                    },
+                    "TMAX": {
+                      "additionalProperties": false,
+                      "description": "Maximum temperature.",
+                      "properties": {
+                        "attributes": {
+                          "description": "Original comma-delimited GHCND attributes.",
+                          "type": "string"
+                        },
+                        "flags": {
+                          "additionalProperties": false,
+                          "description": "Decoded attribute slots, preserving explicit blanks.",
+                          "properties": {
+                            "measurement": {
+                              "description": "Measurement flag. T with zero means trace.",
+                              "type": "string"
+                            },
+                            "observationTime": {
+                              "description": "Local observation time as reported, including 2400 or a blank.",
+                              "type": "string"
+                            },
+                            "quality": {
+                              "description": "A nonblank quality flag indicates a failed check.",
+                              "type": "string"
+                            },
+                            "source": {
+                              "description": "Source code.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "value": {
+                          "description": "Value in the unit listed for this datatype in unitLabels.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["value"],
+                      "type": "object"
+                    },
+                    "TMIN": {
+                      "additionalProperties": false,
+                      "description": "Minimum temperature.",
+                      "properties": {
+                        "attributes": {
+                          "description": "Original comma-delimited GHCND attributes.",
+                          "type": "string"
+                        },
+                        "flags": {
+                          "additionalProperties": false,
+                          "description": "Decoded attribute slots, preserving explicit blanks.",
+                          "properties": {
+                            "measurement": {
+                              "description": "Measurement flag. T with zero means trace.",
+                              "type": "string"
+                            },
+                            "observationTime": {
+                              "description": "Local observation time as reported, including 2400 or a blank.",
+                              "type": "string"
+                            },
+                            "quality": {
+                              "description": "A nonblank quality flag indicates a failed check.",
+                              "type": "string"
+                            },
+                            "source": {
+                              "description": "Source code.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "value": {
+                          "description": "Value in the unit listed for this datatype in unitLabels.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["value"],
+                      "type": "object"
+                    },
+                    "date": {
+                      "description": "Station calendar date, YYYY-MM-DD.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["date"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "stationId": {
+                "description": "Bare GHCN-Daily station ID.",
+                "type": "string"
+              },
+              "table": {
+                "description": "SQL table containing every date, including those outside this page; present with canvas_id.",
+                "type": "string"
+              },
+              "totalCount": {
+                "description": "Dates in the complete series.",
+                "type": "number"
+              },
+              "unitLabels": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Measurement units by requested datatype, also applicable to SQL columns.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "units": {
+                "description": "Conversion applied by NCEI.",
+                "enum": ["native", "metric", "standard"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:4cd5f8b9353cd82583ec2cd90ad7308dfc911b1762bd4c43c3544d6e70bf1d09"
+        },
+        {
+          "name": "noaa_climate_get_normals",
+          "title": "Get NOAA 1991–2020 Climate Normals",
+          "description": "Fetch one station's 1991–2020 U.S. Climate Normals, NOAA's current 30-year baseline, for comparing an observed day, month, season, or year against normal. Covers monthly, daily, hourly, and annual/seasonal normals of temperature, precipitation, snowfall, degree days, and the other NCEI normals elements, and needs no token. noaa_climate_fetch_data's NORMAL_* datasets are the superseded 1981–2010 normals. stationId is a GHCN-Daily ID such as USW00024233; about 15,600 stations carry monthly, daily, and annual/seasonal normals, about 470 (nearly all USW stations) hourly normals, and precipitation-only stations carry no temperature normals. Values stay in NCEI's native units — °F, inches, °F-days, hPa — and are never converted; a record carries its unit wherever that unit was verified. Each record carries NCEI's completeness flag and the years of data behind it: S is standard, while R, P, and E mark normals built from fewer years or estimated from neighboring stations. A -9999 value comes back as missing=true with no value. An unknown station and a station without normals both return no records.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datatypeId": {
+                "description": "Supply 1–1000 normals datatype IDs (1–50 with NOAA_CLAMP_LIMITS=false). IDs are trimmed, uppercased and deduplicated in order. Only the first 50 distinct IDs are queried. Request omittedDatatypeIds separately. Each must carry the granularity's prefix: MLY- for monthly; DLY-, MTD- (month-to-date), or YTD- (year-to-date) for daily; HLY- for hourly; ANN-, DJF-, MAM-, JJA-, or SON- for annualseasonal. Omitted, monthly reads MLY-TAVG-NORMAL, MLY-TMAX-NORMAL, MLY-TMIN-NORMAL, MLY-PRCP-NORMAL, and MLY-SNOW-NORMAL; annualseasonal the same five with ANN-; daily DLY-TAVG-NORMAL, DLY-TMAX-NORMAL, and DLY-TMIN-NORMAL; hourly HLY-TEMP-NORMAL and HLY-DEWP-NORMAL. NCEI's documentation for each product lists the rest — degree days such as MLY-HTDD-NORMAL, standard deviations, percentiles, and frost dates.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 1000,
+                "minItems": 1,
+                "type": "array"
+              },
+              "granularity": {
+                "description": "Which normals product to read: monthly (rows \"01\"–\"12\"), daily (rows \"01-01\"–\"12-31\", including \"02-29\"), hourly (rows \"01-01T00:00:00\"–\"12-31T23:00:00\" in local standard time; month required), or annualseasonal (one row with no date — the period is the datatype prefix: ANN annual, DJF/MAM/JJA/SON seasons).",
+                "enum": ["monthly", "daily", "hourly", "annualseasonal"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 100,
+                "description": "Maximum records per page; a record is one datatype on one row. Defaults to 100, which holds the monthly defaults (60 records) or one month of daily defaults (up to 93). Larger positive integers are clamped to 1000 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "month": {
+                "description": "Month 1–12. Required for hourly, which is read one month at a time (744 rows per datatype for January). Narrows daily to that month’s days — February includes 02-29 — and monthly to that month. Rejected for annualseasonal, which has no month axis.",
+                "maximum": 12,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first record to return. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "stationId": {
+                "description": "GHCN-Daily station to read, one per call (e.g., \"USW00024233\", Seattle-Tacoma International Airport). Find IDs with noaa_climate_find_stations; confirm one with noaa_climate_get_station. Trims surrounding whitespace, strips a GHCND: prefix (GHCND:USW00024233 → USW00024233), and uppercases an ID written all in lowercase. IDs are matched case-sensitively, so a mixed-case legacy ID such as US10adam002 is sent as written.",
+                "minLength": 1,
+                "pattern": "^\\s*(?:[Gg][Hh][Cc][Nn][Dd]:)?[A-Za-z]{2}[A-Za-z0-9_]{9}\\s*$",
+                "type": "string"
+              }
+            },
+            "required": ["granularity", "stationId"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["effectiveQuery", "granularity", "results", "station", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "The limit that was applied. Omitted otherwise.",
+                "type": "number"
+              },
+              "effectiveQuery": {
+                "description": "The NCEI dataset, station, datatypes, and month that were requested.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `validation_error`: A datatypeId lacks the granularity’s prefix, month is missing for hourly or given for annualseasonal, or the NCEI Access Data Service rejected a parameter. `service_unavailable`: The NCEI Access Data Service is unreachable, returned a server error other than a 504, or answered with something other than JSON rows. A 504 and a request that times out, the 45-second call deadline included, fail as Timeout with no declared reason instead. `rate_limited`: The NCEI Access Data Service throttled the request (HTTP 429). Other values are possible when a failure originates below the handler.",
+                        "examples": ["validation_error", "service_unavailable", "rate_limited"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when offset is past the end of a non-empty response — the page is empty but records exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "granularity": {
+                "description": "The normals product that was read.",
+                "enum": ["monthly", "daily", "hourly", "annualseasonal"],
+                "type": "string"
+              },
+              "notice": {
+                "description": "Guidance on station ID normalization, page and datatype limits, missing values and non-standard completeness on this page, queried datatypes no row carries, unlabeled units, no records, and paging. Omitted when none applies.",
+                "type": "string"
+              },
+              "omittedDatatypeIds": {
+                "description": "Distinct normalized IDs beyond the first 50, in request order. Omitted when all IDs were sent.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "results": {
+                "description": "Normals records ordered by date, then by requested datatype.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One datatype on one row.",
+                  "properties": {
+                    "completeness": {
+                      "description": "NCEI completeness flag: S standard (24 or more years), R representative (10 or more years, gaps filled from nearby stations), P provisional (10 or more years, gaps unfilled), E estimated from nearby stations (2 or more years). Omitted when blank.",
+                      "type": "string"
+                    },
+                    "datatype": {
+                      "description": "Normals datatype ID, e.g. MLY-TAVG-NORMAL.",
+                      "type": "string"
+                    },
+                    "date": {
+                      "description": "NCEI’s row key with no year: \"01\" monthly, \"01-31\" daily, \"01-01T00:00:00\" hourly in local standard time. Omitted for annualseasonal.",
+                      "type": "string"
+                    },
+                    "measurementFlag": {
+                      "description": "NCEI measurement flag: M missing, V year-round frost-freeze risk, X nonzero value rounded to zero, Y too few values to compute, Z computed value inconsistent with others. Omitted when blank.",
+                      "type": "string"
+                    },
+                    "missing": {
+                      "const": true,
+                      "description": "True when NCEI reports its -9999 special value — the normal is missing or could not be computed; value is omitted.",
+                      "type": "boolean"
+                    },
+                    "unit": {
+                      "description": "Native unit: °F for temperature and dew point normals, in for precipitation and snowfall normals (monthly, seasonal, annual, month-to-date, year-to-date), °F-days for base-65 heating and cooling degree days (monthly, daily, seasonal, and annual -HTDD-NORMAL and -CLDD-NORMAL), hPa for hourly sea-level pressure (HLY-PRES-NORMAL, HLY-PRES-10PCTL, HLY-PRES-90PCTL; NCEI’s documentation says inches of mercury, but the values are hPa). Omitted for every other datatype, degree days at other bases included; the notice links NCEI’s documentation for its unit.",
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "The normal in its native unit. Omitted when missing is true, and when NCEI writes the value as text (valueText).",
+                      "type": "number"
+                    },
+                    "valueText": {
+                      "description": "A value NCEI writes as text rather than a number: the MM/DD dates of the annual frost and freeze probability normals (ANN-TMIN-PRBFST-*, ANN-TMIN-PRBLST-*). Omitted otherwise.",
+                      "type": "string"
+                    },
+                    "years": {
+                      "description": "Years of data behind the value. Omitted when NCEI leaves it blank.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["datatype"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "shown": {
+                "description": "Records returned on this page. Omitted otherwise.",
+                "type": "number"
+              },
+              "station": {
+                "description": "The bare GHCN-Daily station ID that was read.",
+                "type": "string"
+              },
+              "totalCount": {
+                "description": "Records in the whole response, before offset and limit.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when more records exist beyond this page. Omitted otherwise.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c093024e6590e9a8f492307464644414ed5a8ee32340f86bcde3fe972cd7f0c2"
+        },
+        {
+          "name": "noaa_climate_get_station",
+          "title": "Get NOAA Climate Station",
+          "description": "Fetch full metadata for a single weather station by its ID (e.g., \"GHCND:USW00024233\", \"COOP:010008\"). Returns name, coordinates, elevation, and the full date range for which data is available. Use when you have a station ID from noaa_climate_find_stations and want its complete details, or to verify a station before querying data.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "stationId": {
+                "description": "Station ID to fetch (e.g., \"GHCND:USW00024233\", \"COOP:010008\"). Obtain from noaa_climate_find_stations. Trims surrounding whitespace, uppercases the namespace and all-lowercase IDs, and preserves mixed-case IDs as published. Accepts bare 11-character GHCN aliases (USW00024233 → GHCND:USW00024233) and other namespaced IDs.",
+                "minLength": 1,
+                "pattern": "^\\s*(?:[A-Za-z]{2}[A-Za-z0-9_]{9}|[^:\\s]+:[^\\s]+)\\s*$",
+                "type": "string"
+              }
+            },
+            "required": ["stationId"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["id", "name"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "datacoverage": {
+                "description": "Fractional data coverage (0–1). Omitted when not provided by the API.",
+                "type": "number"
+              },
+              "elevation": {
+                "description": "Station elevation. Unit depends on elevationUnit. Omitted when not provided.",
+                "type": "number"
+              },
+              "elevationUnit": {
+                "description": "Unit for elevation (e.g., \"Meters\"). Omitted when not provided.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `not_found`: Station ID format is valid but no station exists with that ID. `service_unavailable`: NOAA CDO API is unreachable or returning errors. `rate_limited`: NOAA CDO throttled the request — the configured token went over its rate limit. `upstream_auth_failed`: NOAA CDO rejected the API token this server is configured with. Other values are possible when a failure originates below the handler.",
+                        "examples": ["not_found", "service_unavailable", "rate_limited", "upstream_auth_failed"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "id": {
+                "description": "Station ID.",
+                "type": "string"
+              },
+              "latitude": {
+                "description": "Station latitude in decimal degrees. Omitted when not provided by the API.",
+                "type": "number"
+              },
+              "longitude": {
+                "description": "Station longitude in decimal degrees. Omitted when not provided by the API.",
+                "type": "number"
+              },
+              "maxdate": {
+                "description": "Latest date data is available at this station (YYYY-MM-DD). Omitted when not provided.",
+                "type": "string"
+              },
+              "mindate": {
+                "description": "Earliest date data is available at this station (YYYY-MM-DD). Omitted when not provided.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Station name.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Discloses station ID normalization when an alias was supplied.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:cea9b7f17ead5054e6136dcf9ad82ebcf235d906ff2604ff102f987ce5fbe3ae"
+        },
+        {
+          "name": "noaa_climate_list_data_categories",
+          "title": "List NOAA Climate Data Categories",
+          "description": "List data categories that group related data types — Temperature, Precipitation, Wind, Pressure, Sunshine, Sky cover, Weather Type, and more. Use to discover what types of measurements are available before calling noaa_climate_list_data_types. Optionally filter by dataset, location, station, or date range. There are 42 categories in total.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datasetId": {
+                "description": "Filter to categories available in this dataset (e.g., \"GHCND\", \"GSOM\"). Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "endDate": {
+                "description": "Filter to categories with data on or before this ISO date (YYYY-MM-DD). Optional.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Maximum number of results to return (1–1000). Defaults to 25. Larger positive integers are clamped to 1000 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "locationId": {
+                "description": "Filter to categories available at this location ID. Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first result to return for pagination. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sortField": {
+                "description": "Sort results by this field. Optional.",
+                "enum": ["id", "name"],
+                "type": "string"
+              },
+              "sortOrder": {
+                "description": "Sort direction. Optional; defaults to asc.",
+                "enum": ["asc", "desc"],
+                "type": "string"
+              },
+              "startDate": {
+                "description": "Filter to categories with data on or after this ISO date (YYYY-MM-DD). Optional.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "stationId": {
+                "description": "Filter to categories available at this station ID. Optional. Trims surrounding whitespace, uppercases the namespace and all-lowercase IDs, and preserves mixed-case IDs as published. Accepts bare 11-character GHCN aliases (USW00024233 → GHCND:USW00024233) and other namespaced IDs.",
+                "minLength": 1,
+                "pattern": "^\\s*(?:[A-Za-z]{2}[A-Za-z0-9_]{9}|[^:\\s]+:[^\\s]+)\\s*$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["results", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `service_unavailable`: NOAA CDO API is unreachable or returning errors. `rate_limited`: NOAA CDO throttled the request — the configured token went over its rate limit. `upstream_auth_failed`: NOAA CDO rejected the API token this server is configured with. `validation_error`: startDate is after endDate, or a filter parameter is not recognized by NOAA CDO (e.g., unknown datasetId). Other values are possible when a failure originates below the handler.",
+                        "examples": ["service_unavailable", "rate_limited", "upstream_auth_failed", "validation_error"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when the requested offset is past the end of a non-empty result set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "additionalProperties": false,
+                "description": "Pagination metadata. Present when the API returns it.",
+                "properties": {
+                  "resultset": {
+                    "additionalProperties": false,
+                    "description": "Pagination cursor fields for this response.",
+                    "properties": {
+                      "count": {
+                        "description": "Total number of matching categories.",
+                        "type": "number"
+                      },
+                      "limit": {
+                        "description": "Page size used for this response.",
+                        "type": "number"
+                      },
+                      "offset": {
+                        "description": "Zero-based starting index of this page, echoing the requested offset.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["count", "limit", "offset"],
+                    "type": "object"
+                  }
+                },
+                "required": ["resultset"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Station ID normalization, page-limit adjustment, and empty or exhausted-page guidance. Omitted when no guidance applies.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Matching data categories.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single data category entry.",
+                  "properties": {
+                    "id": {
+                      "description": "Data category ID (e.g., TEMP, PRCP, WIND).",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable category name.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["id", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total number of matching data categories before the page limit.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:e31e22b77370a21f8faad849a36c8d11f90b9709bb1ced2937b977cc5ad3f828"
+        },
+        {
+          "name": "noaa_climate_list_data_types",
+          "title": "List NOAA Climate Data Types",
+          "description": "List available data types (measurement labels like TMAX, TMIN, PRCP, SNOW) for a given dataset or category. Pass a datasetId to see what is measured in that dataset, or a datacategoryId (e.g., \"TEMP\") to see all temperature-related types. Hundreds of types exist across all datasets. Use this before calling noaa_climate_fetch_data when the data type IDs are unknown. Common GHCND types: TMAX (max temperature), TMIN (min temperature), PRCP (precipitation), SNOW (snowfall), SNWD (snow depth), AWND (average wind speed).",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datacategoryId": {
+                "description": "Filter to data types in this category (e.g., \"TEMP\" for temperature types, \"PRCP\" for precipitation). Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "datasetId": {
+                "description": "Filter to data types available in this dataset (e.g., \"GHCND\", \"GSOM\"). Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "endDate": {
+                "description": "Filter to data types with data on or before this ISO date (YYYY-MM-DD). Optional.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Maximum number of results to return (1–1000). Defaults to 25. Larger positive integers are clamped to 1000 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "locationId": {
+                "description": "Filter to data types available at this location ID. Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first result to return for pagination. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sortField": {
+                "description": "Sort results by this field. Optional.",
+                "enum": ["id", "name", "mindate", "maxdate", "datacoverage"],
+                "type": "string"
+              },
+              "sortOrder": {
+                "description": "Sort direction. Optional; defaults to asc.",
+                "enum": ["asc", "desc"],
+                "type": "string"
+              },
+              "startDate": {
+                "description": "Filter to data types with data on or after this ISO date (YYYY-MM-DD). Optional.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "stationId": {
+                "description": "Filter to data types available at this station ID. Optional. Trims surrounding whitespace, uppercases the namespace and all-lowercase IDs, and preserves mixed-case IDs as published. Accepts bare 11-character GHCN aliases (USW00024233 → GHCND:USW00024233) and other namespaced IDs.",
+                "minLength": 1,
+                "pattern": "^\\s*(?:[A-Za-z]{2}[A-Za-z0-9_]{9}|[^:\\s]+:[^\\s]+)\\s*$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["results", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `service_unavailable`: NOAA CDO API is unreachable or returning errors. `rate_limited`: NOAA CDO throttled the request — the configured token went over its rate limit. `upstream_auth_failed`: NOAA CDO rejected the API token this server is configured with. `validation_error`: startDate is after endDate, or a filter parameter is not recognized by NOAA CDO (e.g., unknown datacategoryId or datasetId). Other values are possible when a failure originates below the handler.",
+                        "examples": ["service_unavailable", "rate_limited", "upstream_auth_failed", "validation_error"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when the requested offset is past the end of a non-empty result set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "additionalProperties": false,
+                "description": "Pagination metadata. Present when the API returns it.",
+                "properties": {
+                  "resultset": {
+                    "additionalProperties": false,
+                    "description": "Pagination cursor fields for this response.",
+                    "properties": {
+                      "count": {
+                        "description": "Total number of matching data types.",
+                        "type": "number"
+                      },
+                      "limit": {
+                        "description": "Page size used for this response.",
+                        "type": "number"
+                      },
+                      "offset": {
+                        "description": "Zero-based starting index of this page, echoing the requested offset.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["count", "limit", "offset"],
+                    "type": "object"
+                  }
+                },
+                "required": ["resultset"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Station ID normalization, page-limit adjustment, and empty or exhausted-page guidance. Omitted when no guidance applies.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Matching data types.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single data type entry.",
+                  "properties": {
+                    "datacoverage": {
+                      "description": "Fractional data coverage (0–1). Omitted when not provided by the API.",
+                      "type": "number"
+                    },
+                    "id": {
+                      "description": "Data type ID (e.g., TMAX, TMIN, PRCP).",
+                      "type": "string"
+                    },
+                    "maxdate": {
+                      "description": "Latest date this data type is available (YYYY-MM-DD). Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "mindate": {
+                      "description": "Earliest date this data type is available (YYYY-MM-DD). Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable data type name.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["id", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total number of matching data types before the page limit.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:8ebd1735ee29b8d49acbfef68c6729d36ef691493f351402a7d00de1107fec94"
+        },
+        {
+          "name": "noaa_climate_list_datasets",
+          "title": "List NOAA Climate Datasets",
+          "description": "List available NOAA CDO datasets with their IDs, names, and temporal coverage. Returns all ~11 datasets by default (no required parameters). Optionally filter to datasets that contain a specific data type, cover a location or station, or overlap a date range. Common datasets: GHCND (daily observations, 1763–present), GSOM (monthly summaries), GSOY (annual summaries), NORMAL_DLY/MLY/ANN/HLY (the superseded 1981–2010 normals; noaa_climate_get_normals serves the current 1991–2020 normals). Use this first to discover available datasets before calling noaa_climate_fetch_data.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datatypeId": {
+                "description": "Filter to datasets containing these data type IDs (e.g., [\"TMAX\", \"PRCP\"]). Optional.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "endDate": {
+                "description": "Optional inclusive upper bound. Dataset mindate must be on or before this UTC calendar day. Times determine interval order only. Applied locally before pagination.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Maximum number of results to return (1–1000). Defaults to 25. Larger positive integers are clamped to 1000 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "locationId": {
+                "description": "Filter to datasets covering this location ID (e.g., \"FIPS:37\" for NC). Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first result to return for pagination. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sortField": {
+                "description": "Sort results by this field. Optional.",
+                "enum": ["id", "name", "mindate", "maxdate", "datacoverage"],
+                "type": "string"
+              },
+              "sortOrder": {
+                "description": "Sort direction. Optional; defaults to asc.",
+                "enum": ["asc", "desc"],
+                "type": "string"
+              },
+              "startDate": {
+                "description": "Optional inclusive lower bound. Dataset maxdate must be on or after this UTC calendar day. Times determine interval order only. Applied locally to the complete matching catalog before pagination.",
+                "pattern": "^(?:\\d{4}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\\d|3[01])|\\d{4}-(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\\d|3[01])(?:T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?)?)$",
+                "type": "string"
+              },
+              "stationId": {
+                "description": "Filter to datasets covering this station ID (e.g., \"GHCND:USW00024233\"). Optional. Trims surrounding whitespace, uppercases the namespace and all-lowercase IDs, and preserves mixed-case IDs as published. Accepts bare 11-character GHCN aliases (USW00024233 → GHCND:USW00024233) and other namespaced IDs.",
+                "minLength": 1,
+                "pattern": "^\\s*(?:[A-Za-z]{2}[A-Za-z0-9_]{9}|[^:\\s]+:[^\\s]+)\\s*$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["results", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `service_unavailable`: NOAA CDO API is unreachable or returning errors. `rate_limited`: NOAA CDO throttled the request — the configured token went over its rate limit. `upstream_auth_failed`: NOAA CDO rejected the API token this server is configured with. `validation_error`: Bad date format, startDate after endDate, or unrecognized filter ID. Other values are possible when a failure originates below the handler.",
+                        "examples": ["service_unavailable", "rate_limited", "upstream_auth_failed", "validation_error"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when the requested offset is past the end of a non-empty result set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "additionalProperties": false,
+                "description": "Pagination metadata. Synthesized for date-filtered views; otherwise present when the API returns it.",
+                "properties": {
+                  "resultset": {
+                    "additionalProperties": false,
+                    "description": "Pagination cursor fields for this response.",
+                    "properties": {
+                      "count": {
+                        "description": "Total number of matching datasets.",
+                        "type": "number"
+                      },
+                      "limit": {
+                        "description": "Page size used for this response.",
+                        "type": "number"
+                      },
+                      "offset": {
+                        "description": "Zero-based starting index of this page, echoing the requested offset.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["count", "limit", "offset"],
+                    "type": "object"
+                  }
+                },
+                "required": ["resultset"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Station ID normalization, page-limit adjustment, and empty or exhausted-page guidance. Omitted when no guidance applies.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Matching datasets.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single CDO dataset entry.",
+                  "properties": {
+                    "datacoverage": {
+                      "description": "Fractional data coverage (0–1). Higher is more complete.",
+                      "type": "number"
+                    },
+                    "id": {
+                      "description": "Dataset ID (e.g., GHCND, GSOM, GSOY).",
+                      "type": "string"
+                    },
+                    "maxdate": {
+                      "description": "Latest date available in the dataset (YYYY-MM-DD).",
+                      "type": "string"
+                    },
+                    "mindate": {
+                      "description": "Earliest date available in the dataset (YYYY-MM-DD).",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable dataset name.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["datacoverage", "id", "maxdate", "mindate", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total number of matching datasets before the page limit.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1886413d4a9a7fa33a099dc3833ae0cff825b6270c7207ff8d296216f733ddbf"
+        },
+        {
+          "name": "noaa_climate_list_location_categories",
+          "title": "List NOAA Climate Location Categories",
+          "description": "List the location categories that scope noaa_climate_find_locations — CITY, CLIM_DIV, CLIM_REG, CNTRY, CNTY, HYD_ACC, HYD_CAT, HYD_REG, HYD_SUB, ST, US_TERR, and ZIP. Call this first when you do not know which locationCategoryId to pass, including the hydrological categories needed to reach a basin or region. There are 12 categories in total. This endpoint takes pagination and sort only — NOAA CDO ignores dataset, location, station, and date filters here, so none are offered.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 25,
+                "description": "Maximum number of results to return (1–1000). Defaults to 25. Larger positive integers are clamped to 1000 with a notice unless NOAA_CLAMP_LIMITS=false.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first result to return for pagination. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sortField": {
+                "description": "Sort results by this field. Optional.",
+                "enum": ["id", "name"],
+                "type": "string"
+              },
+              "sortOrder": {
+                "description": "Sort direction. Optional; defaults to asc.",
+                "enum": ["asc", "desc"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["results", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `service_unavailable`: NOAA CDO API is unreachable or returning errors. `rate_limited`: NOAA CDO throttled the request — the configured token went over its rate limit. `upstream_auth_failed`: NOAA CDO rejected the API token this server is configured with. `validation_error`: A pagination or sort parameter is not recognized by the NOAA CDO API. Other values are possible when a failure originates below the handler.",
+                        "examples": ["service_unavailable", "rate_limited", "upstream_auth_failed", "validation_error"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exhausted": {
+                "description": "True when the requested offset is past the end of a non-empty result set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "metadata": {
+                "additionalProperties": false,
+                "description": "Pagination metadata. Present when the API returns it.",
+                "properties": {
+                  "resultset": {
+                    "additionalProperties": false,
+                    "description": "Pagination cursor fields for this response.",
+                    "properties": {
+                      "count": {
+                        "description": "Total number of matching location categories.",
+                        "type": "number"
+                      },
+                      "limit": {
+                        "description": "Page size used for this response.",
+                        "type": "number"
+                      },
+                      "offset": {
+                        "description": "Zero-based starting index of this page, echoing the requested offset.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["count", "limit", "offset"],
+                    "type": "object"
+                  }
+                },
+                "required": ["resultset"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Page-limit adjustment and empty or exhausted-page guidance. Omitted when no guidance applies.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Matching location categories.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single location category entry.",
+                  "properties": {
+                    "id": {
+                      "description": "Location category ID, passed as locationCategoryId to noaa_climate_find_locations (e.g., CITY, ST, HYD_REG).",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable category name.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["id", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total number of location categories before the page limit.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:151ba0694370f4fb11e7a58f7445060cfccdcafc938342ad5b52a16b3029f233"
+        },
+        {
+          "name": "noaa_climate_search_storm_events",
+          "title": "Search NOAA Storm Events",
+          "description": "Search the NCEI Storm Events Database for one calendar year — tornadoes, hail, floods, hurricanes, winter storms, heat, and every other NWS Storm Data event type, with magnitude, direct and indirect casualties, property and crop damage, and narratives. This corpus carries discrete severe-weather events rather than CDO station observations, needs no token, and publishes one bulk file per year, so year is required. Filter by episodeId from a returned event, state (full NCEI name such as \"FLORIDA\", not \"FL\"), countyFips (five-digit county FIPS such as \"53043\", county rows only), eventType (exact NWS label such as \"Tornado\", \"Flash Flood\", or \"Hurricane (Typhoon)\", case-insensitive), begin month, inclusive local-calendar startDate/endDate overlap, minDamageInUsd, and minTorFScale for a minimum recorded tornado F/EF grade. County rows outside Alaska and the territories carry cdoLocationId (e.g. \"FIPS:53043\"), the locationId noaa_climate_find_stations and noaa_climate_fetch_data take; events also carry stateFips and czFips codes, the NWS forecast office (wfo), beginLocation, and end coordinates when NCEI filled them. Date bounds exclude missing, invalid, or reversed source spans before damage accounting, totals, and paging; cross-year bounds still search only the selected year export. Damage retains its raw magnitude-suffixed cell and parsed dollar amount; unreported figures are omitted, and minDamageInUsd discloses how many unknown figures it excluded. Events reference distinct page-local episodeNarratives by episodeNarrativeRef; eventNarrative stays on each event, and rendered narratives preserve literal source text. Optional local ISO beginDate/endDate values can feed CDO date filters; raw NCEI date-time and timezone remain available. Source row order, limit/offset pagination, and filtered totalCount are preserved; appliedDateRange echoes supplied bounds.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "countyFips": {
+                "description": "Filter to one county by its five-digit Census FIPS code, state then county (e.g. \"53043\" for Lincoln County, WA), or by a returned cdoLocationId (\"FIPS:53043\"). Surrounding whitespace is trimmed; leading zeros are significant. Matches exactly the events whose cdoLocationId it names, so county rows outside Alaska and the territories only: an event NCEI filed under a forecast or marine zone never matches. Optional.",
+                "pattern": "^\\s*(?:FIPS:)?\\d{5}\\s*$",
+                "type": "string"
+              },
+              "endDate": {
+                "description": "Inclusive local-calendar upper bound (YYYY-MM-DD): an event must begin on or before this date. Rows without both valid ordered endpoints are excluded. Cross-year intervals are allowed; only year selects the export.",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                "type": "string"
+              },
+              "episodeId": {
+                "description": "Exact EPISODE_ID from a returned event. Surrounding whitespace is trimmed; blank means no filter. Leading zeros are significant. Keep year supplied.",
+                "pattern": "^\\s*(?:\\d+\\s*)?$",
+                "type": "string"
+              },
+              "eventType": {
+                "description": "Exact NWS label (e.g. \"Tornado\", \"Hail\", \"Flash Flood\", \"Hurricane (Typhoon)\") ignoring case, accents, quote and dash variants, and extra whitespace. A miss suggests labels present in that year. Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "limit": {
+                "default": 10,
+                "description": "Maximum events per page (1–100, default 10). Oversized positive integers are clamped to 100 with a notice; NOAA_CLAMP_LIMITS=false restores rejection above 100.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "minDamageInUsd": {
+                "description": "Filter to events whose property damage parses to at least this many dollars. Excludes every row whose damage NCEI did not report — about a fifth of a recent year — since an unreported figure cannot be shown to clear the threshold. Optional.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "minTorFScale": {
+                "description": "Select only tornadoes with a recorded Fujita (F) or Enhanced Fujita (EF) grade at or above this integer. Blank, EFU, and unrecognized ratings are excluded even at 0. Omit eventType or use Tornado.",
+                "maximum": 5,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "month": {
+                "description": "Filter to events whose begin date falls in this month (1–12). Optional.",
+                "maximum": 12,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first matching event to return. Defaults to 0.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "startDate": {
+                "description": "Inclusive local-calendar lower bound (YYYY-MM-DD): an event must end on or after this date. Rows without both valid ordered endpoints are excluded. Only the selected year export is searched.",
+                "format": "date",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                "type": "string"
+              },
+              "state": {
+                "description": "Full state or territory name (e.g. \"FLORIDA\", \"PUERTO RICO\"). Exact match ignoring case, accents, quote and dash variants, and extra whitespace. Postal codes like \"FL\" match nothing. Optional.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "year": {
+                "description": "Calendar year to search (1950 through the current partial year). Required — NCEI publishes one file per year, so an unscoped search would download every year back to 1950.",
+                "maximum": 9007199254740991,
+                "minimum": 1950,
+                "type": "integer"
+              }
+            },
+            "required": ["year"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["episodeNarratives", "events", "sourceFile", "totalCount", "year"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "appliedDateRange": {
+                "additionalProperties": false,
+                "description": "The applied inclusive local-calendar overlap interval. Omitted when neither bound was supplied; year still selects one export.",
+                "properties": {
+                  "endDate": {
+                    "description": "Inclusive upper overlap bound supplied by the caller.",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
+                  },
+                  "startDate": {
+                    "description": "Inclusive lower overlap bound supplied by the caller.",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "cap": {
+                "description": "The limit that was applied. Omitted otherwise.",
+                "type": "number"
+              },
+              "episodeNarratives": {
+                "description": "Each distinct episode narrative on this page, once; referenced by events[].episodeNarrativeRef.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One distinct episode narrative on this page.",
+                  "properties": {
+                    "ref": {
+                      "description": "Page-local narrative reference, e.g. n1.",
+                      "type": "string"
+                    },
+                    "text": {
+                      "description": "Distinct nonblank episode narrative text, preserved from the service.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["ref", "text"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `validation_error`: state or eventType is blank after normalization. `invalid_tornado_filter`: minTorFScale is combined with an explicit non-Tornado eventType. `invalid_date_range`: startDate is later than endDate. `year_unavailable`: The NCEI directory listing has no details file for the requested year. `service_unavailable`: The NCEI bulk file server would not hand back a usable file: the directory index is unreachable or carried no details files, the year bundle it names is gone, or the downloaded bundle did not decompress. `malformed_export`: The year decompressed but is not the expected table — required columns are missing, or the file carried no rows. Other values are possible when a failure originates below the handler.",
+                        "examples": ["validation_error", "invalid_tornado_filter", "invalid_date_range", "year_unavailable", "service_unavailable", "malformed_export"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "events": {
+                "description": "Matching events for the requested page, in the source file’s own row order.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single storm event.",
+                  "properties": {
+                    "beginDate": {
+                      "description": "Local ISO calendar start date (YYYY-MM-DD), usable with CDO date filters. Omitted when source components are missing or invalid.",
+                      "type": "string"
+                    },
+                    "beginDateTime": {
+                      "description": "Event start as NCEI writes it, e.g. \"30-APR-24 20:33:00\".",
+                      "type": "string"
+                    },
+                    "beginLatitude": {
+                      "description": "Latitude of the event start in decimal degrees. Omitted when absent.",
+                      "type": "number"
+                    },
+                    "beginLocation": {
+                      "description": "The reference place, usually a town, that NWS measures the event start from. The start usually lies some distance and direction from it, so it is not the start point; beginLatitude/beginLongitude locate the start. Omitted when blank.",
+                      "type": "string"
+                    },
+                    "beginLongitude": {
+                      "description": "Longitude of the event start in decimal degrees. Omitted when absent.",
+                      "type": "number"
+                    },
+                    "cdoLocationId": {
+                      "description": "CDO county location ID composed from stateFips and czFips, e.g. \"FIPS:53043\": pass it as locationId to noaa_climate_find_stations or noaa_climate_fetch_data, or as countyFips here. Present only on county rows in DC and every state but Alaska. Zone and marine rows, Alaska (whose county rows carry NWS zone numbers), and the territories carry none. CDO’s county catalog can lag Census changes (the export writes Oglala Lakota County, SD as 46102, which CDO still lists as Shannon County, 46113), so when it returns no stations, search stations by extent around the event coordinates.",
+                      "type": "string"
+                    },
+                    "countyOrZone": {
+                      "description": "County/parish, NWS forecast zone, or marine zone name. Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "countyOrZoneType": {
+                      "description": "What countyOrZone names: \"C\" county/parish, \"Z\" NWS forecast zone, \"M\" marine zone. Relayed as NCEI wrote it, so a stray value passes through unchanged. Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "czFips": {
+                      "description": "NCEI CZ_FIPS zero-padded to three digits: the county code on a county row (countyOrZoneType \"C\"), an NWS zone number on any other row. Omitted when blank.",
+                      "type": "string"
+                    },
+                    "damageCrops": {
+                      "additionalProperties": false,
+                      "description": "Crop damage. Omitted when NCEI reported no figure.",
+                      "properties": {
+                        "amountInUsd": {
+                          "description": "Dollar value parsed from raw. Omitted when the cell did not parse (the live files carry a few malformed cells such as a bare \"K\"); the raw text is still returned.",
+                          "type": "number"
+                        },
+                        "raw": {
+                          "description": "The upstream cell verbatim, e.g. \"0.00K\", \"1.20M\", \"1.00B\" — never rewritten.",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["raw"],
+                      "type": "object"
+                    },
+                    "damageProperty": {
+                      "additionalProperties": false,
+                      "description": "Property damage. Omitted when NCEI reported no figure.",
+                      "properties": {
+                        "amountInUsd": {
+                          "description": "Dollar value parsed from raw. Omitted when the cell did not parse (the live files carry a few malformed cells such as a bare \"K\"); the raw text is still returned.",
+                          "type": "number"
+                        },
+                        "raw": {
+                          "description": "The upstream cell verbatim, e.g. \"0.00K\", \"1.20M\", \"1.00B\" — never rewritten.",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["raw"],
+                      "type": "object"
+                    },
+                    "deathsDirect": {
+                      "description": "Deaths caused directly by the event. Omitted when not reported.",
+                      "type": "number"
+                    },
+                    "deathsIndirect": {
+                      "description": "Deaths indirectly attributed to the event. Omitted when not reported.",
+                      "type": "number"
+                    },
+                    "endDate": {
+                      "description": "Local ISO calendar end date (YYYY-MM-DD). Omitted when source components are missing or invalid; not a UTC conversion.",
+                      "type": "string"
+                    },
+                    "endDateTime": {
+                      "description": "Event end. Omitted when not provided.",
+                      "type": "string"
+                    },
+                    "endLatitude": {
+                      "description": "Latitude of the event end in decimal degrees: a tornado’s track end, and the begin point again on most other events. Omitted when absent.",
+                      "type": "number"
+                    },
+                    "endLongitude": {
+                      "description": "Longitude of the event end in decimal degrees: a tornado’s track end, and the begin point again on most other events. Omitted when absent.",
+                      "type": "number"
+                    },
+                    "episodeId": {
+                      "description": "NCEI EPISODE_ID grouping events from one storm system. Omitted for pre-1996 records, which carry no episode.",
+                      "type": "string"
+                    },
+                    "episodeNarrativeRef": {
+                      "description": "Reference to this page’s episodeNarratives text. Omitted when no narrative was reported.",
+                      "type": "string"
+                    },
+                    "eventId": {
+                      "description": "NCEI EVENT_ID — unique within the Storm Events corpus.",
+                      "type": "string"
+                    },
+                    "eventNarrative": {
+                      "description": "Narrative for this individual event. Omitted when absent.",
+                      "type": "string"
+                    },
+                    "eventType": {
+                      "description": "NWS event type label, e.g. \"Tornado\", \"Hail\".",
+                      "type": "string"
+                    },
+                    "floodCause": {
+                      "description": "Reported flood cause, e.g. \"Heavy Rain\". Omitted for non-flood events.",
+                      "type": "string"
+                    },
+                    "injuriesDirect": {
+                      "description": "Injuries caused directly by the event. Omitted when not reported.",
+                      "type": "number"
+                    },
+                    "injuriesIndirect": {
+                      "description": "Injuries indirectly attributed to the event. Omitted when not reported.",
+                      "type": "number"
+                    },
+                    "magnitude": {
+                      "description": "Wind speed in knots or hail size in inches, depending on the event type — NCEI populates it only for wind and hail events. Omitted otherwise.",
+                      "type": "number"
+                    },
+                    "magnitudeType": {
+                      "description": "How a wind magnitude was determined: \"EG\" estimated gust, \"ES\" estimated sustained, \"MG\" measured gust, \"MS\" measured sustained. Omitted for non-wind events.",
+                      "type": "string"
+                    },
+                    "source": {
+                      "description": "Who reported the event, e.g. \"ASOS\", \"Trained Spotter\". Omitted when absent.",
+                      "type": "string"
+                    },
+                    "state": {
+                      "description": "Full upper-case state or territory name, e.g. \"FLORIDA\".",
+                      "type": "string"
+                    },
+                    "stateFips": {
+                      "description": "NCEI STATE_FIPS zero-padded to two digits, e.g. \"53\". A Census state code for the 50 states and DC; NCEI writes territories as 96–99 (Puerto Rico is 99) and marine areas as 81–95. Omitted when blank.",
+                      "type": "string"
+                    },
+                    "timezone": {
+                      "description": "Local time zone of the date fields, e.g. \"CST-6\". Omitted when absent.",
+                      "type": "string"
+                    },
+                    "torFScale": {
+                      "description": "Tornado intensity — Enhanced Fujita (\"EF1\", or \"EFU\" when unrated) from 2007 on, original Fujita (\"F3\") before that. Omitted for non-tornado events.",
+                      "type": "string"
+                    },
+                    "torLengthInMiles": {
+                      "description": "Tornado track length in miles. Omitted for non-tornado events.",
+                      "type": "number"
+                    },
+                    "torWidthInYards": {
+                      "description": "Tornado track width in yards. Omitted for non-tornado events.",
+                      "type": "number"
+                    },
+                    "wfo": {
+                      "description": "NWS Weather Forecast Office whose warning area the event occurred in, e.g. \"OTX\". Omitted when blank.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["beginDateTime", "eventId", "eventType", "state"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "excludedUnknownDamage": {
+                "description": "Rows that satisfied every other filter but were dropped by minDamageInUsd because NCEI reported no property-damage figure for them. Omitted when minDamageInUsd was not supplied.",
+                "type": "number"
+              },
+              "exhausted": {
+                "description": "True when offset is past the end of a non-empty match set — the page is empty but matches exist. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "notice": {
+                "description": "Clamp disclosure and guidance for truncation, no matches, or exhausted pages. Omitted when none applies.",
+                "type": "string"
+              },
+              "scannedRowCount": {
+                "description": "Rows read from the source file, matched or not. Omitted when unavailable.",
+                "type": "number"
+              },
+              "shown": {
+                "description": "Events returned on this page. Omitted otherwise.",
+                "type": "number"
+              },
+              "sourceFile": {
+                "description": "The exact NCEI file this page was read from, including its `_c<publishDate>` suffix — the suffix changes whenever NCEI republishes a year.",
+                "type": "string"
+              },
+              "totalCount": {
+                "description": "Events matching every filter across the whole year, before offset and limit.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when more matches exist beyond this page. Omitted otherwise.",
+                "type": "boolean"
+              },
+              "year": {
+                "description": "The calendar year searched.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0557bfbe5c0aea22f484ffdcc0e0435658043266df0947119a4596475cf74501"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "noaa://datasets",
+          "name": "NOAA Climate Datasets",
+          "title": "NOAA Climate Datasets",
+          "description": "All available NOAA CDO datasets with IDs, names, and temporal coverage. Use as injectable context to orient an agent on which datasets exist before querying data. Returns a small stable list (~11–13 datasets). Equivalent to calling noaa_climate_list_datasets with no filters and a high limit. Its NORMAL_* entries are the superseded 1981–2010 normals; noaa_climate_get_normals serves the current 1991–2020 normals.",
+          "mimeType": "application/json",
+          "digest": "sha256:b4a731bafb3dff7c60a4a36a2e2d38fb48bc36f340ade73300ead790d582425b"
+        },
+        {
+          "uri": "skill://noaa-climate-guide/SKILL.md",
+          "name": "noaa-climate-guide",
+          "description": "Use noaa_climate_* tools for historical climate comparisons, coverage checks, and connecting storm events to station observations. Resolve identifiers across corpora and check missing data, quality flags, baselines, and cost scope before drawing conclusions.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:a01b742ff94550af96424ee3a965eafc9e377021c548f61060e7db4506a6ad01"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "noaa://stations/{stationId}",
+          "name": "NOAA Climate Station",
+          "title": "NOAA Climate Station",
+          "description": "Station metadata by ID — name, coordinates, elevation, and the full date range for which data is available. Mirrors noaa_climate_get_station as an injectable resource. URI format: noaa://stations/GHCND:USW00024233.",
+          "mimeType": "application/json",
+          "digest": "sha256:5906183e147ca172cebd977cba8097ebb79badf6e6c0b0495b79085bcab07884"
+        },
+        {
+          "uriTemplate": "skill://{+path}",
+          "name": "io.modelcontextprotocol/skills",
+          "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
+        }
+      ],
+      "digest": "sha256:1faf35522900b97f850c88cf4c66fbefd07928f0ed26e263653f9ff875156791"
+    }
+  }
+}

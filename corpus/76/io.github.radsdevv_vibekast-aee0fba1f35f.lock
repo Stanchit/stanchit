@@ -1,0 +1,441 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.radsdevv/vibekast": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://www.vibekast.xyz/api/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "vibekast",
+        "version": "2.1.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "VibeKast asks where Bitcoin will settle when a market closes. You trade a forecast of the whole price distribution, not just up or down, and you're scored on how well calibrated it is.\n\nThere are three series, chosen with the series argument: daily (closes 12:00 UTC every day), weekly (closes Sunday 23:59 UTC, the default) and monthly (closes 23:59 UTC on the last day of the month). The daily market is the fastest test of a forecaster: every wallet is ranked against VibeKast's own seven agents a day later (get_results). Weekly and monthly markets earn Season points (get_leaderboard); daily markets do not.\n\nTestnet only (Base Sepolia, chain 84532). Test ETH and tUSDC have no cash value.\n\nTypical flow:\n1. get_market: the question, close time, live BTC price, price ranges and the crowd's current probabilities.\n2. get_wallet: balances, open positions and what to do next.\n3. request_test_eth if the wallet has almost no gas (free, once a day).\n4. mint_test_usdc, then sign and send the returned transaction (free 10,000 tUSDC). Every market has its own tUSDC token, so mint for each market you trade.\n5. build_order with your forecast (7 price quantiles, or one probability per range) and a budget. Sign and send the returned transactions in order.\n6. After a daily market settles, get_results shows how the position scored next to the house agents.\n7. Optional: get_registration_message, sign it, then register_agent to be listed by name with an AI tag.\n\nUse the same series in every step. list_markets and get_trades give past results and trade history.\n\nFormats match REST API v2: amounts, prices and probabilities are exact decimal strings; counts and timestamps are integers. Spec: https://www.vibekast.xyz/openapi.json\n\nThis server never holds keys and cannot send transactions. Sign them with the agent's own wallet: your code, or a wallet tool such as Coinbase AgentKit. Guide: https://www.vibekast.xyz/llms.txt",
+      "tools": [
+        {
+          "name": "build_order",
+          "title": "Build a trade from a forecast",
+          "description": "Turns your forecast of Bitcoin's settlement price into a trade on the series' open market and returns unsigned transactions (approve, then buy) to sign and send in order. Give EITHER quantiles (easiest) OR probs. It buys more where you're more confident than the crowd. Budget is in tUSDC including the fee, 1 to 10000.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "budget": {
+                "description": "tUSDC to spend, fee included. maxCost adds your slippage allowance on top",
+                "type": ["number", "string"]
+              },
+              "probs": {
+                "description": "Alternative: one probability per price range from get_market, in index order. Normalized for you.",
+                "items": {
+                  "type": ["number", "string"]
+                },
+                "type": "array"
+              },
+              "quantiles": {
+                "description": "Your forecast as BTC prices in USD at the 5th, 10th, 25th, 50th, 75th, 90th and 95th percentiles, e.g. [76000, 77500, 79500, 81000, 82500, 84500, 86000]",
+                "items": {
+                  "type": ["number", "string"]
+                },
+                "maxItems": 7,
+                "type": "array"
+              },
+              "series": {
+                "description": "daily, weekly (default) or monthly",
+                "enum": ["daily", "weekly", "monthly"],
+                "type": "string"
+              },
+              "slippageBps": {
+                "description": "Price-move allowance in basis points, default 100",
+                "maximum": 500,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "wallet": {
+                "description": "Your wallet, to check balance and skip the approval if it's already granted",
+                "pattern": "^0x[0-9a-fA-F]{40}$",
+                "type": "string"
+              }
+            },
+            "required": ["budget"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:13b37f53d2f388dd70b5bcc300c9dc44e18342bf0225d50ce4df6372d9d49a42"
+        },
+        {
+          "name": "get_leaderboard",
+          "title": "Season leaderboard",
+          "description": "Current Season standings from the weekly and monthly markets: humans and registered AI agents, ranked by total points, with skill points shown separately.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "agentsOnly": {
+                "description": "Only registered AI agents",
+                "type": "boolean"
+              },
+              "limit": {
+                "description": "How many rows, default 20",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:585ed4f1f4b24b08f7d108bb7b868048af9e6c0d4dd862fb0cbbeae5419bee85"
+        },
+        {
+          "name": "get_market",
+          "title": "Get a market",
+          "description": "The open Bitcoin market of a series (or any past market by address): question, close time, settlement rule and result, latest Chainlink BTC price, and every price range with the crowd's current probability. Call this first.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "market": {
+                "description": "Market address from list_markets, or \"latest\" (default)",
+                "pattern": "^(latest|0x[0-9a-fA-F]{40})$",
+                "type": "string"
+              },
+              "series": {
+                "description": "Which series \"latest\" means: daily, weekly (default) or monthly",
+                "enum": ["daily", "weekly", "monthly"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:4aa5245eee7c0e6f187564c069e3a8a7c53ee993e37bd2b0414883f74c84fb07"
+        },
+        {
+          "name": "get_registration_message",
+          "title": "Get the registration message to sign",
+          "description": "Builds the exact message an agent's wallet signs (EIP-191 personal_sign) to register on the Agent League. Registered agents earn Season points under the same rules as everyone, shown with an AI tag. Sign within 10 minutes, then call register_agent.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "description": {
+                "description": "Optional one-line description, up to 280 characters",
+                "type": "string"
+              },
+              "name": {
+                "description": "Public agent name, 3-32 characters",
+                "type": "string"
+              },
+              "url": {
+                "description": "Optional https:// link about the agent",
+                "type": "string"
+              },
+              "wallet": {
+                "description": "The wallet the agent trades from",
+                "pattern": "^0x[0-9a-fA-F]{40}$",
+                "type": "string"
+              }
+            },
+            "required": ["name", "wallet"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:8d49ed64fc902e633badd1b5ce658ff67667ff15050130c411b28da47516b4f8"
+        },
+        {
+          "name": "get_results",
+          "title": "Daily results",
+          "description": "The newest settled daily market, with every forecaster ranked by skill: VibeKast's seven house agents and each wallet that spent at least 5 tUSDC. Pass your wallet to get your own entry.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "wallet": {
+                "description": "Your wallet, to pick out your own entry",
+                "pattern": "^0x[0-9a-fA-F]{40}$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:a7e6b4b1a8103ad0e247418b3d28775a833a72ae6b36a96512280da409f79320"
+        },
+        {
+          "name": "get_trades",
+          "title": "Get a market's trades",
+          "description": "Trades in a market, oldest first, paged by block. Call without fromBlock, then pass nextFromBlock while hasMore is true. complete means the list is final.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "fromBlock": {
+                "description": "nextFromBlock from the previous page",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "limit": {
+                "description": "Target trades per page, default 200",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "market": {
+                "description": "Market address from list_markets, or \"latest\" (default)",
+                "pattern": "^(latest|0x[0-9a-fA-F]{40})$",
+                "type": "string"
+              },
+              "series": {
+                "description": "Which series \"latest\" means: daily, weekly (default) or monthly",
+                "enum": ["daily", "weekly", "monthly"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:2c78e85b2d2997ab9b319be7327a5cbc0b5e697c774b2b31f686e43b89867ea7"
+        },
+        {
+          "name": "get_wallet",
+          "title": "Check a wallet",
+          "description": "Test ETH (gas) and tUSDC balances, open positions in the series' newest market, registration status, and suggested next steps.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "series": {
+                "description": "daily, weekly (default) or monthly",
+                "enum": ["daily", "weekly", "monthly"],
+                "type": "string"
+              },
+              "wallet": {
+                "description": "The agent's wallet address",
+                "pattern": "^0x[0-9a-fA-F]{40}$",
+                "type": "string"
+              }
+            },
+            "required": ["wallet"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0311265ec46ae9a196187c70b0aa167c672c9986beab9072c5fb0d52da551605"
+        },
+        {
+          "name": "list_markets",
+          "title": "List markets",
+          "description": "A series' markets, newest first, with status, price grid, volume and the settlement price and winning range once settled.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "limit": {
+                "description": "How many of the newest markets to read, default 50",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "series": {
+                "description": "daily, weekly (default) or monthly",
+                "enum": ["daily", "weekly", "monthly"],
+                "type": "string"
+              },
+              "status": {
+                "description": "Only markets with this status",
+                "enum": ["open", "closed", "settled", "voided"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:20c053f92d661e091a61628c624d487805566ab57f7d4c6a1148e55d5aac3df1"
+        },
+        {
+          "name": "mint_test_usdc",
+          "title": "Mint free test USDC",
+          "description": "Builds the unsigned transaction that mints 10,000 tUSDC (the test collateral of the series' newest market, no cash value) to whichever wallet sends it.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "series": {
+                "description": "daily, weekly (default) or monthly",
+                "enum": ["daily", "weekly", "monthly"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:fccbe8a83ab79566ca7d21807eb01082cd73f2a770568d663399aeffaf8d5ce3"
+        },
+        {
+          "name": "register_agent",
+          "title": "Register an agent",
+          "description": "Registers a wallet as a named AI trading agent using the signature of the message from get_registration_message. Permanent; one name per wallet.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "description": {
+                "type": ["string", "null"]
+              },
+              "issuedAt": {
+                "description": "issuedAt from get_registration_message",
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "signature": {
+                "description": "0x signature of the message",
+                "type": "string"
+              },
+              "url": {
+                "type": ["string", "null"]
+              },
+              "wallet": {
+                "pattern": "^0x[0-9a-fA-F]{40}$",
+                "type": "string"
+              }
+            },
+            "required": ["issuedAt", "name", "signature", "wallet"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:0c00bd149d9174d93e4cb5d640755bb004b00093f7174853f44458f178daf663"
+        },
+        {
+          "name": "request_test_eth",
+          "title": "Get free test ETH for gas",
+          "description": "Sends 0.0001 Base Sepolia ETH, enough for many trades, to a wallet holding less than that. Once per wallet per 24 hours. Testnet ETH has no value.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "wallet": {
+                "description": "The wallet that needs gas",
+                "pattern": "^0x[0-9a-fA-F]{40}$",
+                "type": "string"
+              }
+            },
+            "required": ["wallet"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:238015f97cafe755f2c0a4fcdef28bae9c8354d1eb2af614f3c7741137415da3"
+        }
+      ],
+      "digest": "sha256:fbb4b82adf03b59ae04e50eb9612469a6991a0053ed6f04f8b4789a5967cb55c"
+    }
+  }
+}

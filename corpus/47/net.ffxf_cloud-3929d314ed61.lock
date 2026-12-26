@@ -1,0 +1,3449 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "net.ffxf/cloud": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://ffxf.net/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "ffxf",
+        "version": "1.23.4"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "FFxF rents KVM virtual machines in Montréal, Canada, through its public API.\n\n- Catalogue tools (list_regions, list_plans, list_images) need no key.\n- Everything else acts with the user's API key, within its scopes, quota and credit.\n  In CI, the bearer can instead be a short-lived OIDC token (GitHub Actions,\n  GitLab CI…) that the user bound to scopes at console → Account → OIDC. Such\n  a token lasts minutes (5 on GitHub): on invalid_oidc_token, request a fresh\n  one rather than retrying with the same.\n- Hourly machines draw on prepaid credit: an order needs the first 24 hours\n  covered, every hour started is owed. Monthly machines raise an invoice.\n- Always call estimate_vm before create_vm and show the price to the user.\n- Provisioning, reinstall and power changes are asynchronous: they return an\n  action; poll get_action until its status leaves \"running\".\n- destroy_vm and reinstall_vm erase the disk. Ask the user first, then pass the\n  machine's exact hostname as confirmation.\n- A machine's system disk can be made larger (the same disk, not a second\n  one): at creation with extra_disk_gb on create_vm, or later with\n  grow_vm_disk. Sizes and prices are under extra_disk in list_plans, 10 to\n  50 GB on top of the plan. A disk never shrinks: ask the user before growing\n  it, and show the price first (grow_vm_disk with dry_run). Growing does not\n  stop the machine; a Linux guest takes the space at its next restart.\n- Private networks (VPC) link machines through a second card, isolated from\n  other customers and not counted in bandwidth. create_vm takes vpc (with\n  vpc_ip to choose its private address, and private_only for a machine with\n  no public address); connect_vpc adds a\n  running machine without a restart.\n- Firewalls are reusable sets of rules attached to machines. A machine with at\n  least one firewall refuses any inbound traffic no inbound rule allows\n  (replies and the web console always get through); without one it accepts\n  everything. Rules are read in order and the first match wins: a rule allows\n  or denies, and a disabled rule (enabled: false) is kept but not applied.\n  Keep TCP 22 (or 3389 for Windows) open unless the user says otherwise, or\n  the agent loses SSH access to the machine.\n- Private networks stay open through a firewall unless one of the machine's\n  firewalls has private_network: true. Then inbound rules also cover traffic\n  from the VPC and from site-to-site VPN connections (load balancers that\n  target the machine stay allowed), and the rules of its other firewalls only\n  cover the public cards. If the agent reaches the machine over the private\n  network, open SSH from the VPC range before turning it on.\n- Outbound is free until a firewall of the machine has an enabled outbound\n  allow rule; then only what outbound rules allow goes out, plus DNS and the\n  private network. Outbound deny rules alone only block what they match.\n  No outbound rule applies to traffic to the private network (VPC, site-to-site\n  VPN): it always goes out. Adding the first outbound\n  rule can cut package installs and downloads: allow TCP 80 and 443 out too\n  unless the user wants them closed.\n- Traffic: every machine includes 1 TB of Internet traffic a month (inbound\n  plus outbound), whatever its billing; traffic carried by private networks\n  (between machines, or with managed databases) is never counted. get_vm\n  gives traffic.used_gb, limit_gb and period_ends_at, the end of the traffic\n  month. Beyond the allowance nothing is cut or slowed: the overage is billed\n  2 CAD per TB, pro rata, when the month ends, from credit if it covers it.\n- Load balancers spread traffic from their own public address across machines\n  of one private network, over TCP or HTTP(S), with Let's Encrypt certificates\n  handled for the user. Billed by the hour, or by the month or the year with\n  billing (show the price before creating one); the Internet traffic they\n  serve counts on the target machines. Build them in order: pool,\n  set_targets (machines must be in the load balancer's private network),\n  listener, then set_rules for hostname or path routing. An HTTPS hostname\n  only gets its certificate once its DNS points to the load balancer's ipv4 /\n  ipv6: tell the user which records to create. Changes are live within about\n  10 seconds (config_applied).\n- Managed databases (PostgreSQL, MySQL as Percona Server, MariaDB, and\n  Valkey, Redis-compatible) are in beta, open to every account. A database lives in a private network; machines on it reach it\n  at connection.host, TLS always on (PostgreSQL: sslmode=verify-full with\n  sslrootcert=system, libpq 16+; MySQL and MariaDB: ssl-mode=VERIFY_IDENTITY;\n  Valkey: rediss://). On MySQL and MariaDB, users and logical databases are\n  created through the tools, not in SQL; extensions are PostgreSQL only.\n  A user connects only to its databases (all of them, future ones included,\n  unless create_database_user or set_database_user_access names some), can\n  be read only, and has no access elsewhere: give each application its own\n  user limited to its logical database.\n  Valkey has no logical database (SELECT 0 to 15), its admin is default (a\n  client that only sends a password connects as it), server commands\n  (CONFIG SET, ACL, SAVE…) are refused, and update_database sets its\n  eviction_policy (allkeys-lru for a cache). Show the price\n  (get_database_options: hourly, monthly, yearly) before\n  create_database, billed by the hour unless billing is monthly or yearly; it is ready within minutes (status pending → active).\n  Passwords come only from get_database_credentials and create_database_user\n  (scope databases.write): hand them to the application through an\n  environment variable or a secret store, never into code, commits or logs.\n- delete_database erases the data, so ask the user first and pass the exact name.\n  Its backups stay 7 days, so restore_database can still bring it back.\n  restore_database (any minute of the restore window; Valkey: the last\n  hourly snapshot before it) and fork_database (instant copy) create a new\n  database, billed like any other. create_database_replica (every engine)\n  adds a read replica: one more database of the same size, billed like any\n  other, that follows its source and only serves reads (reports, heavy\n  SELECTs) on its own host; show the price first. Replication is\n  asynchronous (replica.lag_seconds). Users and logical databases are changed\n  on the source, never on the replica. promote_database_replica makes it an\n  independent, writable database for good: ask the user first. A database\n  with replicas cannot be resized or deleted. Valkey replicas need the\n  database's certificate (issued within minutes of its creation). High\n  availability (every engine; high_availability on create_database, or\n  set_database_high_availability later) keeps a standby on separate hardware\n  that takes over automatically, in about a minute, if the database goes\n  down: same id, host names, users and backups, applications only reconnect.\n  The standby is billed like the database, at the same period (hour, month\n  or year), so the price doubles: show it first. Enabled during a paid\n  month or year, the rest of that period is charged to the credit at once\n  (402 if it does not cover it); disabled during one, nothing is refunded. It is not a read replica and serves no queries.\n  Replication is asynchronous: the very last writes can be missing after a\n  failover. A database with high availability cannot be resized: turn it\n  off, resize, turn it back on. resize_database moves a database to a\n  larger size (one to two minutes of downtime, new rate from the next hour;\n  monthly or yearly: the difference, prorated, from credit; no way back): show the new price first. Public access\n  is off until set_database_public_access opens it, ideally with sources.\n- GitHub Actions runners are open to every account. The user installs the FFxF Runners GitHub app and links it\n  in the console (https://console.ffxf.net/servers/runners): linking goes\n  through GitHub in a browser, there is no tool for it. A workflow job then\n  sets runs-on to one label from get_runners (ffxf-2vcpu-ubuntu-2404, 4vcpu,\n  8vcpu), alone; private repositories only. Billed per\n  started job minute from the credit; list_runner_jobs says why a job waits\n  (credit, budget, vCPU cap) or was refused. actions/cache, setup-* caches and\n  buildx type=gha use a cache next to the runners with no workflow change,\n  billed per GB per month (get_runners shows it per repository). The Docker\n  cache (/var/lib/docker kept from a repository's last successful job) is\n  enabled per repository in the console.\n- Money is a decimal string with a currency code. Quote request_id when\n  something fails and the user contacts support.",
+      "tools": [
+        {
+          "name": "add_ssh_key",
+          "title": "Add an SSH key",
+          "description": "Saves a public key on the account so new machines can be reached without a password. Scope: sshkeys.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "name": {
+                "description": "Label to recognise the key by, e.g. laptop.",
+                "maxLength": 64,
+                "type": "string"
+              },
+              "public_key": {
+                "description": "OpenSSH public key, e.g. ssh-ed25519 AAAA… user@host.",
+                "maxLength": 8192,
+                "type": "string"
+              }
+            },
+            "required": ["name", "public_key"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:bcace7bc035833e543ead46e58ef407e12a10355602ec88042817fe093a73e13"
+        },
+        {
+          "name": "attach_firewall",
+          "title": "Attach a firewall to a machine",
+          "description": "From now on the machine refuses inbound traffic no rule of its firewalls opens; enforced within about ten seconds of the call. Up to 5 firewalls per machine, rules add up. Refused for a machine with no public address. Attaching again is harmless. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "firewall": {
+                "description": "Firewall id, as returned by list_firewalls or create_firewall.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["firewall", "vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:c2737f3bad4372c15ff4971c4cee8e5db909f02c4842f984fc9b38772346ea33"
+        },
+        {
+          "name": "backup_database",
+          "title": "Back up now",
+          "description": "Starts a differential backup within a minute, e.g. before a risky migration. Not available on a linked fork. Scope: backups.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:0824f12313f7dfa48e539867282d3e9d9b6964dc22dfa68d181c1e5b1cc0de82"
+        },
+        {
+          "name": "change_billing",
+          "title": "Move to monthly or yearly billing",
+          "description": "Moves a machine, database or load balancer to a longer billing period: hourly to monthly or yearly, monthly to yearly, never back (yearly stays yearly). Raises the invoice of the first period, paid from credit when the balance covers all of it (otherwise the invoice is returned to pay); the change happens at payment. From hourly, the period starts at payment; from monthly, the year starts when the month already paid ends, so nothing is lost and the open monthly renewal is cancelled. A promo code (coupon) takes money off that first period. Call it with dry_run first and show the price to the user. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "billing": {
+                "description": "The longer period. From hourly, monthly or yearly; from monthly, yearly only.",
+                "enum": ["monthly", "yearly"],
+                "type": "string"
+              },
+              "coupon": {
+                "description": "Promo code the user gave, taken off the first monthly or yearly period only; renewals are at full price. Needs billing monthly or yearly, and some codes are yearly only. Checked before anything is created: a refused code creates nothing (422).",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "dry_run": {
+                "description": "true prices the change (total, starts_at, renews_at, credit_covers) and changes nothing.",
+                "type": "boolean"
+              },
+              "id": {
+                "description": "Its id, from list_vms, list_databases or list_load_balancers.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "kind": {
+                "description": "What to move.",
+                "enum": ["vm", "database", "load_balancer"],
+                "type": "string"
+              },
+              "payment": {
+                "description": "credit (default) pays from the balance when it covers the whole period; manual always returns the invoice.",
+                "enum": ["credit", "manual"],
+                "type": "string"
+              }
+            },
+            "required": ["billing", "id", "kind"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:18d071e5d7113aa7e04eeaacc5867caf5fdf34ebe9bce29b35b7eff64ed958e4"
+        },
+        {
+          "name": "connect_vpc",
+          "title": "Connect a machine to a private network",
+          "description": "Hot-adds a card on the private network and sets its address in the system, without a restart. configuration: manual means the address must be set by hand in the guest. Connecting again returns the same address. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "ip": {
+                "description": "Address wanted in the range; default the next free one.",
+                "type": "string"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vpc": {
+                "description": "Private network id, as returned by list_vpcs or create_vpc.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vm", "vpc"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:60cb26a25ac2451e4c9d306ed62ec75054be911de6827c9753d683a0d9c19af0"
+        },
+        {
+          "name": "create_database",
+          "title": "Create a database",
+          "description": "Orders a managed database (PostgreSQL, MySQL, MariaDB or Valkey) in a private network, billed by the hour from now (the account needs 24 hours of credit), or by the month (730 hours) or the year (ten months) with billing; get_database_options gives each price. A monthly or yearly period comes out of credit if it covers it; otherwise billing.pending_invoice holds the invoice to pay and it stays hourly until then. A promo code (coupon) takes money off that first period. Ready within minutes (status pending → active), with the admin user ffxfadmin and the logical database defaultdb (Valkey: the admin default, no logical database). Retrying the same call is safe. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "billing": {
+                "description": "hourly (default), monthly (the price of 730 hours, paid in advance) or yearly (ten months). Ask the user; monthly or yearly needs credit or an invoice paid by the user.",
+                "enum": ["hourly", "monthly", "yearly"],
+                "type": "string"
+              },
+              "coupon": {
+                "description": "Promo code the user gave, taken off the first monthly or yearly period only; renewals are at full price. Needs billing monthly or yearly, and some codes are yearly only. Checked before anything is created: a refused code creates nothing (422).",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "engine": {
+                "description": "Default postgresql. mysql is Percona Server; valkey is Redis-compatible (key-value, in memory).",
+                "enum": ["postgresql", "mysql", "mariadb", "valkey"],
+                "type": "string"
+              },
+              "high_availability": {
+                "description": "Every engine. Orders the database with a standby on separate hardware that takes over automatically if it goes down. The standby is prepared right after the first backup and billed like the database, at the same period (the price doubles): by the hour from then on, or within the monthly or yearly price when billing is monthly or yearly. By the hour, the account needs 24 hours of both in credit. Default false.",
+                "type": "boolean"
+              },
+              "idempotency_key": {
+                "description": "Your own unique value per order. By default one is derived from the call.",
+                "maxLength": 255,
+                "type": "string"
+              },
+              "name": {
+                "description": "Display name of the database, 1 to 64 characters.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "size_gb": {
+                "description": "Memory in GB, one of the sizes of get_database_options for the region. Default: 1, or the source's size.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "version": {
+                "description": "Major version from get_database_options; that engine's `default` when omitted (not always the newest: PostgreSQL 18 while 19 is new).",
+                "type": "string"
+              },
+              "vpc": {
+                "description": "Private network the database joins (list_vpcs); the machines on it reach the database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["name", "vpc"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:feea09daf964abc6c1a8438e9d15c16e47795425e59b39b869e6de21291943be"
+        },
+        {
+          "name": "create_database_replica",
+          "title": "Add a read replica to a database",
+          "description": "Creates a NEW database, billed like any other of the same size, that follows this database continuously and only serves reads (PostgreSQL, MySQL, MariaDB or Valkey): point reports or heavy SELECT traffic at its own connection host. Same private network, same users, passwords and logical databases as its source (change them on the source); no backups of its own; placed on separate hardware whenever possible. Ready within minutes (status pending → active; replica.status seeding → streaming). Replication is asynchronous: replica.lag_seconds tells how far behind it is. The source needs one finished backup, takes at most 2 replicas, and cannot be resized or deleted while it has replicas. Valkey: refused until the source has its certificate (issued within minutes of its creation); its users and eviction policy are copied to the replica. MySQL and MariaDB: after a failover of the source, the replica copies itself again from the first backup of the new server (a few minutes without reads). Tell the user the price first (get_database_options). Retrying the same call is safe. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "The database to follow.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "idempotency_key": {
+                "description": "Your own unique value per order. By default one is derived from the call.",
+                "maxLength": 255,
+                "type": "string"
+              },
+              "name": {
+                "description": "Name of the replica.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["database", "name"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a948d41fd5c1d5a01f11d40edca78494547dfbfe16c5fc052ea13d06666141aa"
+        },
+        {
+          "name": "create_database_user",
+          "title": "Add a database user",
+          "description": "Creates a user with a generated password, returned here once (also readable with get_database_credentials); live within seconds. Up to 30 users. It connects only to its databases (every logical database, future ones included, when databases is omitted): it reads and writes everything there and creates tables (on PostgreSQL in public too), or only reads with read_only; elsewhere it has no access. Its connection_uri points to defaultdb, or to its first database without access to defaultdb. On Valkey, an ACL user with every key and data command (no databases, no read_only). Treat the password as a secret. Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "databases": {
+                "description": "Logical databases it may connect to (existing ones, see get_database). Omit for all of them, future ones included.",
+                "items": {
+                  "description": "Lowercase letters, digits and _, starting with a letter or _.",
+                  "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                  "type": "string"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "read_only": {
+                "description": "SELECT only (MySQL, MariaDB: SELECT and SHOW VIEW). Default false.",
+                "type": "boolean"
+              },
+              "username": {
+                "description": "Lowercase letters, digits and _, starting with a letter or _.",
+                "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                "type": "string"
+              }
+            },
+            "required": ["database", "username"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4460c8b4dc1d9e472d99c5023f7b9842c7f314140a022735f05e360ba7274c29"
+        },
+        {
+          "name": "create_firewall",
+          "title": "Create a firewall",
+          "description": "Creates a reusable set of inbound and outbound rules. Without rules it starts with SSH (TCP 22) and ping open from anywhere; pass rules: [] for none. Nothing is filtered until it is attached to a machine. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "name": {
+                "description": "Display name of the firewall, 1 to 64 characters.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "private_network": {
+                "description": "Also filter inbound traffic arriving through private networks (VPC, site-to-site VPN). Default false: private networks stay fully open.",
+                "type": "boolean"
+              },
+              "rules": {
+                "description": "The firewall's full list of rules in order, up to 50. The first rule that matches decides; inbound, what no rule allows is refused.",
+                "items": {
+                  "properties": {
+                    "action": {
+                      "description": "allow (default) or deny. Rules are read in order and the first match wins: put a deny above the allow it overrides.",
+                      "enum": ["allow", "deny"],
+                      "type": "string"
+                    },
+                    "description": {
+                      "anyOf": [
+                        {
+                          "maxLength": 64,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Free note shown next to the rule, e.g. \"SSH from the office\"."
+                    },
+                    "destinations": {
+                      "description": "Outbound rules only: IPv4/IPv6 addresses or ranges allowed out to. Omitted or empty: anywhere.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 20,
+                      "type": "array"
+                    },
+                    "direction": {
+                      "description": "in (default) for inbound traffic, out for outbound. The first enabled outbound allow rule makes outbound restrictive.",
+                      "enum": ["in", "out"],
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "description": "false keeps the rule without applying it (temporary rules, tests). Default true.",
+                      "type": "boolean"
+                    },
+                    "ports": {
+                      "description": "TCP/UDP only: \"22\", \"80,443\" or a range \"8000-8100\" (up to 15 items). Omitted or null: all ports.",
+                      "type": ["string", "null"]
+                    },
+                    "protocol": {
+                      "description": "icmp covers ping for IPv4 and IPv6; any is every protocol.",
+                      "enum": ["tcp", "udp", "icmp", "any"],
+                      "type": "string"
+                    },
+                    "sources": {
+                      "description": "Inbound rules only: IPv4/IPv6 addresses or ranges allowed in. Omitted or empty: anywhere.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 20,
+                      "type": "array"
+                    }
+                  },
+                  "required": ["protocol"],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "type": "array"
+              }
+            },
+            "required": ["name"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:41af7573132ddd16038df9a57496a3433a5b975c00f069f2256298f0e9e7f80d"
+        },
+        {
+          "name": "create_load_balancer",
+          "title": "Create a load balancer",
+          "description": "Orders a load balancer in a private network, billed by the hour from now (the account needs 24 hours of credit), or by the month (7.30 CAD) or the year (73 CAD) with billing. A monthly or yearly period comes out of credit if it covers it; otherwise billing.pending_invoice holds the invoice to pay and it stays hourly until then. A promo code (coupon) takes money off that first period. Ready within minutes (status pending → active); pools and listeners can be added meanwhile. Retrying the same call is safe. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "billing": {
+                "description": "hourly (default), monthly (the price of 730 hours, paid in advance) or yearly (ten months). Ask the user; monthly or yearly needs credit or an invoice paid by the user.",
+                "enum": ["hourly", "monthly", "yearly"],
+                "type": "string"
+              },
+              "coupon": {
+                "description": "Promo code the user gave, taken off the first monthly or yearly period only; renewals are at full price. Needs billing monthly or yearly, and some codes are yearly only. Checked before anything is created: a refused code creates nothing (422).",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "idempotency_key": {
+                "description": "Your own unique value per order. By default one is derived from the call.",
+                "maxLength": 255,
+                "type": "string"
+              },
+              "name": {
+                "description": "Display name of the load balancer, 1 to 64 characters.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "vpc": {
+                "description": "Private network whose machines will be the targets (list_vpcs).",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["name", "vpc"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f20152e3febf7e6593b167c9a8704cca5972f60a77c313d07f9152449a01addd"
+        },
+        {
+          "name": "create_logical_database",
+          "title": "Add a logical database",
+          "description": "Creates another database inside the managed database (like defaultdb), owned by the admin; up to 30. Not on Valkey (numbered databases, SELECT 0 to 15). Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Lowercase letters, digits and _, starting with a letter or _.",
+                "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                "type": "string"
+              }
+            },
+            "required": ["database", "name"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d082001c65dae1d3f704febd13b3ebeddd1b73c1362c473a4cc599266909b11a"
+        },
+        {
+          "name": "create_vm",
+          "title": "Create a machine",
+          "description": "Orders a machine and spends credit (hourly) or raises an invoice (monthly). Returns the machine and a provisioning action to poll with get_action. Retrying the same order is safe: it is deduplicated for 24 hours. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "billing": {
+                "description": "Hourly draws on prepaid credit; monthly or yearly (the price of ten months) raises an invoice, settled from credit when it covers it. Fixed for the life of the machine. Yearly is refused (billing_mode_unavailable) when the plan or a chosen option has no yearly price in the account currency.",
+                "enum": ["hourly", "monthly", "yearly"],
+                "type": "string"
+              },
+              "coupon": {
+                "description": "Promo code the user gave, as on the console's order page. Needs billing monthly or yearly, and some codes are yearly only; most take money off the first period only. estimate_vm shows it in discount. A refused code creates nothing (422).",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "extra_disk_gb": {
+                "description": "Gigabytes added to the plan's system disk (same disk, not a second one): 10 to 50 in steps of 10, the sizes listed under extra_disk in list_plans. Billed on top of the plan; chosen at creation only.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hostname": {
+                "description": "Letters, digits, dots and hyphens; no leading, trailing or doubled separator.",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^(?!.*[.-]{2})[a-zA-Z0-9]([a-zA-Z0-9.-]{0,126}[a-zA-Z0-9])?$",
+                "type": "string"
+              },
+              "idempotency_key": {
+                "description": "Your own unique value per order. By default one is derived from the order itself.",
+                "maxLength": 255,
+                "type": "string"
+              },
+              "image": {
+                "description": "Image slug from list_images, e.g. debian-13.",
+                "type": "string"
+              },
+              "ipv4": {
+                "description": "false orders an IPv6-only machine, cheaper; outbound IPv4 goes through NAT64.",
+                "type": "boolean"
+              },
+              "options": {
+                "additionalProperties": {},
+                "description": "Paid options declared by the plan, by name.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "password_delivery": {
+                "description": "email mails a generated password; none needs at least one SSH key.",
+                "enum": ["email", "none"],
+                "type": "string"
+              },
+              "payment": {
+                "description": "Monthly or yearly only. credit pays from the balance when it covers the invoice.",
+                "enum": ["credit", "manual"],
+                "type": "string"
+              },
+              "plan": {
+                "description": "Plan slug from list_plans, e.g. nano.",
+                "type": "string"
+              },
+              "private_only": {
+                "description": "No public address at all; needs vpc. Reachable only from the private network, Internet through its gateway. Priced like ipv4: false.",
+                "type": "boolean"
+              },
+              "region": {
+                "description": "Region slug from list_regions, e.g. montreal.",
+                "type": "string"
+              },
+              "ssh_keys": {
+                "description": "Fingerprints or ids of SSH keys already on the account (see list_ssh_keys).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "vpc": {
+                "description": "Private network id (list_vpcs) to connect the machine to, in the same region.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vpc_ip": {
+                "description": "Private address the machine takes in vpc, e.g. 10.0.0.102. Omit for the next free one. Refused if outside the network's range or already held.",
+                "type": "string"
+              }
+            },
+            "required": ["billing", "hostname", "image", "plan", "region"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:474a4d21762e11af99384aa58f6d9c67fe2907539f1e66d0ae2c9142b660ca29"
+        },
+        {
+          "name": "create_vpc",
+          "title": "Create a private network",
+          "description": "Creates an isolated private network; ready when the call returns. The first usable address (.1) is reserved for the gateway. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "cidr": {
+                "description": "Private IPv4 range from /16 to /29 in 10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16, e.g. 10.0.0.0/24.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Display name of the network, 1 to 64 characters.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "region": {
+                "description": "Region slug from list_regions, e.g. montreal.",
+                "type": "string"
+              }
+            },
+            "required": ["cidr", "name", "region"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:7a21972f2c6999cc832530f9bb5793c67baffd7918825f7f5b5f455245d44953"
+        },
+        {
+          "name": "delete_database",
+          "title": "Delete a database",
+          "description": "DELETES the database and its data; billing stops. Ask the user first. confirm_name must be the database's exact name. Its backups stay 7 days (restore_database can bring it back meanwhile). Refused while a linked fork depends on it. Scope: vms.destroy.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "confirm_name": {
+                "description": "The database's exact name, typed back as confirmation.",
+                "type": "string"
+              },
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["confirm_name", "database"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:9bcb6dffc659440af2167c058018b4a5ac7b49974282c083f40fc20860a2bc63"
+        },
+        {
+          "name": "delete_database_user",
+          "title": "Delete a database user",
+          "description": "Hands the user's objects to the admin, then drops the user. The admin (ffxfadmin, or default on Valkey) cannot be deleted. Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "username": {
+                "description": "Lowercase letters, digits and _, starting with a letter or _.",
+                "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                "type": "string"
+              }
+            },
+            "required": ["database", "username"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:31b53e969a42eebad4e8aad1f49760cd7fbf7e274500770b614be5e73abca4ee"
+        },
+        {
+          "name": "delete_firewall",
+          "title": "Delete a firewall",
+          "description": "Deletes a firewall attached to no machine. Refused while it protects one: detach it first. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "firewall": {
+                "description": "Firewall id, as returned by list_firewalls or create_firewall.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["firewall"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e3a2778f20059f66d31e680f3826d682e4a3d07248c400ff26799400ad156853"
+        },
+        {
+          "name": "delete_listener",
+          "title": "Close a listener",
+          "description": "Closes the port and removes its rules. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "listener": {
+                "description": "Listener id, from get_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["lb", "listener"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5f95fa139d6f117b8ae21ccfda95beea9f6fa331f255d30708a5651126c6b3ba"
+        },
+        {
+          "name": "delete_load_balancer",
+          "title": "Delete a load balancer",
+          "description": "Deletes the load balancer, its address and its configuration; billing stops. Target machines are not touched. Ask the user first. Scope: vms.destroy.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["lb"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:69c8adfe0c206953abbce181d82da07607487a09d78edd9426bbce8ca542daa4"
+        },
+        {
+          "name": "delete_logical_database",
+          "title": "Delete a logical database",
+          "description": "DROPS the logical database with everything in it (the backups keep it 7 days). Ask the user first. Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Lowercase letters, digits and _, starting with a letter or _.",
+                "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                "type": "string"
+              }
+            },
+            "required": ["database", "name"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d4de7a20ffa8c62f621d53717bab01ab6b3278e5e28058a2a4d6e45d96aada6c"
+        },
+        {
+          "name": "delete_pool",
+          "title": "Delete a pool",
+          "description": "Removes a pool, its targets and the rules leading to it. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "pool": {
+                "description": "Pool id, from get_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["lb", "pool"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:216ef645763779a91a61de86438567abb414a57aba1bcbf39a74adfac12160c3"
+        },
+        {
+          "name": "delete_ssh_key",
+          "title": "Delete an SSH key",
+          "description": "Removes a key from the account. Machines already deployed with it keep it; only future deployments change. Scope: sshkeys.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "key": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
+                  {
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                ],
+                "description": "Key id from list_ssh_keys."
+              }
+            },
+            "required": ["key"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b1693ba865cb3da62c4a1979f3282178496521f1d9eb26d62ff5f15ba0b87032"
+        },
+        {
+          "name": "delete_vpc",
+          "title": "Delete a private network",
+          "description": "Deletes an empty private network. Refused while a machine is still on it: disconnect or destroy those first. Ask the user first. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "vpc": {
+                "description": "Private network id, as returned by list_vpcs or create_vpc.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vpc"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d8ad46116abfe0e952b50b76db302c30754fe1a6fecf4cf27895365d771c9cde"
+        },
+        {
+          "name": "destroy_vm",
+          "title": "Destroy a machine",
+          "description": "DESTROYS the machine and its disk, with no undo and no backup kept. With when=now on a monthly or yearly machine: the unused paid time, less the hours used at the hourly rate, returns as account credit; the share paid with gifted credit returns as gifted credit. If the plan changed during the period or the expiry was changed by hand, support works out the amount. Ask the user first. confirm_hostname must be the machine's exact hostname. Scope: vms.destroy.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "confirm_hostname": {
+                "description": "The machine's exact hostname, typed back as confirmation.",
+                "type": "string"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "when": {
+                "description": "Monthly and yearly machines only: at the end of the paid period (nothing returned), or now (the unused paid time, less the hours used at the hourly rate, returns as account credit; gifted credit returns as gifted; support works out the amount if the plan changed during the period or the expiry was changed by hand).",
+                "enum": ["period_end", "now"],
+                "type": "string"
+              }
+            },
+            "required": ["confirm_hostname", "vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5afdd94097a6c34b54af55766664acdeefd44b6d327eee22528b8eb3ebdad007"
+        },
+        {
+          "name": "detach_database_fork",
+          "title": "Make a fork independent",
+          "description": "Gives a linked fork its own copy of the data; the database is unavailable for about 30 seconds, then its backups start. Scope: vms.action.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:8e8f31b829e09c1fd3756c7b2bc0f112910f05fce5a56994fe1d18cbf03521ff"
+        },
+        {
+          "name": "detach_firewall",
+          "title": "Detach a firewall from a machine",
+          "description": "Removes the firewall's rules from the machine; with no other firewall it accepts all inbound traffic again. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "firewall": {
+                "description": "Firewall id, as returned by list_firewalls or create_firewall.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["firewall", "vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:3b71987072aaa7b83e07c448832ca16be36b9988ca7f1534f649596078bcf7f5"
+        },
+        {
+          "name": "disable_extension",
+          "title": "Remove a PostgreSQL extension",
+          "description": "Drops the extension without CASCADE: if objects depend on it, it stays and get_database shows a warning (a fixed sentence: it does not name the objects). Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "extension": {
+                "description": "Name of an extension enabled in that logical database (see get_database).",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "description": "The logical database.",
+                "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                "type": "string"
+              }
+            },
+            "required": ["database", "extension", "name"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a6d965c0e8e67aee46173a540fe40562241b3ce2a2415d2b036d25f586cdbbee"
+        },
+        {
+          "name": "disconnect_vpc",
+          "title": "Disconnect a machine from a private network",
+          "description": "Removes the machine's private address and card, without a restart. Refused for the only network of a machine with no public address. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vpc": {
+                "description": "Private network id, as returned by list_vpcs or create_vpc.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vm", "vpc"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:3a28ce1d899a06d83edf84960c0db22b3ea07dc49d7a3d8cf048b838d52f1950"
+        },
+        {
+          "name": "eject_netboot_iso",
+          "title": "Remove the netboot.xyz ISO",
+          "description": "Takes the netboot.xyz ISO out of a machine reinstalled with the netboot image, live, once the OS is installed: the machine then boots from its disk only. The machine has no UEFI, so the OS must have a BIOS boot loader. Getting the ISO back means reinstalling with netboot, which wipes the disk. On a machine without the ISO it succeeds and changes nothing. Scope: vms.action.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:40323c50f299c0eff71c964911f2e14bd8d617887c821814831ffd0b70e37b6f"
+        },
+        {
+          "name": "enable_extension",
+          "title": "Enable a PostgreSQL extension",
+          "description": "PostgreSQL only. Enables an extension from get_database_options (vector for pgvector, postgis, pg_trgm…) in one logical database; installed on demand, live within a minute. Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "extension": {
+                "description": "Extension name from get_database_options, e.g. vector, postgis, pg_trgm.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "description": "The logical database, e.g. defaultdb.",
+                "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                "type": "string"
+              }
+            },
+            "required": ["database", "extension", "name"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b546a3abe7db9f1ed8fb8d6990661f1ff4069c194b7af0a89c03ee43821d050d"
+        },
+        {
+          "name": "estimate_vm",
+          "title": "Estimate an order",
+          "description": "Runs every check of create_vm and prices it, without creating anything: would_succeed, hourly rate, monthly or yearly price, promo code discount, credit required. Call it before create_vm. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "billing": {
+                "description": "Hourly draws on prepaid credit; monthly or yearly (the price of ten months) raises an invoice, settled from credit when it covers it. Fixed for the life of the machine. Yearly is refused (billing_mode_unavailable) when the plan or a chosen option has no yearly price in the account currency.",
+                "enum": ["hourly", "monthly", "yearly"],
+                "type": "string"
+              },
+              "coupon": {
+                "description": "Promo code the user gave, as on the console's order page. Needs billing monthly or yearly, and some codes are yearly only; most take money off the first period only. estimate_vm shows it in discount. A refused code creates nothing (422).",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "extra_disk_gb": {
+                "description": "Gigabytes added to the plan's system disk (same disk, not a second one): 10 to 50 in steps of 10, the sizes listed under extra_disk in list_plans. Billed on top of the plan; chosen at creation only.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "hostname": {
+                "description": "Letters, digits, dots and hyphens; no leading, trailing or doubled separator.",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^(?!.*[.-]{2})[a-zA-Z0-9]([a-zA-Z0-9.-]{0,126}[a-zA-Z0-9])?$",
+                "type": "string"
+              },
+              "image": {
+                "description": "Image slug from list_images, e.g. debian-13.",
+                "type": "string"
+              },
+              "ipv4": {
+                "description": "false orders an IPv6-only machine, cheaper; outbound IPv4 goes through NAT64.",
+                "type": "boolean"
+              },
+              "options": {
+                "additionalProperties": {},
+                "description": "Paid options declared by the plan, by name.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "plan": {
+                "description": "Plan slug from list_plans, e.g. nano.",
+                "type": "string"
+              },
+              "private_only": {
+                "description": "No public address at all; needs vpc. Reachable only from the private network, Internet through its gateway. Priced like ipv4: false.",
+                "type": "boolean"
+              },
+              "region": {
+                "description": "Region slug from list_regions, e.g. montreal.",
+                "type": "string"
+              },
+              "ssh_keys": {
+                "description": "Fingerprints or ids of SSH keys already on the account (see list_ssh_keys).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "vpc": {
+                "description": "Private network id (list_vpcs) to connect the machine to, in the same region.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vpc_ip": {
+                "description": "Private address the machine takes in vpc, e.g. 10.0.0.102. Omit for the next free one. Refused if outside the network's range or already held.",
+                "type": "string"
+              }
+            },
+            "required": ["billing", "hostname", "image", "plan", "region"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:c44935ed5fb85877df6737720cb262e41ce14dc2d132ee59a7ea7e3990f09f18"
+        },
+        {
+          "name": "fork_database",
+          "title": "Fork a database",
+          "description": "Creates a NEW database, billed like any other, whose data is an instant copy of this one (for a test or staging copy), with the same users and passwords. It stays linked to its source for up to 7 days (no backups of its own, the source cannot be deleted) unless detach_database_fork ends that sooner. Retrying the same call is safe. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "The source database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "idempotency_key": {
+                "description": "Your own unique value per order. By default one is derived from the call.",
+                "maxLength": 255,
+                "type": "string"
+              },
+              "name": {
+                "description": "Name of the new database.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "size_gb": {
+                "description": "Memory in GB, one of the sizes of get_database_options for the region. Default: 1, or the source's size.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vpc": {
+                "description": "Default: the source's private network; same region either way.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["database", "name"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a185cd48005e5963042bd253ca3fbfc462a7e2665119373824a82ec4f883a8bd"
+        },
+        {
+          "name": "get_account",
+          "title": "Get account",
+          "description": "Credit balance, hourly burn rate and runway, quota and budget caps. Scope: billing.read.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:825542017739f7ea411046740f3418445d9b7e8dafb634693920968b9dbadd16"
+        },
+        {
+          "name": "get_action",
+          "title": "Get an action",
+          "description": "Follows an asynchronous action (create, reinstall, power…). Poll until status leaves running; on error it carries the reason. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "action": {
+                "description": "Action id, as returned by create_vm, power_vm, reinstall_vm or list_vm_actions.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["action"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:c9fd90198edbb34cc955d01bcbcdf315ebd82e6a1d53c6cd178dd337173b5c01"
+        },
+        {
+          "name": "get_database",
+          "title": "Get a database",
+          "description": "One database: status, connection (host, private ip, port, defaultdb and ffxfadmin; on Valkey no database and default), public access and sources, disk usage and cap, users with their databases (null: all) and read_only, logical databases and extensions, Valkey's eviction policy and data memory, backups and restore window, maintenance window, fork link, warning. No passwords. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d537f668f66ee7fc5bb7ffb9ec882e665bba7430e9664fb582a071122e7bbab2"
+        },
+        {
+          "name": "get_database_credentials",
+          "title": "Get database credentials",
+          "description": "Every user with its password, databases and read_only, and its own connection_uri; ready-made connection strings for the admin (private network, and public when open). Treat the result as a secret: give it to the application through an environment variable or a secret store, never into code, commits or logs. Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ceeb9a4c804e0c4edc78f3cd390ef90da360b5d4bde797f26bd2529b9f851385"
+        },
+        {
+          "name": "get_database_metrics",
+          "title": "Database statistics",
+          "description": "CPU, memory, connections and commits per minute (commands per minute on Valkey) over 1h (1-minute buckets), 24h (10 minutes) or 7d (1 hour); only buckets with samples. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "range": {
+                "description": "Period covered. Default 24h.",
+                "enum": ["1h", "24h", "7d"],
+                "type": "string"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:2898d95c33467c68bcc636af0efaecce042ea4753e066cc25cbc0a82a83a5d58"
+        },
+        {
+          "name": "get_database_options",
+          "title": "Database options",
+          "description": "What can be ordered: engines and versions, extensions, sizes with their hourly, monthly and yearly prices per region, and the price of disk beyond what a size includes. Call it before create_database and show the price to the user. Scope: vms.read.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:38e53bc0ce4f282e61cd4431a14a730431c6da680d0d79bad7577053362889af"
+        },
+        {
+          "name": "get_firewall",
+          "title": "Get a firewall",
+          "description": "One firewall: its rules and the machines it protects, with the status of each (applied, pending, error). Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "firewall": {
+                "description": "Firewall id, as returned by list_firewalls or create_firewall.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["firewall"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:04922a0e25974769fde74d1057eb83e600cec481295a6c23012426a4768413e3"
+        },
+        {
+          "name": "get_load_balancer",
+          "title": "Get a load balancer",
+          "description": "One load balancer in full: status, ipv4/ipv6 to put in DNS, pools with targets (health, sessions, response time), listeners with rules in evaluation order, certificates. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["lb"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b469e3a6d3131ca596d09a96587614ac4da273300f7f38e9a224391bb79a2d00"
+        },
+        {
+          "name": "get_load_balancer_metrics",
+          "title": "Load balancer statistics",
+          "description": "Requests by response class, connections, bytes in/out and peak sessions over 1h (1-minute buckets), 24h (15 minutes) or 7d (1 hour), plus totals. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "range": {
+                "description": "Period covered. Default 1h.",
+                "enum": ["1h", "24h", "7d"],
+                "type": "string"
+              }
+            },
+            "required": ["lb"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5010b8f415901ba49fcb484cdc74c7e500e3100323471dc5b31824a336327b43"
+        },
+        {
+          "name": "get_runners",
+          "title": "GitHub runners",
+          "description": "The runs-on labels with their vCPU, memory and price per minute, the account's concurrency (vCPU of jobs starting or running, and the cap), the linked GitHub organizations and accounts, this month's minutes and cost per repository, the actions cache next to the runners (bytes, entries and last use per repository, price per GB per month), and the Docker cache per repository (enabled in the console, bytes, last successful job). Scope: billing.read.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:138a28ea00fdcdcaa33403d0cacf329ce4895ff08eb670606d4b4fbbdd1bd60f"
+        },
+        {
+          "name": "get_slow_queries",
+          "title": "Most expensive queries",
+          "description": "The 20 queries with the most total time (pg_stat_statements, values replaced by $1, $2…; performance_schema on MySQL and MariaDB, values replaced by ?): calls, total and mean time, rows. A starting point for indexes. On Valkey, the commands with the most total time since the engine started (GET, HSET…). Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:fc9b47a67c7bfd446548f817926de8e292a56f0938b1290bfdb9159838979400"
+        },
+        {
+          "name": "get_vm",
+          "title": "Get a machine",
+          "description": "One machine: status, IPv4, IPv6 /64, specs (disk_resize tells where a disk growth stands: resizing, then restart_to_use), traffic (Internet only, this traffic month: used_gb, limit_gb, period_ends_at), billing, suspension, recommendations (memory_short: ran out of memory in the last 24 hours; cpu_undersized / memory_undersized: too tight on at least 3 of the last 7 days; each with suggested_plan, the smallest larger plan, to suggest to the user). Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:6865303bd7d82b178ea815a86048d83f135f1176d6449e48f6697c2b2cdf8c6d"
+        },
+        {
+          "name": "get_vm_metrics",
+          "title": "Get machine metrics",
+          "description": "CPU, memory, disk and network as measured from outside the machine. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "timeframe": {
+                "description": "Period covered, ending now. Default hour.",
+                "enum": ["hour", "day", "week", "month"],
+                "type": "string"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:7d2c3821a7d540fd9feeefbf6b51687c0f8683e22caef79d9498cdc0a9c40640"
+        },
+        {
+          "name": "get_vm_network",
+          "title": "Get machine network",
+          "description": "IPv4 and IPv6 addresses of a machine with their reverse DNS, and its private networks. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:becaa4571707caf5e03361f6d67feaff0356fb0073b77b94cb8f42b22060019e"
+        },
+        {
+          "name": "get_vpc",
+          "title": "Get a private network",
+          "description": "One private network and the machines on it, with their private address. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "vpc": {
+                "description": "Private network id, as returned by list_vpcs or create_vpc.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vpc"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:08ac882bc026541296a64d08b6dde491e53abdff060f57da15dc192b5ec92ad3"
+        },
+        {
+          "name": "grow_vm_disk",
+          "title": "Grow a machine's system disk",
+          "description": "Makes the system disk of an existing machine larger, without stopping it: the same disk grown, not a second one, and it can never be shrunk again. Monthly machines get an invoice for the difference, pro rata of the current period, paid from credit when the balance covers it (otherwise the invoice is returned); hourly machines see their rate go up at once. Call it with dry_run first and show the price. Then get_vm: specs.disk_resize reads resizing, then restart_to_use until the guest is restarted (Linux) or the volume extended (Windows). Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "dry_run": {
+                "description": "true prices the change and creates nothing.",
+                "type": "boolean"
+              },
+              "extra_disk_gb": {
+                "description": "New total of gigabytes on top of the plan's disk (not an increment), larger than the current one: one of the sizes under extra_disk in list_plans.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "payment": {
+                "description": "Monthly machines only. credit (default) pays from the balance when it covers the invoice; manual always returns the invoice.",
+                "enum": ["credit", "manual"],
+                "type": "string"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["extra_disk_gb", "vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:25ebdd34c8d0ff609b1178912691699c5582f429c10201d55ee6921ccd02a2a5"
+        },
+        {
+          "name": "list_database_backups",
+          "title": "List database backups",
+          "description": "Completed backups (weekly full, daily differential; the transaction log is archived continuously) and the restore window: any minute in it can be restored with restore_database. On Valkey, snapshots (rdb) every hour when there were writes, all kept 24 hours, then one a day. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a66631dfe0a2a867bf423b117750977ef8d7db206b8433e142fc2f91724b4664"
+        },
+        {
+          "name": "list_databases",
+          "title": "List databases",
+          "description": "The account's managed databases with their status, private and public addresses, disk, backups and billing (no passwords), plus the quota. Scope: vms.read.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:dd12e8420976d9b3c14dc104d2c59d5fdf0051eec66b5da10fa4a45b7b05ad67"
+        },
+        {
+          "name": "list_firewalls",
+          "title": "List firewalls",
+          "description": "The account's firewalls with their inbound rules and the machines they protect, plus the quota. Scope: vms.read.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:bc19172ab3e61a31542cb1f00ee08dc3fb4fbaad2c8a6881efa96b31ec4ee43a"
+        },
+        {
+          "name": "list_images",
+          "title": "List images",
+          "description": "Operating systems and ready-to-use application images. The slug is what create_vm expects. Public, no key needed.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "category": {
+                "description": "linux, windows, bsd or app.",
+                "type": "string"
+              },
+              "plan": {
+                "description": "Keep only images that fit this plan.",
+                "type": "string"
+              },
+              "region": {
+                "description": "Keep only images offered in this region (slug from list_regions).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d86c1002947624a1e91e1ad70cec6fc2f3856a3b26aa3b740181e5927c6bcf65"
+        },
+        {
+          "name": "list_load_balancers",
+          "title": "List load balancers",
+          "description": "The account's load balancers with their addresses, pools, targets and health, listeners and rules, certificates; plus the quota. Scope: vms.read.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:47ba5aa28c15b7e4a4da2cd1920391d3eb746cfad4c3f6dbe8181e689b6b4586"
+        },
+        {
+          "name": "list_plans",
+          "title": "List plans",
+          "description": "Plans with their resources and prices (hourly and monthly, in CAD), and the extra disk sizes each one offers with their price. Public, no key needed.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "region": {
+                "description": "Keep only plans offered in this region.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:1ad617666f4bae3fd9d70ce100baca3a90eae527e8f125f877e8a286b921e3d8"
+        },
+        {
+          "name": "list_regions",
+          "title": "List regions",
+          "description": "Where machines can run. Public, no key needed.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:15aab5354fed240882d6d531bbd0e83c29703687ea3a966f047d47eac24a9cb2"
+        },
+        {
+          "name": "list_runner_jobs",
+          "title": "List runner jobs",
+          "description": "Jobs that ran or wait on FFxF runners, most recent first: repository, workflow and job, label, status (queued with waiting_reason credit, budget or account; running; succeeded; failed, stopped_for_credit when the credit ran out; cancelled; refused with refusal), times, billed minutes and amount, link to the run. Scope: billing.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "cursor": {
+                "description": "meta.next_cursor of the previous page.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Default 25.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "repository": {
+                "description": "owner/name",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "status": {
+                "description": "Keep only jobs in this status.",
+                "enum": ["queued", "running", "succeeded", "failed", "cancelled", "refused"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:20adcd1087d7d82bbc689aa09e8ec110ee5a30baa02274a41a62d318e7fe30c3"
+        },
+        {
+          "name": "list_ssh_keys",
+          "title": "List SSH keys",
+          "description": "SSH keys saved on the account, to pass to create_vm. Scope: sshkeys.write or vms.read.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:fe51e73d69bb2b9f3c0c8587d9db210caabe2e49c84477de68f2b1f90b38ef44"
+        },
+        {
+          "name": "list_vm_actions",
+          "title": "List a machine's actions",
+          "description": "History of actions on one machine, from the API and the console. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a45b5fdb8fe8f0c52b4fbb913d8acdd35388eabdc54db11e8653eb73b97d7c0a"
+        },
+        {
+          "name": "list_vms",
+          "title": "List machines",
+          "description": "The account's machines with their status, addresses and billing. Scope: vms.read.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "billing": {
+                "description": "Keep only machines billed this way.",
+                "enum": ["hourly", "monthly", "yearly"],
+                "type": "string"
+              },
+              "cursor": {
+                "description": "next_cursor from the previous page.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Machines per page. Default 50.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "region": {
+                "description": "Keep only machines in this region (slug from list_regions).",
+                "type": "string"
+              },
+              "status": {
+                "description": "e.g. running, stopped, provisioning.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ebac510343c61c0a02d4eca133c43c4e5150209190a19a51e97046a260f4926e"
+        },
+        {
+          "name": "list_vpcs",
+          "title": "List private networks",
+          "description": "The account's private networks with their range, gateway and connected machines, plus the quota. Scope: vms.read.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:c3f1b4dcd009e4d6146d179913d0dc5847dcb9b5c41ee4c6981975354fc500e2"
+        },
+        {
+          "name": "move_vpc",
+          "title": "Move a machine to another private network",
+          "description": "Joins the target network, then leaves this one, so the machine is never cut off. Keeps the same address ending when free. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "to": {
+                "description": "The target network.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vpc": {
+                "description": "The network the machine is on now.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["to", "vm", "vpc"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ed707e0d596ae2b68181b59db806d2f4059eaca5ba39885dd7eabfba8adb519e"
+        },
+        {
+          "name": "power_vm",
+          "title": "Start, stop or reboot",
+          "description": "start, shutdown (clean ACPI), reboot, or stop (hard power-off). Returns an action to poll with get_action. Scope: vms.action.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "type": {
+                "description": "start powers on; shutdown asks the system to stop cleanly (ACPI); reboot restarts; stop cuts the power at once, unsaved data may be lost.",
+                "enum": ["start", "shutdown", "reboot", "stop"],
+                "type": "string"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["type", "vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:1926509628b21f38e122ab23ded6f6ab621bb3cdc30bf99a78dfccb79f8e55ae"
+        },
+        {
+          "name": "promote_database_replica",
+          "title": "Promote a read replica",
+          "description": "Turns a read replica into an independent, writable database within seconds, with the data and users it has at that moment; its own backups start right after. It stops following its source for good (there is no way back; a new replica has to be created), and writes made on the source afterwards no longer reach it. The source is left untouched. Ask the user first. Scope: vms.action.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "The replica to promote.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4f5ff437ed17d0d10e07cfcf6393d93282f2fd693ecb01756774a2587c4579a8"
+        },
+        {
+          "name": "reinstall_vm",
+          "title": "Reinstall a machine",
+          "description": "ERASES THE DISK and redeploys another image. Ask the user first. confirm_hostname must be the machine's exact current hostname. Scope: vms.action.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "confirm_hostname": {
+                "description": "The machine's exact hostname, typed back as confirmation.",
+                "type": "string"
+              },
+              "image": {
+                "description": "Image slug from list_images, offered in the machine's region and fitting its plan.",
+                "type": "string"
+              },
+              "password_delivery": {
+                "description": "email (default) mails a generated password; none needs at least one SSH key.",
+                "enum": ["email", "none"],
+                "type": "string"
+              },
+              "ssh_keys": {
+                "description": "Fingerprints or ids of SSH keys already on the account (see list_ssh_keys) to install on the new system.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["confirm_hostname", "image", "vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5723f9136606c880c4ae908cc2ec3636788cbc4e5eb736d2e985ba67dc522ebc"
+        },
+        {
+          "name": "rename_vm",
+          "title": "Rename a machine",
+          "description": "Changes the hostname, inside the guest and in the console. Scope: vms.action.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "hostname": {
+                "description": "Letters, digits, dots and hyphens; no leading, trailing or doubled separator.",
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^(?!.*[.-]{2})[a-zA-Z0-9]([a-zA-Z0-9.-]{0,126}[a-zA-Z0-9])?$",
+                "type": "string"
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["hostname", "vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:079b084b802120d43fae2acf70c87568dcfa0341c9e8c4ba94eec0266f097c2a"
+        },
+        {
+          "name": "reset_database_password",
+          "title": "Reset a database password",
+          "description": "Gives the user a new password, returned here; the old one stops working within seconds, so update the application first or right after. Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "username": {
+                "description": "Lowercase letters, digits and _, starting with a letter or _.",
+                "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                "type": "string"
+              }
+            },
+            "required": ["database", "username"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:3d8c5740feb8963ab264d74814e397abaa0d0e21f0336fccf3be1bdfddf5b78d"
+        },
+        {
+          "name": "resize_database",
+          "title": "Upgrade a database to a larger size",
+          "description": "Moves the database to a LARGER size (more vCPU, memory and included disk; see get_database_options): same data, users, names and addresses. It restarts: one to two minutes of downtime, status maintenance meanwhile (resize.to_gb set), then active with the new size_gb. The new rate applies from the next hour. Larger sizes only, there is no way back: tell the user the new price and the downtime first. Retrying the same call is safe. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "idempotency_key": {
+                "description": "Your own unique value per order. By default one is derived from the call.",
+                "maxLength": 255,
+                "type": "string"
+              },
+              "size_gb": {
+                "description": "Memory in GB, larger than the current size_gb.",
+                "maximum": 1024,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["database", "size_gb"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b07c0b1e4d432e07321f7d1bd403a356f9a0061a206259d00f941d6fad2b2936"
+        },
+        {
+          "name": "restore_database",
+          "title": "Restore into a new database",
+          "description": "Creates a NEW database, billed like any other, holding the data as it was at a given minute of the source's restore window (list_database_backups; Valkey: the last snapshot before that minute), with the same users and passwords. The source is not touched and may have been deleted in the last 7 days. Retrying the same call is safe. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "at": {
+                "description": "ISO 8601 timestamp, UTC unless an offset is given, e.g. 2026-10-14T09:30:00Z.",
+                "type": "string"
+              },
+              "database": {
+                "description": "The source database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "idempotency_key": {
+                "description": "Your own unique value per order. By default one is derived from the call.",
+                "maxLength": 255,
+                "type": "string"
+              },
+              "name": {
+                "description": "Name of the new database.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "size_gb": {
+                "description": "Memory in GB, one of the sizes of get_database_options for the region. Default: 1, or the source's size.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "vpc": {
+                "description": "Default: the source's private network.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["at", "database", "name"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:583bf8a638bc96a967d702ccbdc09c3feac6e70f33b043ee296730853f5abdfd"
+        },
+        {
+          "name": "set_database_high_availability",
+          "title": "Enable or disable high availability",
+          "description": "Every engine (PostgreSQL, MySQL, MariaDB, Valkey). enabled true: a standby is prepared within minutes on separate hardware and kept up to date continuously (high_availability.status preparing → ready, lag in high_availability.lag_seconds); if the database goes down, the standby takes its place automatically, in about a minute, with the same id, host names, users, passwords, backups and billing, so applications only have to reconnect. The standby is billed like the database, at the same period (the price doubles: tell the user first, see get_database_options). On a database paid by the month or the year, enabling charges the rest of the current period to the credit at once (402 if it does not cover it) and disabling refunds nothing (the price goes back to a single database at the next renewal). Weekly updates go to the standby first, which then takes over: applications reconnect once, no write is lost; it is not a database of its own, serves no queries and does not count in the quota. Replication is asynchronous: at a failover, the very last writes can be missing. After a failover a new standby is prepared automatically (status degraded meanwhile, high_availability.last_failover_at set). MySQL and MariaDB: after a failover the new server starts its own backups with a full one right away; a restore to a time between the failover and the end of that backup gives the database as it was at the failover. Valkey: refused until the database has its certificate. The database needs one finished backup and cannot be resized while high availability is enabled. enabled false deletes the standby without interrupting the database. Calling it again with the same value changes nothing. Scope: vms.create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "The database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "enabled": {
+                "description": "true to add the standby, false to remove it.",
+                "type": "boolean"
+              }
+            },
+            "required": ["database", "enabled"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:384cec044fda9a66c0638ae10a847249ddb310b1c1ef79cbe4b89243ce813ba2"
+        },
+        {
+          "name": "set_database_public_access",
+          "title": "Set public access",
+          "description": "Opens the database to the internet at its public host and port (IPv4 and IPv6, TLS and password still required), or closes it. sources restricts who may connect (IPv4/IPv6 addresses or ranges); omitted it is left as is, null or [] means everyone. Prefer listing the user's addresses. Live within about 30 seconds. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "enabled": {
+                "description": "true opens the database to the internet; false closes it, leaving the private network only.",
+                "type": "boolean"
+              },
+              "sources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "IPv4/IPv6 addresses or ranges allowed to connect from the internet, up to 50. Omitted: left as is; null or []: everyone."
+              }
+            },
+            "required": ["database", "enabled"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:af06bf206c6a94962d6e49c8cec9db4fe4e1f1f4d157502fa99b866ed1f5ff9e"
+        },
+        {
+          "name": "set_database_user_access",
+          "title": "Change a database user's access",
+          "description": "Sets the logical databases a user connects to (databases: a list, or null for all of them, future ones included) and whether it only reads; a field left out keeps its value. Applied within seconds; where its access is removed or lowered, its open connections are closed, so tell the user first if an application uses it. Not on the admin (it always has every database) nor on Valkey. Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "databases": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "description": "Lowercase letters, digits and _, starting with a letter or _.",
+                      "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                      "type": "string"
+                    },
+                    "maxItems": 30,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Logical databases it may connect to; null for all of them, future ones included."
+              },
+              "read_only": {
+                "description": "true: SELECT only (MySQL, MariaDB: SELECT and SHOW VIEW); false: reads and writes. Omitted: left as is.",
+                "type": "boolean"
+              },
+              "username": {
+                "description": "Lowercase letters, digits and _, starting with a letter or _.",
+                "pattern": "^[a-z_][a-z0-9_]{0,62}$",
+                "type": "string"
+              }
+            },
+            "required": ["database", "username"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:90fbecadf032035f2864c4a9807cc80c26c3b0eb6b0244810f270fd6b7319f11"
+        },
+        {
+          "name": "set_reverse_dns",
+          "title": "Set reverse DNS",
+          "description": "Sets the PTR record of one of the machine's addresses; null restores the default. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "address": {
+                "description": "An IPv4 or IPv6 address of the machine.",
+                "type": "string"
+              },
+              "hostname": {
+                "description": "Fully qualified name, or null to clear.",
+                "type": ["string", "null"]
+              },
+              "vm": {
+                "description": "Machine id, as returned by list_vms or create_vm.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["address", "hostname", "vm"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:380b72c416d6d407895bb51cb1bb415d8863221167b7e0e7a3dd2b18344e7dc7"
+        },
+        {
+          "name": "set_rules",
+          "title": "Set the routing rules of a listener",
+          "description": "REPLACES the http/https listener's rules: each sends a hostname and/or path prefix to an http pool (up to 25). They are evaluated most specific first, whatever the order sent; anything unmatched goes to the default pool. No wildcard hostname on https. Each https hostname gets a certificate once it points to the load balancer. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "listener": {
+                "description": "Listener id, from get_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "rules": {
+                "description": "The listener's full list of rules, up to 25; [] sends everything to the default pool.",
+                "items": {
+                  "properties": {
+                    "hostname": {
+                      "anyOf": [
+                        {
+                          "maxLength": 253,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "e.g. app.example.com, or *.example.com on http only."
+                    },
+                    "path_prefix": {
+                      "anyOf": [
+                        {
+                          "maxLength": 128,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "e.g. /api/"
+                    },
+                    "pool": {
+                      "description": "Pool id, from get_load_balancer.",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["pool"],
+                  "type": "object"
+                },
+                "maxItems": 25,
+                "type": "array"
+              }
+            },
+            "required": ["lb", "listener", "rules"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a87956bf846c3500a7d16845c79f0c18e8c847cb0f82332ef7974251ee6a66d4"
+        },
+        {
+          "name": "set_targets",
+          "title": "Set the targets of a pool",
+          "description": "REPLACES the pool's targets with exactly this list (up to 25): send every target to keep. Each machine must be in the load balancer's private network (connect_vpc first). drain: true stops new connections to a target before maintenance. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "pool": {
+                "description": "Pool id, from get_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "targets": {
+                "description": "The pool's full list of targets, up to 25; [] empties the pool.",
+                "items": {
+                  "properties": {
+                    "drain": {
+                      "description": "true stops sending new connections to this target; open ones finish. Default false.",
+                      "type": "boolean"
+                    },
+                    "port": {
+                      "description": "Port the service listens on, on the machine's private address.",
+                      "maximum": 65535,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "vm": {
+                      "description": "Machine id, as returned by list_vms or create_vm.",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
+                    },
+                    "weight": {
+                      "description": "Share of traffic relative to the other targets, 1 to 256. Default 1.",
+                      "maximum": 256,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["port", "vm"],
+                  "type": "object"
+                },
+                "maxItems": 25,
+                "type": "array"
+              }
+            },
+            "required": ["lb", "pool", "targets"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:38f9ea738428eda8045ab59d845ac44ceef576820fbdac5f7ee3935e76c5b8b0"
+        },
+        {
+          "name": "update_database",
+          "title": "Update a database",
+          "description": "Any of: the name; the weekly maintenance window (day 0 = Sunday, start hour, Montréal time, 2 hours long; minor updates, usually under 2 minutes of downtime); the disk cap (the disk grows by itself at 80 % full, up to the cap; disk beyond what the size includes is billed per GB); on Valkey, the eviction policy. Scope: databases.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "database": {
+                "description": "Database id, as returned by list_databases or create_database.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "disk_cap_gb": {
+                "description": "Largest size in GB the disk may grow to by itself; disk beyond what the size includes is billed per GB.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "eviction_policy": {
+                "description": "Valkey only: what happens when data memory is full. noeviction (default) refuses writes; allkeys-lru removes the least used keys, for a cache.",
+                "enum": ["noeviction", "allkeys-lru", "allkeys-lfu", "allkeys-random", "volatile-lru", "volatile-lfu", "volatile-random", "volatile-ttl"],
+                "type": "string"
+              },
+              "maintenance_day": {
+                "description": "Day of the weekly maintenance window: 0 is Sunday, 6 is Saturday.",
+                "maximum": 6,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "maintenance_hour": {
+                "description": "Hour the 2-hour window starts, 0 to 23, Montréal time.",
+                "maximum": 23,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "name": {
+                "description": "New display name; the connection host does not change.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["database"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a56ab7bf312eff979c5936c2c24eb823c739dc44ec4ba9c1e6ffbb205afd4a64"
+        },
+        {
+          "name": "update_firewall",
+          "title": "Rename a firewall, replace its rules or change its scope",
+          "description": "rules REPLACES the whole list, in order, and is applied at once to every attached machine: send every rule to keep, not only the new one (read get_firewall first). To edit, disable or move one rule, send the full list with that change. private_network turns filtering of the private network on or off. Removing the SSH rule can lock the agent out. pending_machines counts machines not updated yet, retried automatically. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "firewall": {
+                "description": "Firewall id, as returned by list_firewalls or create_firewall.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "name": {
+                "description": "New display name; omitted, the name is kept.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "private_network": {
+                "description": "Also filter inbound traffic arriving through private networks (VPC, site-to-site VPN). Default false: private networks stay fully open.",
+                "type": "boolean"
+              },
+              "rules": {
+                "description": "The firewall's full list of rules in order, up to 50. The first rule that matches decides; inbound, what no rule allows is refused.",
+                "items": {
+                  "properties": {
+                    "action": {
+                      "description": "allow (default) or deny. Rules are read in order and the first match wins: put a deny above the allow it overrides.",
+                      "enum": ["allow", "deny"],
+                      "type": "string"
+                    },
+                    "description": {
+                      "anyOf": [
+                        {
+                          "maxLength": 64,
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Free note shown next to the rule, e.g. \"SSH from the office\"."
+                    },
+                    "destinations": {
+                      "description": "Outbound rules only: IPv4/IPv6 addresses or ranges allowed out to. Omitted or empty: anywhere.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 20,
+                      "type": "array"
+                    },
+                    "direction": {
+                      "description": "in (default) for inbound traffic, out for outbound. The first enabled outbound allow rule makes outbound restrictive.",
+                      "enum": ["in", "out"],
+                      "type": "string"
+                    },
+                    "enabled": {
+                      "description": "false keeps the rule without applying it (temporary rules, tests). Default true.",
+                      "type": "boolean"
+                    },
+                    "ports": {
+                      "description": "TCP/UDP only: \"22\", \"80,443\" or a range \"8000-8100\" (up to 15 items). Omitted or null: all ports.",
+                      "type": ["string", "null"]
+                    },
+                    "protocol": {
+                      "description": "icmp covers ping for IPv4 and IPv6; any is every protocol.",
+                      "enum": ["tcp", "udp", "icmp", "any"],
+                      "type": "string"
+                    },
+                    "sources": {
+                      "description": "Inbound rules only: IPv4/IPv6 addresses or ranges allowed in. Omitted or empty: anywhere.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "maxItems": 20,
+                      "type": "array"
+                    }
+                  },
+                  "required": ["protocol"],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "type": "array"
+              }
+            },
+            "required": ["firewall"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b5ef4c1de610872f23eb7b2a0b71f73fcaf31101b9f3acbf8f5adb185cfad7f4"
+        },
+        {
+          "name": "upsert_listener",
+          "title": "Open or update a listener",
+          "description": "An entry port on the load balancer's address. Without listener: opens one (port and protocol required, up to 5; 22 and 8402 are reserved). https gets certificates for its rules' hostnames; redirect_https makes port 80 redirect to it. A tcp listener needs a tcp default_pool. sources restricts who may connect (null: everyone); with an https listener, port 80 stays open to everyone. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "default_pool": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Pool for traffic no rule matches; none answers 503."
+              },
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "listener": {
+                "description": "Listener id, from get_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "port": {
+                "description": "Port to open on the load balancer's address, e.g. 443. Required to open a listener; 22 and 8402 are reserved.",
+                "maximum": 65535,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "protocol": {
+                "description": "http or https route by hostname and path to http pools; tcp passes the connection as is to a tcp pool. Required to open a listener.",
+                "enum": ["http", "https", "tcp"],
+                "type": "string"
+              },
+              "redirect_https": {
+                "description": "https only: port 80 answers with a redirect to this listener.",
+                "type": "boolean"
+              },
+              "sources": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 20,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "IPv4/IPv6 addresses or ranges allowed in."
+              }
+            },
+            "required": ["lb"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:fd7c73a3bed6a444fd06516b8f3a60bd0bf4655c58283dd066d1ab5345e514dd"
+        },
+        {
+          "name": "upsert_pool",
+          "title": "Create or update a pool",
+          "description": "Without pool: creates one (name required, up to 10). With pool: changes only the fields given. Deleting a pool also removes its targets and the rules leading to it. Scope: network.write.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "algorithm": {
+                "description": "roundrobin (default) takes targets in turn, by weight; leastconn picks the one with the fewest open connections, for long-lived connections; source keeps a client IP on the same target (session persistence).",
+                "enum": ["roundrobin", "leastconn", "source"],
+                "type": "string"
+              },
+              "health_interval": {
+                "description": "Seconds between checks, default 5.",
+                "maximum": 60,
+                "minimum": 2,
+                "type": "integer"
+              },
+              "health_path": {
+                "anyOf": [
+                  {
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "e.g. /health"
+              },
+              "health_type": {
+                "description": "tcp (default): a connection is enough. http: GET health_path, 2xx or 3xx is healthy, on http and tcp pools alike. https: the same over TLS, tcp pools only, for targets that terminate TLS themselves (certificate not verified).",
+                "enum": ["tcp", "http", "https"],
+                "type": "string"
+              },
+              "lb": {
+                "description": "Load balancer id, as returned by list_load_balancers or create_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "name": {
+                "description": "Letters, digits, spaces, . _ -; unique in the load balancer.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "pool": {
+                "description": "Pool id, from get_load_balancer.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "protocol": {
+                "description": "http pools serve http/https listeners, tcp pools tcp listeners. Default http; cannot change once in use.",
+                "enum": ["http", "tcp"],
+                "type": "string"
+              },
+              "send_proxy": {
+                "description": "tcp pools only: PROXY protocol v2 to the targets.",
+                "type": "boolean"
+              }
+            },
+            "required": ["lb"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e76af7c7f103acaf5a6796c2d493bc6780f67c37f1d131cec7a9d9a76de0e529"
+        }
+      ],
+      "digest": "sha256:005d68a1f4de7ebb60088a01964b28116869cc6827f3b451d5990f2ef6ab11bb"
+    }
+  }
+}

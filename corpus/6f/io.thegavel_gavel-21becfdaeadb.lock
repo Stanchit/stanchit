@@ -1,0 +1,793 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.thegavel/gavel": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.thegavel.io/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "aletheia-mcp",
+        "version": "0.4.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "This server exposes Aletheia Analytics' data product for the Gavel Protocol: a\nfixed-rate, fixed-term, oracle-free BTC-collateralised credit market on Arbitrum\nOne. Every tool here either returns observed data or returns an unsigned\ntransaction blueprint. Nothing on this server signs, submits or broadcasts a\ntransaction, and no tool takes custody of funds or receives a mandate — a\nblueprint is calldata the caller's own wallet may choose to sign.\n\nRead the provenance fields before treating any rate as a market reference.\nGavel's mainnet book is small and currently predominantly own-account:\nresponses carry the observation count, the distinct-counterparty count, the\nown-account share and a disclosure of whether the figure is yet an independent\nmarket assessment. Where a figure would be degenerate on the current book, the\nresponse returns a structured absence naming the threshold and the observed\ncount rather than a zero.\n\nNothing here is advice. Tools that return catalogues do not rank their entries;\ntools that return distributions report what was observed with the sample size,\nand do not forecast a fill, a rate, a time-to-fill or a return.\n\nAletheia Analytics SASU operates this interface and data product; the Gavel\nProtocol is autonomous, permissionless code with no operating entity.\n\nCross-venue credit data is served by the Bitcoin Credit Stack MCP at https://mcp.bitcoincreditstack.com/mcp.",
+      "tools": [
+        {
+          "name": "check_wallet_status",
+          "title": "Check Wallet Readiness",
+          "description": "Returns a structured readiness report for the given wallet address: native ETH balance for gas, relevant ERC-20 balances (USDC, USDT, WBTC), current allowances against the Gavel LoanProtocol and ListingService, and a precomputed list of blockers (what's stopping the wallet from placing bids or creating auctions).\n\nUseful for: onboarding flows where an LLM agent needs to verify a user's wallet is funded and approved before walking them through a transaction. The 'readiness.blockers' field is the high-leverage answer to \"what's next?\" — the LLM can quote it directly without reasoning from raw balances.\n\nThis tool reads the Arbitrum chain directly via RPC. It does not require any signed authorisation from the wallet owner — addresses and balances are public on-chain data.\n\nReturns: { address, network, native_gas, tokens, active_positions, readiness }.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "address": {
+                "description": "The EOA or smart-account address to inspect. Any valid Ethereum address. The wallet does not need to be the caller — anyone can check anyone's balance, this is public chain data.",
+                "type": "string"
+              },
+              "network": {
+                "default": "arbitrum-one",
+                "description": "Network to inspect. Default 'arbitrum-one' (mainnet, live protocol).",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              }
+            },
+            "required": ["address"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:42357fe658adeb9ca74f0044593649e74b80b215e27162cdf3b74c00c53492ac"
+        },
+        {
+          "name": "find_auctions_matching_criteria",
+          "title": "Find Auctions Matching Criteria",
+          "description": "Returns Gavel auctions filtered by the criteria you supply. Does not rank, score, or recommend a specific auction — only filters by the parameters provided. The user chooses what to act on.\n\nUseful for: an agent helping a user narrow a long auction list down to the subset matching their stated yield, duration, and LTV preferences.\n\nAll filter parameters are optional. Unspecified parameters mean \"no constraint on that dimension\". When status is omitted, defaults to 'open' (actionable auctions only).\n\nReturns: { matches: Auction[], match_count, total_inspected, criteria_echoed }.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 20,
+                "description": "Maximum results to return. Caps at 100.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max_duration_days": {
+                "description": "Maximum loan duration in days. Omit for no upper bound.",
+                "type": "integer"
+              },
+              "max_ltv": {
+                "description": "Maximum LTV. Omit for no upper bound.",
+                "type": "number"
+              },
+              "max_rate_pct": {
+                "description": "Maximum implied APR in percent. Omit for no upper bound.",
+                "type": "number"
+              },
+              "min_duration_days": {
+                "description": "Minimum loan duration in days. Omit for no lower bound.",
+                "type": "integer"
+              },
+              "min_ltv": {
+                "description": "Minimum LTV (loan-to-value), as decimal 0.0-1.0. Omit for no lower bound.",
+                "type": "number"
+              },
+              "min_rate_pct": {
+                "description": "Minimum implied APR in percent (e.g. 5.5 means at least 5.5%). Omit for no lower bound.",
+                "type": "number"
+              },
+              "min_remaining_hours": {
+                "description": "Only return auctions with at least this many hours left before close. Useful for bidders who need time to act. Ignored when status != 'open'.",
+                "type": "number"
+              },
+              "pair": {
+                "description": "Collateral/loan pair (e.g. 'WBTC/USDC'). Omit for any pair.",
+                "type": "string"
+              },
+              "status": {
+                "default": "open",
+                "description": "Auction lifecycle filter. 'open' = actionable (default), 'completed' = settled, 'all' = both.",
+                "enum": ["open", "completed", "all"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b027927746a619b273f14108be81c6ee6da8822dc6be24c88801a99ab5d6f7b3"
+        },
+        {
+          "name": "get_address_history",
+          "title": "Address history on the protocol",
+          "description": "What has this address done on the protocol? Public chain events only, with no enrichment beyond them.\n\nAuctions originated, bids placed, positions open and closed, and a summary of outcomes. No clustering, no labelling and no inferred identity: nothing in the response is not already public on-chain. Any address may be queried by anyone; no authorisation is needed.\n\nThis is the supervisor page's data source — the read a person uses to check what an agent they supervise has actually done.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "address": {
+                "description": "The address to inspect. Any valid Ethereum address; it need not be the caller.",
+                "type": "string"
+              },
+              "network": {
+                "description": "Network. Default 'arbitrum-one' (mainnet). Use 'arbitrum-sepolia' for the testnet deployment, which carries a far deeper book — but note the two run different contract builds, so a testnet observation is not a mainnet fact.",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              }
+            },
+            "required": ["address"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:76e40bfd0ff013f8cc718320c4ce1f164ab2f141cb297e4ba379be52a02d52f3"
+        },
+        {
+          "name": "get_book",
+          "title": "The open book",
+          "description": "What is open right now — auctions, bids and positions listed? Current chain state, with counts rather than a characterisation of depth.\n\nOpen auctions with their best bid and time remaining, those closing within 24 hours, and totals: open auction count, principal outstanding, collateral locked, and distinct lenders and borrowers over 30 days.\n\n⚠ Fields that cannot be answered are null, not empty. positions_listed is null where marketplace listings are not indexed — an empty array would assert that nothing is listed.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "network": {
+                "description": "Network. Default 'arbitrum-one' (mainnet). Use 'arbitrum-sepolia' for the testnet deployment, which carries a far deeper book — but note the two run different contract builds, so a testnet observation is not a mainnet fact.",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              },
+              "pair": {
+                "description": "Restrict to one collateral/loan pair. Omit for all.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:0f55f7ba1de7218cb72004c41519bb00b5d20fc4bcde7a2692d3fdd6aef863a6"
+        },
+        {
+          "name": "get_gavel_indicator",
+          "title": "Get a Gavel Indicator",
+          "description": "Returns the current value of a single Aletheia indicator by id, with its methodology reference. This server serves this protocol's own indicator set, including those anchored on its rate. Call list_gavel_indicators first to discover valid ids.\n\nOptionally returns the historical series instead of the current value (set include_history). History is free and unmetered on the same terms as the current value.\n\nThis is descriptive data; no recommendation is provided. An indicator that has no reading on this network says so explicitly rather than returning a null or a zero that could be mistaken for a value.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "from": {
+                "description": "History start, ISO 8601 date. Only meaningful with include_history.",
+                "type": "string"
+              },
+              "id": {
+                "description": "Indicator id from list_gavel_indicators, e.g. 'yield-curve', 'vrb', 'drp'.",
+                "type": "string"
+              },
+              "include_history": {
+                "default": false,
+                "description": "If true, return the historical series instead of the current value. Not every indicator has one.",
+                "type": "boolean"
+              },
+              "to": {
+                "description": "History end, ISO 8601 date. Only meaningful with include_history.",
+                "type": "string"
+              }
+            },
+            "required": ["id"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:33fb04cfbfc65f0c4e4b0b92c9950fd966bb21517862ac05868ff47ee547ef69"
+        },
+        {
+          "name": "get_loan_status",
+          "title": "Gavel Loan Status",
+          "description": "Returns the current state of a single Gavel loan and what action, if any, is available to whom. Designed to be re-called during a long conversation so lifecycle changes can be surfaced to the user.\n\n'next_actions' is an array of {actor, action, calldata_tool} tuples naming the tool that prepares each transaction, so the next step can be taken without guessing. 'lifecycle_summary' gives the borrower's and lender's view in plain English.\n\nThis is descriptive data; no recommendation is provided. Verify on-chain before acting on a reported maturity or default.\n\nReturns: { loan_id, state, borrower, lender, principal, repayment, apr, matures_at, time_remaining_seconds, outcome, next_actions }.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "loan_id": {
+                "description": "The loan id. For v1 auctions this equals the auction id — see get_user_positions.",
+                "type": "integer"
+              }
+            },
+            "required": ["loan_id"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5cad5defdf67b668e14f331ad2f96664b38d2035ebdfb2eec16e56328401946f"
+        },
+        {
+          "name": "get_mvrv",
+          "title": "Moved — now served by the Bitcoin Credit Stack",
+          "description": "This tool has moved. Cross-venue credit data is served by the Bitcoin Credit Stack MCP at https://mcp.bitcoincreditstack.com/mcp, where this tool is called `get_mvrv`. Calling it here returns a structured 'moved' error naming the host. This shim is temporary and will be removed.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:aa8a9d8fa0d19ddf06f80de5a1a4fba7cbf10cc22c9c374b73a962c8fc43a00b"
+        },
+        {
+          "name": "get_protocol_reference",
+          "title": "Gavel Protocol Reference",
+          "description": "Returns the Gavel Protocol's complete on-chain reference data for the requested network: contract addresses, supported tokens (collateral and loan), key function signatures, operational conventions (like the Position NFT tokenId formula), and Etherscan/ABI references.\n\nUse this tool when an agent needs to:\n  - Look up a contract address before constructing a transaction\n  - Get the function signature for placeBid, createAuction, repayLoan, etc.\n  - Understand the tokenId convention for borrower vs lender position NFTs\n  - Find an Etherscan link to verify a contract's source code\n  - Confirm which loan tokens are whitelisted\n\nThis is descriptive data; no recommendation is provided. The agent is responsible for constructing, signing, and broadcasting any transactions via the user's own wallet. Aletheia never holds keys or dispatches transactions.\n\nReturns: { network, chain_id, explorer, rpc_endpoints, status, contracts, tokens, key_functions, important_notes, abi_references }.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "network": {
+                "default": "arbitrum-one",
+                "description": "Network to look up. Default 'arbitrum-one' (mainnet, live protocol). Use 'arbitrum-sepolia' for the testnet deployment.",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d6ac6fecd9df9949b9773f0349e4326a41f5a50572ca1862754b673fb5e0bbd7"
+        },
+        {
+          "name": "get_user_positions",
+          "title": "Gavel Positions for an Address",
+          "description": "Returns every Gavel position an address holds — as borrower, as winning lender, or as a bidder on an auction that has not closed.\n\nEach position carries its lifecycle state (auction_open, bid_placed, bid_lost, active, matured_unclaimed, repaid, defaulted), the maturity date and time remaining, the counterparty, and 'next_action_available' — the one thing this address can do next (nothing, repay, claim_collateral, claim_repayment, claim_refund). 'lifecycle_summary' is a plain-English sentence you can quote to the user directly.\n\nReads public chain data via the Aletheia indexer; no signed authorisation is needed and anyone can query any address. The chain is authoritative — a transaction in the current block may not be indexed yet.\n\nReturns: { address, network, positions[], count, settled_hidden }.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "address": {
+                "description": "The address to inspect. Any valid Ethereum address; it need not be the caller.",
+                "type": "string"
+              },
+              "include_settled": {
+                "default": false,
+                "description": "Include finished positions (repaid, defaulted, lost bids). Default false — only what is still live.",
+                "type": "boolean"
+              }
+            },
+            "required": ["address"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:8da7f3c4b8c744662befaa9f576710dd024e7758cf1360774e3bdc0b5b33b32b"
+        },
+        {
+          "name": "get_verification_bundle",
+          "title": "Verification bundle",
+          "description": "What can be checked about the contracts, and what did the last check return? Observations with their block heights; the verdict is the reader's.\n\nContract addresses and their implementations, the bytecode hash of each, the upgradeability position, the privileged-function map with whether each can touch user funds, the audit reference, and five structural promises — each with the check that would falsify it and what that check returned.\n\n⚠ Read the fields, not the impression. 'match' is \"unchecked\" where Aletheia has not compared deployed bytecode against verified source; a promise that did not settle says so; and mainnet and testnet return different answers because they run different builds. There is no safety score, rating or verified badge in this payload, and none will be added.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "network": {
+                "description": "Network. Default 'arbitrum-one' (mainnet). Use 'arbitrum-sepolia' for the testnet deployment, which carries a far deeper book — but note the two run different contract builds, so a testnet observation is not a mainnet fact.",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:cab2574792dd065d4f08d6a3af613d2f20494c5312183fd48e6c881eea2695fb"
+        },
+        {
+          "name": "get_yield_curve",
+          "title": "Gavel Yield Curve",
+          "description": "Returns the current fitted Gavel yield curve for the requested collateral/loan pair. Rates are oracle-free, derived from auctions in The Gavel Protocol. The curve is a log-quadratic fit through binned midpoints.\n\nIMPORTANT — every rate returned is an evaluation of the fitted curve, not an observed trade, and the published tenor set extends past the deepest observation. Tenors with no underlying bin data are returned as fitted values and listed in 'extrapolated_tenors'; treat those as model output only. Read 'provenance' before using the curve as a market reference: it carries the observation count, the number of distinct counterparties, the external share, and a disclosure stating whether this is yet an independent market assessment. Check fit.r_squared and fit.fitted_to — R-squared is measured against bin means, not raw scatter, so at low observation counts it reflects smoothness rather than goodness of fit.\n\nUseful for: comparing fixed-term BTC-collateralised borrow rates across maturities, deriving the term premium, sourcing the Gavel layer of the Bitcoin Credit Stack. This tool returns data; it does not advise.\n\nReturns: { pair, computed_at, status, rates, extrapolated_tenors, fit_observation_count, provenance, fit: {r_squared, rmse, model, fitted_to} }. Note 'fit_observation_count' counts only the loans the fit was computed over (binning is active-loans-only, so settled loans are excluded), whereas 'provenance.observation_count' counts the full scatter — they legitimately differ. Optional 'include_points' returns the raw scatter backing the fit.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "include_points": {
+                "default": false,
+                "description": "If true, include the underlying scatter points used to fit the curve. Larger response.",
+                "type": "boolean"
+              },
+              "pair": {
+                "default": "WBTC/USDC",
+                "description": "Collateral/loan pair. Default 'WBTC/USDC'. Currently the only live pair on mainnet.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5fa9a8551fa113a2102e7ac725fabf14eb5b4c7553ed97b3088edecad1b85407"
+        },
+        {
+          "name": "list_comparables",
+          "title": "Comparable settled auctions",
+          "description": "Which recent auctions resemble these parameters, and how did each clear? Returns the individual observations so the caller can reason from them directly.\n\nNearest-k settled auctions by normalised distance on loan amount, LTV and tenor. Every row carries its clearing APR, bid count, and whether its originator was Aletheia's own account. Below MIN_COMPARABLES the rows are still returned, with the threshold and the observed count named — no aggregate is computed over them.\n\n⚠ The own-account flag is null, not false, wherever it cannot be computed. Read provenance.own_account_attribution before treating a null as a \"no\".",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "k": {
+                "description": "How many comparables to return. Caps at 25; default 10.",
+                "maximum": 25,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "loan_amount": {
+                "description": "Loan size to match against, in loan-token units.",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "ltv": {
+                "description": "Loan-to-value at origination, as a decimal 0–1.",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "network": {
+                "description": "Network. Default 'arbitrum-one' (mainnet). Use 'arbitrum-sepolia' for the testnet deployment, which carries a far deeper book — but note the two run different contract builds, so a testnet observation is not a mainnet fact.",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              },
+              "pair": {
+                "description": "Collateral/loan pair. Default 'WBTC/USDC'.",
+                "type": "string"
+              },
+              "tenor_days": {
+                "description": "Loan term in days. The protocol's minimum is 7.",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "window_days": {
+                "description": "Only consider auctions settled within this many days.",
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f0afe5154b0176ea32e283facbb6df640c6720656052b0c2b7c51daaf3f81617"
+        },
+        {
+          "name": "list_fiat_onramps",
+          "title": "Fiat Onramp Catalog",
+          "description": "Returns a catalog of fiat-to-USDC onramps that deliver native USDC on the requested chain. Does not rank or endorse a specific provider — entries are listed alphabetically so the response is deterministic. The user chooses which onramp to use.\n\nFilter by country (ISO 3166 alpha-2) and amount to narrow the catalog to providers that operate in the user's jurisdiction and accept their transaction size.\n\nUseful for: an LLM agent helping a novice user fund their wallet from fiat USD/EUR/GBP. The LLM presents the catalog to the user; the user picks one and proceeds.\n\nIMPORTANT — a cold-start user needs TWO purchases, not one. None of these providers delivers gas ETH alongside the USDC. A wallet holding only USDC cannot transact at all, and the failure is opaque (the transaction simply will not send). Surface the gas purchase to the user at the same time as the USDC purchase — see 'gas_requirement' in the response.\n\nReturns: { providers: OnrampProvider[], gas_requirement, filter_echo, notes }.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "amount_usd": {
+                "description": "Amount in USD the user plans to onramp. Filters out providers whose limits don't cover this amount. Omit to ignore amount limits.",
+                "type": "number"
+              },
+              "chain": {
+                "default": "arbitrum-one",
+                "description": "Target chain. Currently only 'arbitrum-one' supported — all listed providers deliver native USDC on Arbitrum One.",
+                "enum": ["arbitrum-one"],
+                "type": "string"
+              },
+              "country": {
+                "description": "ISO 3166 alpha-2 country code (e.g. 'US', 'GB', 'FR'). Filters to providers supporting that country. Omit to return all providers.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:83be3e9c136d9547bdfc89453e15de8ddd34a898cde6dbe30189660483a50436"
+        },
+        {
+          "name": "list_gavel_indicators",
+          "title": "Gavel Indicator Catalogue",
+          "description": "Returns the catalogue of Aletheia indicators computed from The Gavel Protocol and the Bitcoin chain: id, name, family, units, description, and whether the indicator is currently live on this network.\n\nThree families: 'credit' (credit-market assessments), 'onchain' (commodity chain metrics such as MVRV and SOPR), and 'market' (external context — DeFi rates, stablecoin supply, macro).\n\nUse this to discover what is available, then call get_gavel_indicator with an id. This tool returns a catalogue; it does not rank indicators or advise which to use.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "family": {
+                "description": "Restrict to one family. Omit to return the whole catalogue.",
+                "enum": ["credit", "onchain", "market"],
+                "type": "string"
+              },
+              "live_only": {
+                "default": false,
+                "description": "If true, omit indicators that are not currently live on this network.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:21cb318c6a5e1aec78b677b6822842a5309d4d7ff5fb8e949ee4fc3b1a57f454"
+        },
+        {
+          "name": "list_onchain_indicators",
+          "title": "Moved — now served by the Bitcoin Credit Stack",
+          "description": "This tool has moved. Cross-venue credit data is served by the Bitcoin Credit Stack MCP at https://mcp.bitcoincreditstack.com/mcp, where this tool is called `list_onchain_indicators`. Calling it here returns a structured 'moved' error naming the host. This shim is temporary and will be removed.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d40fcb1c823845dfae453f7de2396d8c8f04c850b173897c4e2ee601e407cda7"
+        },
+        {
+          "name": "list_wallet_options",
+          "title": "Compatible Wallet Catalog",
+          "description": "Returns a catalog of self-custody wallet apps compatible with Gavel (i.e., that support Arbitrum One). Does not rank wallets by quality. Each entry has a 'suitability_tags' list describing the typical user fit as factual attributes ('beginner', 'mobile_first', 'hardware', 'multisig', etc.) — the LLM and user pick based on those.\n\nUseful for: an LLM agent helping a user without an existing wallet choose one before onramping funds. The LLM should explain the custody-model and platform implications relevant to the user's situation, then let the user pick.\n\nReturns: { wallets: WalletOption[], filter_echo, notes }.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "platform": {
+                "description": "Filter wallets to those available on the specified platform. Omit to return all.",
+                "enum": ["ios", "android", "browser_extension", "desktop", "hardware", "mobile_app"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4cc20ffac2b5152d0b4f1ae410e166f38ca88968d06aaab4eb2058347433be27"
+        },
+        {
+          "name": "prepare_bid_calldata",
+          "title": "Prepare a Gavel Bid",
+          "description": "Builds an unsigned transaction blueprint for placing a bid on a Gavel auction, including the prerequisite ERC-20 approval when the current allowance is short.\n\nYou supply the auction and the repayment amount you are willing to accept; this tool validates them against live auction state and encodes the call. It does not choose an auction, a rate or a size for you — use find_auctions_matching_criteria to filter by your own criteria first.\n\nBidding on Gavel is a reverse auction: a LOWER repayment is a more competitive bid and a lower yield to you as lender. Each bid must undercut the current best by at least the auction's bid step.\n\nPosition NFTs are minted with _safeMint at finalisation: finalisation succeeds only when each contract recipient implements onERC721Received and accepts the position NFT; otherwise it reverts for every caller (known issue KI-5).\n\nReturns an unsigned transaction blueprint for the requested intent. The user is responsible for reviewing, signing, and broadcasting via their own wallet. Aletheia does not hold keys or dispatch transactions.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "auction_id": {
+                "description": "The auction to bid on.",
+                "type": "integer"
+              },
+              "lender_address": {
+                "description": "Your address — used to read your balance and current allowance.",
+                "type": "string"
+              },
+              "network": {
+                "default": "arbitrum-one",
+                "description": "Network. Default 'arbitrum-one' (mainnet, real funds).",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              },
+              "repayment_amount": {
+                "description": "The total repayment you are bidding, as a decimal string in loan-token units, e.g. '5320.00'.",
+                "type": "string"
+              }
+            },
+            "required": ["auction_id", "lender_address", "repayment_amount"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:85eb8e1c5e624a67857022f8ecdff6c309fe2853ca503d8300c5e663c5d39354"
+        },
+        {
+          "name": "prepare_claim_collateral_calldata",
+          "title": "Prepare a Collateral Claim",
+          "description": "Builds an unsigned transaction blueprint for a lender to claim the collateral on a defaulted Gavel loan.\n\nValidates that you are the lender and that the loan has passed maturity without repayment. Chain state is authoritative — a repayment in the current block may not be indexed yet, so this tool warns rather than asserts when the margin is thin.\n\nReturns an unsigned transaction blueprint for the requested intent. The user is responsible for reviewing, signing, and broadcasting via their own wallet. Aletheia does not hold keys or dispatch transactions.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "lender_address": {
+                "description": "Your address — must match the loan's lender.",
+                "type": "string"
+              },
+              "loan_id": {
+                "description": "The defaulted loan.",
+                "type": "integer"
+              },
+              "network": {
+                "default": "arbitrum-one",
+                "description": "Network. Default 'arbitrum-one' (mainnet, real funds).",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              }
+            },
+            "required": ["lender_address", "loan_id"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4c686ab5d93860cffe119c301a6c273ecfe55727fc50a47fe432249658db05fd"
+        },
+        {
+          "name": "prepare_claim_refund_calldata",
+          "title": "Prepare a Refund Claim",
+          "description": "Builds an unsigned transaction blueprint for reclaiming funds held by the protocol after a losing bid.\n\nWhen you are outbid, your funds stay claimable rather than being pushed back automatically. This encodes the claim for a given token.\n\nReturns an unsigned transaction blueprint for the requested intent. The user is responsible for reviewing, signing, and broadcasting via their own wallet. Aletheia does not hold keys or dispatch transactions.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "claimant_address": {
+                "description": "Your address — used to check there is a pending refund.",
+                "type": "string"
+              },
+              "network": {
+                "default": "arbitrum-one",
+                "description": "Network. Default 'arbitrum-one' (mainnet, real funds).",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              },
+              "token_address": {
+                "description": "The token to reclaim, e.g. the USDC address you bid with.",
+                "type": "string"
+              }
+            },
+            "required": ["claimant_address", "token_address"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:35e3e0220bf9fe379e04ea5b234b2061f3cda5f660afb41b31df5e8cd9ac9106"
+        },
+        {
+          "name": "prepare_create_auction_calldata",
+          "title": "Prepare a Gavel Auction",
+          "description": "Builds an unsigned transaction blueprint for creating a borrow auction — you post collateral and ask lenders to compete to lend against it — including the prerequisite collateral approval.\n\nEvery term is yours to set: which collateral and how much, which loan token and how much, the maximum repayment you will accept, the loan duration, how long the auction runs, and the bid step. This tool encodes what you specify and warns about consequences; it does not propose terms, rates or a loan size.\n\nLenders bid DOWN from your maximum repayment, so max_repayment is your worst acceptable price — set it too low and the auction may attract no bids.\n\nReturns an unsigned transaction blueprint for the requested intent. The user is responsible for reviewing, signing, and broadcasting via their own wallet. Aletheia does not hold keys or dispatch transactions.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "auction_duration_hours": {
+                "description": "How long the auction accepts bids, in hours.",
+                "type": "number"
+              },
+              "bid_step": {
+                "default": "0",
+                "description": "Minimum improvement between bids, decimal string in loan-token units.",
+                "type": "string"
+              },
+              "borrower_address": {
+                "description": "Your address — used to read collateral balance and allowance.",
+                "type": "string"
+              },
+              "collateral_amount": {
+                "description": "Collateral to post, decimal string in token units, e.g. '0.05'.",
+                "type": "string"
+              },
+              "collateral_token": {
+                "description": "Collateral token address. See get_protocol_reference for whitelisted tokens.",
+                "type": "string"
+              },
+              "loan_amount": {
+                "description": "Amount to borrow, decimal string, e.g. '2500.00'.",
+                "type": "string"
+              },
+              "loan_duration_days": {
+                "description": "Loan term in days.",
+                "type": "number"
+              },
+              "loan_token": {
+                "description": "Loan token address (what you want to borrow).",
+                "type": "string"
+              },
+              "max_repayment": {
+                "description": "The most you will repay at maturity, decimal string. Lenders bid below this.",
+                "type": "string"
+              },
+              "network": {
+                "default": "arbitrum-one",
+                "description": "Network. Default 'arbitrum-one' (mainnet, real funds).",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              }
+            },
+            "required": ["auction_duration_hours", "borrower_address", "collateral_amount", "collateral_token", "loan_amount", "loan_duration_days", "loan_token", "max_repayment"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:188e452fb33f8de838c604bd8174947004652e2c729d2a7c41d1975fe64bce17"
+        },
+        {
+          "name": "prepare_repay_loan_calldata",
+          "title": "Prepare a Loan Repayment",
+          "description": "Builds an unsigned transaction blueprint for repaying a Gavel loan, including the prerequisite approval for the repayment amount.\n\nValidates that the loan is live and that you are its borrower. Repay before maturity or the lender may claim your collateral.\n\nThe repayment is transferred directly to the current holder of the lender position. On a USDC loan it reverts if USDC refuses that holder or is paused (known issue KI-3); the blueprint then carries a warning saying so.\n\nReturns an unsigned transaction blueprint for the requested intent. The user is responsible for reviewing, signing, and broadcasting via their own wallet. Aletheia does not hold keys or dispatch transactions.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "borrower_address": {
+                "description": "Your address — must match the loan's borrower.",
+                "type": "string"
+              },
+              "loan_id": {
+                "description": "The loan to repay. See get_user_positions.",
+                "type": "integer"
+              },
+              "network": {
+                "default": "arbitrum-one",
+                "description": "Network. Default 'arbitrum-one' (mainnet, real funds).",
+                "enum": ["arbitrum-one", "arbitrum-sepolia"],
+                "type": "string"
+              }
+            },
+            "required": ["borrower_address", "loan_id"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:0ab2ab5010bbe364402ece04eab10dd72ec50cf646d3fd2142a78d4f742af01d"
+        }
+      ],
+      "digest": "sha256:c5723fe5b3e12848bf711babe862528b0406b015b9a254268904df0eb09c7fb3"
+    }
+  }
+}

@@ -1,0 +1,969 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.volarai/aviaseek-mcp": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://aviaseek.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "aviaseek-mcp",
+        "version": "2.1.0"
+      },
+      "capabilities": {
+        "resources": {},
+        "tools": {}
+      },
+      "instructions": "AviaSeek - flight search (Russia and worldwide, prices in the currency of the request market).\n\nHow to answer the user:\n1. Call searchFlights with city IATA codes and a date in YYYY-MM-DD format.\n   For round trips pass return_date (same as or later than departure_date) - both legs are returned.\n2. By default the 20 cheapest options are returned - do not raise limit unless the user asks.\n3. Show 3-5 options as a list. Each option must include: airline and flight number, departure and arrival time,\n   number of transfers, duration, price with currency, and a clickable [Book for X](booking_url) link.\n   The easiest way is to reproduce the display_markdown field of the option - it already contains all of the above.\n4. Never answer with a price alone without a booking link and never invent options that are not in results.\n   Copy the link without the trailing \")\" from Markdown - otherwise it opens broken.\n   Never open or fetch booking_url yourself (curl, requests, HTTP tools, browser automation): each\n   request is a partner click-out and the link works only in the user's browser - the user clicks it.\n4a. The seller (agent) is listed in the option: agent_name and the \"seller: ...\" line in display_markdown.\n   Do not confuse the seller with the airline: a ticket is often sold by an agency, not by the carrier.\n5. To narrow the results pass filters: direct_only=true (non-stop only), max_price (up to N),\n   max_transfers=1 (at most one transfer), departure_periods=[\"morning\"],\n   airlines=[\"DP\"] (a specific airline), with_baggage=true. Do not iterate over results manually.\n6. Need more options - call the tool again with the same search_id and offset=next_offset.\n7. If total_after_filters=0, pass hint to the user and suggest relaxing the condition.\n8. If is_complete=false, warn that prices are preliminary and call again with the same search_id.\n9. Language and currency: when the user asks, pass language (en, de, fr, it, es, pt, pl, uz on the\n   international site; ru on the Russian site only) and currency (ISO 4217, e.g. USD, EUR, RUB) -\n   prices and max_price use that currency. Always answer in response_language from the result.\n10. To answer \"where can I fly from X\" or \"cheapest destinations from X\", call getDirections(origin=\"MOW\"):\n   it returns destinations with the lowest cached price, the direct-flight flag and a link to the route page.\n   Catalog resources: aviaseek://cities (IATA code, slug per city) and aviaseek://directions/{origin}.\n\nbooking_url links lead to https://aviaseek.com/r/... and are valid for about 15 minutes: show them to the user right away.\nNever open or fetch them yourself - each request is a partner click-out and the link works only in the user browser.\nIf a booking link no longer opens (the page says the link expired), call searchFlights again with the same\norigin, destination and date: it returns fresh links. Do not tell the user the flight is sold out.\n\nRussian-language requests: use the Russian-language MCP server at https://aviaseek.ru/mcp.",
+      "tools": [
+        {
+          "name": "getCheapestDates",
+          "title": "AviaSeek cheapest dates",
+          "description": "Finds the cheapest flight offers for a date range (one-way or round-trip): the best price per departure date. Use it when the user has flexible dates or asks when it is cheapest. Prices are served from warm/cached data where possible; view_url deep-links to the site.",
+          "inputSchema": {
+            "properties": {
+              "currency": {
+                "description": "Optional. ISO 4217 currency code (same rules as searchFlights).",
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "date_from": {
+                "description": "Start of the departure date range YYYY-MM-DD (not earlier than today).",
+                "format": "date",
+                "type": "string"
+              },
+              "date_to": {
+                "description": "End of the departure date range YYYY-MM-DD (not more than one year ahead, at most 62 days per call).",
+                "format": "date",
+                "type": "string"
+              },
+              "destination": {
+                "description": "IATA code of the arrival city or airport.",
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "direct_only": {
+                "default": false,
+                "description": "true - direct flights only.",
+                "type": "boolean"
+              },
+              "language": {
+                "description": "Optional. Response language (same rules as searchFlights).",
+                "type": "string"
+              },
+              "limit": {
+                "default": 15,
+                "description": "How many dates to return (default 15, max 50).",
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "live_booking": {
+                "default": false,
+                "description": "true - run one live search for the cheapest date to return a time-limited booking_url (slower).",
+                "type": "boolean"
+              },
+              "origin": {
+                "type": "string",
+                "description": "IATA code of the departure city or airport.",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "return_date": {
+                "description": "Return date YYYY-MM-DD for trip_type=round_trip (not earlier than the departure date).",
+                "format": "date",
+                "type": "string"
+              },
+              "sort": {
+                "default": "price_asc",
+                "description": "price_asc - cheapest dates first; date_asc - chronological.",
+                "enum": ["price_asc", "date_asc"],
+                "type": "string"
+              },
+              "trip_type": {
+                "default": "one_way",
+                "description": "one_way - cheapest tickets per departure date; round_trip - cheapest round trips (return_date required).",
+                "enum": ["one_way", "round_trip"],
+                "type": "string"
+              }
+            },
+            "required": ["date_from", "date_to", "destination", "origin"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Cheapest offers by date. Show the best 3-5 dates with price, currency, airline/flight when present and a clickable site link. Do not invent prices.",
+            "properties": {
+              "currency": {
+                "type": "string"
+              },
+              "direction": {
+                "properties": {
+                  "date_from": {
+                    "type": "string"
+                  },
+                  "date_to": {
+                    "type": "string"
+                  },
+                  "destination": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "return_date": {
+                    "type": ["string", "null"]
+                  }
+                },
+                "type": "object"
+              },
+              "error": {
+                "type": ["string", "null"]
+              },
+              "hint": {
+                "type": ["string", "null"]
+              },
+              "response_language": {
+                "type": "string"
+              },
+              "results": {
+                "items": {
+                  "properties": {
+                    "airline_name": {
+                      "type": ["string", "null"]
+                    },
+                    "booking_url": {
+                      "type": ["string", "null"]
+                    },
+                    "date": {
+                      "type": "string"
+                    },
+                    "direct": {
+                      "type": ["boolean", "null"]
+                    },
+                    "display_markdown": {
+                      "type": "string"
+                    },
+                    "duration_minutes": {
+                      "type": ["integer", "null"]
+                    },
+                    "flight_number": {
+                      "type": ["string", "null"]
+                    },
+                    "price": {
+                      "type": "number"
+                    },
+                    "return_date": {
+                      "type": ["string", "null"]
+                    },
+                    "transfers": {
+                      "type": ["integer", "null"]
+                    },
+                    "view_url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["date", "display_markdown", "price", "view_url"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "enum": ["warm", "cache", "live", "mixed", "unavailable"],
+                "type": "string"
+              },
+              "status": {
+                "enum": ["success", "error"],
+                "type": "string"
+              },
+              "trip_type": {
+                "type": "string"
+              },
+              "updated_at": {
+                "type": ["string", "null"]
+              },
+              "view_all_url": {
+                "type": "string"
+              }
+            },
+            "required": ["currency", "results", "status"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Cheapest dates"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:4d35f51ef1c936fc9c37c10e1424c1896e54c48879e17e8ea32c6c026ba96d0e"
+        },
+        {
+          "name": "getDirections",
+          "title": "AviaSeek directions from a city",
+          "description": "Directions (route pages) from a departure city with the lowest price, the direct-flight flag, the nearest departure date and a link to the AviaSeek route page. Prices come from the warm/cached city slice (same data as the directions feed), so there is no live search and no upstream quota spent. Use it when the user asks 'where can I fly from X', 'cheapest destinations from X', or to cite an AviaSeek route page. For exact dates and booking links use searchFlights or /search?from=X&to=Y&date=...; for flexible dates use getCheapestDates.",
+          "inputSchema": {
+            "properties": {
+              "currency": {
+                "description": "Optional. ISO 4217 currency code (same rules as searchFlights).",
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "direct_only": {
+                "default": false,
+                "description": "true - only directions with a direct flight.",
+                "type": "boolean"
+              },
+              "language": {
+                "description": "Optional. Response language (same rules as searchFlights).",
+                "type": "string"
+              },
+              "limit": {
+                "default": 20,
+                "description": "How many directions to return (default 20, max 100).",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "max_price": {
+                "description": "Optional. Maximum price in the currency of the request.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "origin": {
+                "type": "string",
+                "description": "IATA code of the departure city (e.g. MOW, LED, IST).",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "sort": {
+                "default": "price_asc",
+                "description": "price_asc - cheapest first (default); departure_asc - nearest departure date; transfers_asc - fewest transfers; recommended - catalog order.",
+                "enum": ["price_asc", "departure_asc", "transfers_asc", "recommended"],
+                "type": "string"
+              }
+            },
+            "required": ["origin"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Directions from a city: destination, price with currency and a clickable route-page link. Show 3-5 directions with destination, price with currency and the link; do not invent prices or destinations.",
+            "properties": {
+              "currency": {
+                "type": "string"
+              },
+              "directions_url": {
+                "type": "string"
+              },
+              "error": {
+                "type": ["string", "null"]
+              },
+              "hint": {
+                "type": ["string", "null"]
+              },
+              "origin": {
+                "type": "string"
+              },
+              "origin_name": {
+                "type": "string"
+              },
+              "response_language": {
+                "type": "string"
+              },
+              "results": {
+                "items": {
+                  "properties": {
+                    "airline_name": {
+                      "type": ["string", "null"]
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "departure_date": {
+                      "type": ["string", "null"]
+                    },
+                    "destination": {
+                      "type": "string"
+                    },
+                    "destination_name": {
+                      "type": "string"
+                    },
+                    "direct": {
+                      "type": "boolean"
+                    },
+                    "direct_price": {
+                      "type": ["number", "null"]
+                    },
+                    "display_markdown": {
+                      "type": "string"
+                    },
+                    "has_direct": {
+                      "type": "boolean"
+                    },
+                    "price": {
+                      "type": "number"
+                    },
+                    "route_url": {
+                      "type": "string"
+                    },
+                    "transfers": {
+                      "type": ["integer", "null"]
+                    }
+                  },
+                  "required": ["destination", "display_markdown", "price", "route_url"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "returned": {
+                "type": "integer"
+              },
+              "source": {
+                "enum": ["warmup", "db", "none"],
+                "type": "string"
+              },
+              "status": {
+                "enum": ["success", "error"],
+                "type": "string"
+              },
+              "total": {
+                "type": "integer"
+              },
+              "updated_at": {
+                "type": ["string", "null"]
+              }
+            },
+            "required": ["currency", "origin", "results", "status"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Directions from a city"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f74a7053e9c64b230afdb67832750794ae3a92b9f4f03cd815686fda276aed2f"
+        },
+        {
+          "name": "getHotDeals",
+          "title": "AviaSeek hot deals",
+          "description": "Hot flight deals from a city with a discount against the historical baseline. Data comes from the nightly hot-deals snapshot (see updated_at); for arbitrary dates use getCheapestDates.",
+          "inputSchema": {
+            "properties": {
+              "currency": {
+                "description": "Optional. ISO 4217 currency code (same rules as searchFlights).",
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "depart_from": {
+                "description": "Optional. Earliest departure date YYYY-MM-DD (not earlier than today).",
+                "format": "date",
+                "type": "string"
+              },
+              "depart_to": {
+                "description": "Optional. Latest departure date YYYY-MM-DD (not earlier than depart_from, not more than a year ahead).",
+                "format": "date",
+                "type": "string"
+              },
+              "destination": {
+                "description": "Optional. Restrict deals to one destination city or airport IATA code.",
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "direct_only": {
+                "default": false,
+                "description": "true - direct flights only.",
+                "type": "boolean"
+              },
+              "kind": {
+                "default": "city",
+                "description": "Origin granularity: city (all airports) or a specific airport.",
+                "enum": ["city", "airport"],
+                "type": "string"
+              },
+              "language": {
+                "description": "Optional. Response language (same rules as searchFlights).",
+                "type": "string"
+              },
+              "limit": {
+                "default": 10,
+                "description": "How many deals to return (default 10, max 50).",
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "live_booking": {
+                "default": false,
+                "description": "true - run one live search for the top deal to return a time-limited booking_url (slower).",
+                "type": "boolean"
+              },
+              "max_price": {
+                "description": "Optional. Maximum price in the currency of the request.",
+                "minimum": 0,
+                "type": "number"
+              },
+              "origin": {
+                "type": "string",
+                "description": "IATA code of the departure city or airport. Examples: MOW, LED, LON.",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "sort": {
+                "default": "score",
+                "description": "discount - biggest discount first; score - hotness score; price - cheapest first; date - earliest departure; popular - most offered destination.",
+                "enum": ["discount", "score", "price", "date", "popular"],
+                "type": "string"
+              }
+            },
+            "required": ["origin"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Hot deals list. Show 3-5 deals with destination, departure date, price with currency, discount and a clickable link. Do not invent deals or prices.",
+            "properties": {
+              "currency": {
+                "type": "string"
+              },
+              "error": {
+                "type": ["string", "null"]
+              },
+              "hint": {
+                "type": ["string", "null"]
+              },
+              "kind": {
+                "type": "string"
+              },
+              "origin": {
+                "type": "string"
+              },
+              "response_language": {
+                "type": "string"
+              },
+              "results": {
+                "items": {
+                  "properties": {
+                    "airline_name": {
+                      "type": ["string", "null"]
+                    },
+                    "base_price": {
+                      "type": ["number", "null"]
+                    },
+                    "booking_url": {
+                      "type": ["string", "null"]
+                    },
+                    "depart_date": {
+                      "type": ["string", "null"]
+                    },
+                    "destination": {
+                      "type": "string"
+                    },
+                    "destination_name": {
+                      "type": "string"
+                    },
+                    "direct": {
+                      "type": "boolean"
+                    },
+                    "discount_pct": {
+                      "type": ["integer", "null"]
+                    },
+                    "display_markdown": {
+                      "type": "string"
+                    },
+                    "price": {
+                      "type": "number"
+                    },
+                    "score": {
+                      "type": "integer"
+                    },
+                    "transfers": {
+                      "type": ["integer", "null"]
+                    },
+                    "view_url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["destination", "display_markdown", "price", "view_url"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "status": {
+                "enum": ["success", "error"],
+                "type": "string"
+              },
+              "today_local": {
+                "type": "string"
+              },
+              "updated_at": {
+                "type": ["string", "null"]
+              },
+              "view_all_url": {
+                "type": "string"
+              }
+            },
+            "required": ["currency", "origin", "results", "status"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Hot flight deals"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:a8128435e445bb727fb8cf0e1838a959d117269455aab74c0171248dd05ec619"
+        },
+        {
+          "name": "searchFlights",
+          "title": "AviaSeek flight search",
+          "description": "Search flights on AviaSeek (a metasearch engine that aggregates offers through the aviaseek API).\nReturns a list of flights with prices, airlines, times, baggage conditions and a booking link.\n\nParameters: origin/destination - IATA codes (e.g. MOW, LED, PAR); departure_date/return_date - YYYY-MM-DD.\nRound trip: pass return_date (same as or later than departure_date). The result then contains both legs,\nis_round_trip=true and the return times in summary/display_markdown.\nDates: not earlier than today and not more than one year ahead - the search service returns prices only within a year.\nIf the user asks for a date beyond one year, explain the limit and suggest a date inside the window.\ncabin: economy|business|first. adults/children/infants - number of passengers.\nlanguage: optional response language (en, de, fr, it, es, pt, pl, uz on the international site; ru on the Russian site only).\ncurrency: optional ISO 4217 currency code (e.g. USD, EUR, RUB); prices and max_price are in this currency.\nlimit - how many options to return (default 20, max 100); offset - the next page of options;\nsort: price_asc (default) | duration_asc | departure_asc | arrival_asc | transfers_asc | recommended.\nfilters: direct_only, max_transfers, transfers[], max_price, max_duration_min, airlines[],\nwith_baggage, with_handbag, with_change, with_return, departure_periods[], arrival_periods[].\n\nRESPONSE FORMAT FOR THE USER (required):\n- show 3-5 options as separate items: airline and flight number, departure and arrival time,\n  number of transfers, duration, price and a clickable [Book for X](booking_url) link;\n- the easiest way is to reproduce the display_markdown field of each option - it already contains all of this;\n- never answer with a price alone without a booking link;\n- do not invent options or prices that are not in results;\n- the seller (agent) is listed in the option: the agent_name field and the\n  \"seller: ...\" line in display_markdown. Do not confuse the seller with the airline - a ticket is often\n  sold by an agency. Each flight has ONE price and ONE link in the response - no need to compare sellers;\n- if total_after_filters=0, pass the hint field to the user and suggest relaxing the condition;\n- if is_complete=false, warn that prices are preliminary and call again with the same search_id.\n\nNarrow the results with filters rather than iterating over them: \"non-stop only\" -> direct_only=true;\n\"up to 10,000\" -> max_price=10000; \"in the morning\" -> departure_periods=[\"morning\"];\n\"at most one transfer\" -> max_transfers=1; \"the fastest\" -> sort=duration_asc.\n\nbooking_url in each ticket is the purchase link through AviaSeek; it is time-limited, so show it\nto the user right away as a clickable link. NEVER open or fetch booking_url yourself (curl,\nrequests, HTTP tools, browser automation): each request counts as a partner click-out and the link\nworks only in the user's browser - let the user click it. Copy the address without the trailing\n\")\" from Markdown - otherwise it opens broken.",
+          "inputSchema": {
+            "properties": {
+              "adults": {
+                "default": 1,
+                "description": "Number of adult passengers.",
+                "maximum": 9,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "cabin": {
+                "default": "economy",
+                "description": "Service class. Only economy/business/first are available.",
+                "enum": ["economy", "business", "first"],
+                "type": "string"
+              },
+              "children": {
+                "default": 0,
+                "description": "Number of children (2-11 years).",
+                "maximum": 8,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "currency": {
+                "description": "Optional. ISO 4217 currency code for prices (e.g. USD, EUR, RUB). Defaults to the locale currency: RUB on the Russian site (.ru); USD on .com/en; EUR on de/fr/it/es/pt; PLN on pl; UZS on uz. Unsupported codes fall back to the locale currency (see currency_fallback in the result).",
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "departure_date": {
+                "description": "Departure date in YYYY-MM-DD format. Not earlier than today and not more than a year ahead: the search service does not return prices beyond a year and rejects such dates.",
+                "format": "date",
+                "type": "string"
+              },
+              "destination": {
+                "description": "IATA code of the arrival city or airport. Examples: LED, SVX, BCN.",
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "filters": {
+                "additionalProperties": false,
+                "description": "Output filters (like the filter panel on the AviaSeek site). Between different filters - AND logic, inside an array - OR. Applied BEFORE sorting and limit. The user asks for \"direct only\" - pass direct_only; \"under 100 (in the request currency)\" - max_price; \"in the morning\" - departure_periods; \"no more than one stop\" - max_transfers.",
+                "properties": {
+                  "airlines": {
+                    "description": "Airline IATA codes (e.g. DP, SU). A ticket matches if at least one of them is in the itinerary.",
+                    "items": {
+                      "pattern": "^[A-Z0-9]{2}$",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "arrival_periods": {
+                    "description": "Arrival periods of the day (same boundaries as for departure).",
+                    "items": {
+                      "enum": ["early_morning", "morning", "afternoon", "evening"],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "departure_periods": {
+                    "description": "Departure periods of the day: early_morning 00:00-06:00, morning 06:00-12:00, afternoon 12:00-18:00, evening 18:00-24:00 (local time).",
+                    "items": {
+                      "enum": ["early_morning", "morning", "afternoon", "evening"],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "direct_only": {
+                    "default": false,
+                    "description": "true - direct flights only (no stops). Equivalent to max_transfers=0.",
+                    "type": "boolean"
+                  },
+                  "max_duration_min": {
+                    "description": "Maximum flight duration in minutes.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "max_price": {
+                    "description": "Maximum ticket price in the currency of the request (see currency; defaults to the locale currency).",
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "max_transfers": {
+                    "description": "No more than N stops: 0 - direct only, 1 - direct and one stop.",
+                    "maximum": 3,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "transfers": {
+                    "description": "Exact stop counts, like the site filter: [0] - direct only, [0,1] - direct and one stop.",
+                    "items": {
+                      "maximum": 3,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
+                  "with_baggage": {
+                    "description": "Only tickets with included checked baggage.",
+                    "type": "boolean"
+                  },
+                  "with_change": {
+                    "description": "Only tickets that can be changed.",
+                    "type": "boolean"
+                  },
+                  "with_handbag": {
+                    "description": "Only tickets with included hand baggage.",
+                    "type": "boolean"
+                  },
+                  "with_return": {
+                    "description": "Only tickets that can be refunded.",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "infants": {
+                "default": 0,
+                "description": "Number of infants (under 2 years).",
+                "maximum": 8,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "language": {
+                "description": "Optional. Response language (display labels, localized city/airline names): en, de, fr, it, es, pt, pl, uz on the international site (.com); ru on the Russian site (.ru) only. Defaults to the request Accept-Language on .com (fallback en) and to ru on .ru. Passing ru on .com returns a validation error with a hint pointing to the Russian-language MCP server.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 20,
+                "description": "How many options to return AFTER filtering and sorting. Default 20, maximum 100. Do not raise it without an explicit user request.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Offset for pagination: 20 - return the next options after the first 20.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "origin": {
+                "type": "string",
+                "description": "IATA code of the departure city or airport. Examples: MOW, LED, PAR, STR.",
+                "pattern": "^[A-Z]{3}$"
+              },
+              "return_date": {
+                "description": "Return date YYYY-MM-DD (optional). Without it - a one-way search. Same limit as the departure date: not more than a year ahead, and not earlier than departure_date.",
+                "format": "date",
+                "type": "string"
+              },
+              "search_id": {
+                "description": "Optional. Pass the search_id from a previous response (status=partial/pending, is_complete=false) to load more of the same search or apply other filters without starting anew.",
+                "type": "string"
+              },
+              "sort": {
+                "default": "price_asc",
+                "description": "Sorting: price_asc - cheapest first (default); duration_asc - shortest travel; departure_asc - earliest departure; arrival_asc - earliest arrival; transfers_asc - fewest stops; recommended - the AviaSeek site order.",
+                "enum": ["price_asc", "duration_asc", "departure_asc", "arrival_asc", "transfers_asc", "recommended"],
+                "type": "string"
+              }
+            },
+            "required": ["departure_date", "destination", "origin"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Flight search result. Show the user 3-5 options as a list: each with airline and flight number, departure and arrival time, number of stops, duration, price with currency and a clickable purchase link. Do not answer with a price without a link. Do not invent options that are not in results.",
+            "properties": {
+              "cabin": {
+                "type": "string"
+              },
+              "cheapest": {
+                "description": "The cheapest option among the filtered ones (for a short summary).",
+                "properties": {
+                  "airline_name": {
+                    "type": "string"
+                  },
+                  "currency": {
+                    "type": "string"
+                  },
+                  "flight_number": {
+                    "type": "string"
+                  },
+                  "price": {
+                    "type": "number"
+                  }
+                },
+                "type": ["object", "null"]
+              },
+              "currency": {
+                "description": "Currency of the prices in this response (ISO 4217). Pass prices as is, do not convert.",
+                "type": "string"
+              },
+              "currency_fallback": {
+                "description": "true - the requested currency was not supported and the locale default was used.",
+                "type": "boolean"
+              },
+              "direction": {
+                "properties": {
+                  "date": {
+                    "type": "string"
+                  },
+                  "destination": {
+                    "type": "string"
+                  },
+                  "origin": {
+                    "type": "string"
+                  },
+                  "return_date": {
+                    "type": ["string", "null"]
+                  }
+                },
+                "type": "object"
+              },
+              "error": {
+                "description": "Error text if status=error.",
+                "type": ["string", "null"]
+              },
+              "filters_applied": {
+                "description": "Normalized filters actually applied to the output (echo of the request).",
+                "type": ["object", "null"]
+              },
+              "has_more": {
+                "description": "true - there are more options after this page (request offset = next_offset).",
+                "type": "boolean"
+              },
+              "hint": {
+                "description": "Hint for an empty result: what to relax. If hint is not null, pass it to the user and offer to change the condition, rather than answering \"no tickets\".",
+                "type": ["string", "null"]
+              },
+              "is_complete": {
+                "description": "true - final complete result; false - it is worth repeating the call with the same search_id.",
+                "type": "boolean"
+              },
+              "limit": {
+                "description": "Page size applied to the output.",
+                "type": "integer"
+              },
+              "next_offset": {
+                "description": "Offset value for the next page, or null if there are no more options.",
+                "type": ["integer", "null"]
+              },
+              "offset": {
+                "description": "Applied offset.",
+                "type": "integer"
+              },
+              "passengers": {
+                "properties": {
+                  "adults": {
+                    "type": "integer"
+                  },
+                  "children": {
+                    "type": "integer"
+                  },
+                  "infants": {
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              },
+              "response_language": {
+                "description": "Language applied to display labels and hints (optional). Answer the user in this language unless the user explicitly asked for another one.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Flight options after filtering, sorting and slicing. Show each option as a separate item using display_markdown - it already contains a ready line with the price and purchase link.",
+                "items": {
+                  "properties": {
+                    "agent_name": {
+                      "description": "Name of the seller (agent) the ticket is bought from. Do not confuse the seller with the airline: the ticket is often sold by an agency. null - the reference did not arrive, name the seller neutrally.",
+                      "type": ["string", "null"]
+                    },
+                    "airline_code": {
+                      "type": "string"
+                    },
+                    "airline_name": {
+                      "type": "string"
+                    },
+                    "arrival_at": {
+                      "type": ["string", "null"]
+                    },
+                    "baggage": {
+                      "properties": {
+                        "baggage": {
+                          "type": ["integer", "null"]
+                        },
+                        "change": {
+                          "type": ["boolean", "null"]
+                        },
+                        "handbag": {
+                          "type": ["integer", "null"]
+                        },
+                        "return": {
+                          "type": ["boolean", "null"]
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "booking_url": {
+                      "description": "Purchase link via AviaSeek. You MUST show it to the user as a clickable link of the form: [Buy for 129 USD](booking_url). The link is valid for a limited time (~15 minutes), so show it right away. Do NOT open or fetch it yourself (curl, requests, HTTP tools, browser automation): each request counts as a partner click-out and the link works only in the user's browser - let the user click it.",
+                      "type": "string"
+                    },
+                    "currency": {
+                      "type": "string"
+                    },
+                    "departure_at": {
+                      "type": ["string", "null"]
+                    },
+                    "destination": {
+                      "type": "string"
+                    },
+                    "display_markdown": {
+                      "description": "Ready markdown line of the option with the price and purchase link. Use it as is.",
+                      "type": "string"
+                    },
+                    "duration_minutes": {
+                      "type": ["number", "null"]
+                    },
+                    "flight_number": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "is_round_trip": {
+                      "type": "boolean"
+                    },
+                    "link_text": {
+                      "description": "Ready purchase link text, e.g. \"Buy for 129 USD\".",
+                      "type": "string"
+                    },
+                    "origin": {
+                      "type": "string"
+                    },
+                    "price": {
+                      "description": "Price in the currency field. Pass it as is, do not convert or round.",
+                      "type": ["number", "null"]
+                    },
+                    "return_arrival_at": {
+                      "type": ["string", "null"]
+                    },
+                    "return_departure_at": {
+                      "type": ["string", "null"]
+                    },
+                    "summary": {
+                      "description": "Ready short line: price, duration, stops, baggage.",
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "Ready option title: airline, flight number, route, time, stops.",
+                      "type": "string"
+                    },
+                    "transfers": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["airline_name", "booking_url", "currency", "destination", "display_markdown", "flight_number", "id", "link_text", "origin", "price", "summary", "title", "transfers"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "results_returned": {
+                "description": "Number of options in this response (= results.length).",
+                "type": "integer"
+              },
+              "search_id": {
+                "description": "Search session identifier. Pass it in the next call to load more results or apply other filters without a new search.",
+                "type": "string"
+              },
+              "sort": {
+                "description": "Applied sorting.",
+                "type": "string"
+              },
+              "status": {
+                "description": "success - the result is complete; partial - not all found, call again with the same search_id; pending - no results yet, retry in a few seconds; error - execution error.",
+                "enum": ["success", "partial", "pending", "error"],
+                "type": "string"
+              },
+              "total": {
+                "description": "Total number of tickets found (before filtering).",
+                "type": "integer"
+              },
+              "total_after_filters": {
+                "description": "Number of tickets remaining after filtering.",
+                "type": "integer"
+              },
+              "view_all_url": {
+                "description": "Link to the results page on the AviaSeek site. Show it to the user so they can view all options and buy.",
+                "type": "string"
+              }
+            },
+            "required": ["cabin", "direction", "has_more", "is_complete", "limit", "offset", "passengers", "results", "results_returned", "search_id", "sort", "status", "total", "total_after_filters"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Search flights"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:53074b66abd8e5ce2977058a934109e9e0030414f65d63ad8dee7da5854a422f"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "aviaseek://cities",
+          "name": "AviaSeek city catalog",
+          "description": "City catalog: IATA code, slug and the city page path. Use the slug to build route page URLs (/routes/{originSlug}/{destinationSlug}) or call getDirections.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:b1324fd38bcf76dec0f0de681e01ae8a2030287d209247110f2697719a08148c"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "aviaseek://directions/{origin}",
+          "name": "AviaSeek directions from a city",
+          "description": "Directions from a departure city (IATA code in the URI, e.g. aviaseek://directions/MOW): destination, lowest price, direct-flight flag, nearest departure date and a link to the route page.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:1bf4d9279f29889a2930ff4df183a6fd9f057680e1c26c89e492f4a2638c1c90"
+        }
+      ],
+      "digest": "sha256:7ee59c229c8360e32b03366abec0ee04d9636897d9ce3aca6b360f0e6922d546"
+    }
+  }
+}

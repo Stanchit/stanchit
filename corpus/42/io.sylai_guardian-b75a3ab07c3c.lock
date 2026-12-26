@@ -1,0 +1,442 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.sylai/guardian": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://guardian.sylai.io/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "Syl Guardian",
+        "version": "1.30.0"
+      },
+      "capabilities": {
+        "experimental": {},
+        "prompts": {
+          "listChanged": false
+        },
+        "resources": {
+          "listChanged": false,
+          "subscribe": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Causal guardrail for AI agents. Before acting on a claim like 'X drove Y' (raise or shift an ad budget because ROAS or conversions look good, scale a campaign, change a bid, ship a discount), call guardian_review with the claim's cause (e.g. spend) and effect (e.g. revenue) columns and the underlying dataset. For ad-spend decisions pass the date as time_col, the proposed change as step and known confounders as known_confounders, and drop downstream columns such as roas, clicks and conversions. It returns a pass / caution / hold verdict: 'hold' means the apparent effect is confounded or unsupported, so do not act on it without adjustment. Numbers are computed deterministically, never by an LLM. For datasets larger than ~200 rows, do not paste rows: call guardian_request_upload, run the returned curl command to upload the CSV, then pass the returned dataset_id to guardian_review. Uploaded datasets are single-use: each is deleted when reviewed (and expires after 30 minutes), so to retry or review another claim, request a new upload and upload the CSV again.",
+      "tools": [
+        {
+          "name": "guardian_request_upload",
+          "description": "Get a pre-signed URL for uploading a large CSV (more than ~200 rows).\n\nUse this instead of pasting rows into ``guardian_review``. Returns ``upload_url``,\n``dataset_id`` and a ready-to-run ``curl`` command: run it (replace ``data.csv``\nwith your file; gzip is accepted with ``Content-Encoding: gzip``), then call\n``guardian_review`` with ``dataset_id`` (and no ``csv``/``data``). The URL is\nsingle-use and expires after 30 minutes; the dataset is only usable by the same API\nkey, and is single-use too: it is deleted when ``guardian_review`` reads it (even if\nthat review fails), so request a new upload to retry. This call does not consume\nreview quota.\n",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {},
+            "title": "guardian_request_uploadArguments",
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:e23ddec55b6cb894b30a17c0164815abba7d1dbc037db062b3dc4db59f3460d9"
+        },
+        {
+          "name": "guardian_review",
+          "description": "Sanity-check a causal claim (\"cause drove effect\") before acting on it.\n\nProvide exactly one of ``csv`` (CSV text), ``data`` (list of row objects) or\n``dataset_id`` (a dataset uploaded via ``guardian_request_upload``; use this for\nmore than ~200 rows; single-use, deleted when reviewed) containing columns named by\n``cause`` and ``effect``. Returns a verdict --\n``pass`` (act), ``caution`` (act carefully), or ``hold`` (do not act; the effect\nlooks confounded or unsupported) -- with the naive correlational effect versus the\nconfounder-adjusted causal effect and its confidence interval, the confounders\nadjusted for, a confidence score, a plain-English interpretation, and a\nrecommended action, plus the estimator used and the inferred causal DAG. All numbers\nare deterministic statistics (never LLM-generated); the LLM may only choose an\nestimator id from a fixed whitelist and write the interpretation prose.\n\nArgs:\n    cause: Treatment column the claim says drives the outcome (e.g. \"ad_spend\").\n    effect: Outcome column (e.g. \"new_customers\").\n    csv: Dataset as CSV text (header row required).\n    data: Dataset as a list of row records (alternative to ``csv``).\n    dataset_id: ID returned by ``guardian_request_upload`` after uploading the CSV\n        (alternative to ``csv``/``data``; for datasets above ~200 rows). Single-use:\n        the dataset is deleted when reviewed, so re-upload to retry.\n    known_confounders: Columns to adjust for; otherwise discovered automatically.\n    context: Free-text business context, e.g. \"Q3 promo evaluation\". Accepted but\n        not currently used in the analysis or interpretation.\n    units: Display-only unit hints by column, e.g. {\"ad_spend\": \"USD\"}.\n    step: A concrete treatment step (e.g. 1000 for a $1,000 spend increase) to\n        restate the effect in business terms (cost per incremental outcome, ...).\n    time_col: Column to order rows by for time series (autocorrelation-robust\n        standard errors and adstock).\n    adstock: Opt-in geometric-adstock transform for a lagged/carryover treatment.\n    se: Standard-error flavor; \"auto\" diagnoses autocorrelation when ``time_col``\n        is given.\n    test_design: ``true`` (or an options object) also returns how many periods a\n        spend-cut test needs to confirm the effect.\n    estimator: Primary-effect estimator. Omit (or \"auto\") to follow\n        ``config.estimator`` (default \"rule\": the deterministic choice); to let the\n        LLM choose, set ``config.estimator=\"llm\"`` (\"llm\"/\"rule\" are NOT accepted\n        here); or force \"ols_adjusted\", \"aipw\", \"ipw\", \"psm\" or\n        \"dml_forest\" (always wins over ``config``). The response reports the\n        estimator used (`estimator.id`, `.source`, `.rationale`, `.fallback_reason`)\n        and the inferred `dag`.\n    config: Per-step engine config, an object with optional keys ``cleaning``,\n        ``discovery``, ``estimator``, ``summary``, each \"rule\" (deterministic, no\n        LLM) or \"llm\". Defaults when omitted or partial: cleaning=\"llm\",\n        discovery=\"llm\", estimator=\"rule\", summary=\"rule\". The LLM never computes a\n        number: cleaning proposes derived columns / null-imputation strategies\n        (pandas computes the values), discovery prunes/orients the discovered DAG\n        (cause/effect are always yours), estimator picks a whitelisted id, summary\n        writes the prose (\"rule\", the default, is a fixed template that explains the\n        why with no AI). An \"llm\" step falls back to \"rule\" when the server has no\n        Gemini key or the call fails; the response's `engine_steps` reports\n        requested vs used per step with a fallback reason. Unknown keys or values\n        are rejected. Use all \"rule\" for a fully deterministic, reproducible run.\n    seed: Optional base random seed (default 42) for every seeded step; the seeds\n        used are returned in `stamp.seeds`.\n    cate: Opt-in list of dataset columns to stratify by for subgroup effects\n        (returned in `cate`); columns are validated against the dataset.\n    sensitivity: Opt-in; ``true`` also returns sensitivity checks (`sensitivity`).\n\n    Every response carries `stamp` (core/guardian versions, estimator, resolved\n    config, seeds, data_fingerprint) and `llm_decisions` (audit/replay records):\n    a changed answer with an unchanged `stamp.data_fingerprint` came from a Syl\n    release or config change, not from your data. Only cleaning/discovery/estimator\n    set to \"llm\" can change a number; summary never does.\n",
+          "inputSchema": {
+            "$defs": {
+              "AdstockOptions": {
+                "description": "Opt-in geometric-adstock transform for a lagged/carryover treatment.\n\nMirrors `syl_causal_core.adstock.AdstockSpec`; the decay search itself (when\n`decay` is omitted) is run deterministically by `syl-causal-core`, never here.",
+                "properties": {
+                  "decay": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Fixed decay in [0, 1). Omit to grid-search it by AIC.",
+                    "title": "Decay"
+                  },
+                  "grid": {
+                    "anyOf": [
+                      {
+                        "items": {
+                          "type": "number"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Candidate decay values to grid-search when `decay` is omitted.",
+                    "title": "Grid"
+                  },
+                  "time_col": {
+                    "description": "Column to sort by before applying the adstock transform.",
+                    "title": "Time Col",
+                    "type": "string"
+                  }
+                },
+                "required": ["time_col"],
+                "title": "AdstockOptions",
+                "type": "object"
+              },
+              "EngineConfigIn": {
+                "additionalProperties": false,
+                "description": "Per-step engine mode: ``\"rule\"`` (deterministic, no LLM) or ``\"llm\"``.\n\nOmitted steps take their defaults: ``cleaning=\"llm\"``, ``discovery=\"llm\"``,\n``estimator=\"rule\"``, ``summary=\"rule\"``. An ``\"llm\"`` step falls back to the rule\npath (and says so in the response's ``engine_steps``) when no server-side Gemini\nkey is configured or the LLM call fails. The LLM never computes a number.",
+                "properties": {
+                  "cleaning": {
+                    "anyOf": [
+                      {
+                        "enum": ["rule", "llm"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Derived-column proposals and null imputation. Default 'llm'.",
+                    "title": "Cleaning"
+                  },
+                  "discovery": {
+                    "anyOf": [
+                      {
+                        "enum": ["rule", "llm"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "LLM pruning/orienting of the discovered DAG. Guardian always supplies cause/effect, so this only affects prune/orient. Default 'llm'.",
+                    "title": "Discovery"
+                  },
+                  "estimator": {
+                    "anyOf": [
+                      {
+                        "enum": ["rule", "llm"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Primary-effect estimator choice. Default 'rule'.",
+                    "title": "Estimator"
+                  },
+                  "summary": {
+                    "anyOf": [
+                      {
+                        "enum": ["rule", "llm"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Interpretation prose. Default 'rule': a fixed, audit-friendly template that explains the why (confounder importance, interval, adjustment set, estimator). 'llm' lets Gemini write prose (never numbers).",
+                    "title": "Summary"
+                  }
+                },
+                "title": "EngineConfigIn",
+                "type": "object"
+              },
+              "TestDesignOptions": {
+                "description": "Tuning for the opt-in spend-cut test design (`syl_causal_core.design_spend_test`).",
+                "properties": {
+                  "alpha": {
+                    "default": 0.05,
+                    "exclusiveMaximum": 1,
+                    "exclusiveMinimum": 0,
+                    "title": "Alpha",
+                    "type": "number"
+                  },
+                  "cut_fraction": {
+                    "default": 0.5,
+                    "description": "Fraction of baseline spend to cut.",
+                    "exclusiveMinimum": 0,
+                    "maximum": 1,
+                    "title": "Cut Fraction",
+                    "type": "number"
+                  },
+                  "detectable_multiplier": {
+                    "default": 1.2,
+                    "description": "Size the test to detect this multiple of the fitted effect.",
+                    "exclusiveMinimum": 0,
+                    "title": "Detectable Multiplier",
+                    "type": "number"
+                  },
+                  "power": {
+                    "default": 0.8,
+                    "exclusiveMaximum": 1,
+                    "exclusiveMinimum": 0,
+                    "title": "Power",
+                    "type": "number"
+                  }
+                },
+                "title": "TestDesignOptions",
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "adstock": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/AdstockOptions"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Opt-in carryover transform for a lagged cause such as ad spend. `time_col` is required. `decay` is a fixed value in [0, 1); omit to grid-search by AIC over `grid`. Returns `adstock`."
+              },
+              "cate": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Opt-in. Columns to split by for subgroup effects, returned in `cate`. Checked against the dataset.",
+                "title": "Cate"
+              },
+              "cause": {
+                "description": "Name of the treatment column the claim says drives the outcome (e.g. 'ad_spend'). Must exist in the dataset.",
+                "title": "Cause",
+                "type": "string"
+              },
+              "config": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/EngineConfigIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Chooses, per step (cleaning, discovery, estimator, summary), a fixed `rule` or `llm` help. Defaults llm / llm / rule / rule. A partial object is merged over defaults; unknown keys or values are rejected. An `llm` step falls back to `rule` if no LLM is available (`engine_steps` reports it). Only cleaning, discovery and estimator set to `llm` can change a number; set them to `rule` for strict reproducibility."
+              },
+              "context": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Free-text note about the decision (e.g. 'Q3 promo evaluation'). Accepted but currently not used in the analysis or interpretation; it never changes a number.",
+                "title": "Context"
+              },
+              "csv": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Dataset as UTF-8 CSV text with a header row. For about 200 rows or fewer; above that use `dataset_id`.",
+                "title": "Csv"
+              },
+              "data": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Dataset as row objects keyed by column name (alternative to `csv`).",
+                "title": "Data"
+              },
+              "dataset_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "ID returned by `guardian_request_upload` after you upload the CSV. Use for more than about 200 rows. Usable only by the same API key and only once: deleted when reviewed, even if the review fails, and expires after 30 minutes.",
+                "title": "Dataset Id"
+              },
+              "effect": {
+                "description": "Name of the outcome column (e.g. 'conversion_value'). Must exist in the dataset.",
+                "title": "Effect",
+                "type": "string"
+              },
+              "estimator": {
+                "anyOf": [
+                  {
+                    "enum": ["ols_adjusted", "aipw", "ipw", "psm", "dml_forest"],
+                    "type": "string"
+                  },
+                  {
+                    "const": "auto",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "`auto` or omitted follows `config.estimator` (default `rule`, a deterministic choice). A named estimator forces that method and overrides config. If not eligible for the data or it fails, Guardian uses the rule choice and reports why in `estimator.fallback_reason`. To let the LLM choose, set `config.estimator='llm'`; 'llm' and 'rule' are NOT accepted here.",
+                "title": "Estimator"
+              },
+              "known_confounders": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Columns that affect both cause and effect (e.g. seasonality, brand-query share). Always adjusted for, in addition to any discovered automatically. Each must exist. The name is `known_confounders`, not `confounders`. Never list downstream columns such as roas, clicks or conversions.",
+                "title": "Known Confounders"
+              },
+              "se": {
+                "default": "auto",
+                "description": "Standard-error type. `auto` checks for autocorrelation and picks for you when `time_col` is given. `HAC` requires `time_col`.",
+                "enum": ["nonrobust", "HC1", "HAC", "auto"],
+                "title": "Se",
+                "type": "string"
+              },
+              "seed": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Base random seed (default 42) for every seeded step. Seeds used come back in `stamp.seeds`.",
+                "title": "Seed"
+              },
+              "sensitivity": {
+                "default": false,
+                "description": "Opt-in. `true` also runs sensitivity checks (E-value, CI fragility), returned in `sensitivity`.",
+                "title": "Sensitivity",
+                "type": "boolean"
+              },
+              "step": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The proposed change in the cause (e.g. 500 for +$500 a period). Restates the effect at that size and adds `scaled_effect` and `business` (e.g. cost per incremental outcome). Omit to skip both.",
+                "title": "Step"
+              },
+              "test_design": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "$ref": "#/$defs/TestDesignOptions"
+                  }
+                ],
+                "default": false,
+                "description": "`true` or an options object also returns `test_design`: how many periods a spend-cut test needs to confirm the effect. Deterministic.",
+                "title": "Test Design"
+              },
+              "time_col": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Date or period column. Rows are sorted by it; enables autocorrelation-robust standard errors (`se` auto/HAC) and sets the cadence for `test_design`. Must exist.",
+                "title": "Time Col"
+              },
+              "units": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Display-only unit labels by column, e.g. {'ad_spend': 'USD'}. Changes labels only, never a number.",
+                "title": "Units"
+              }
+            },
+            "required": ["cause", "effect"],
+            "title": "guardian_reviewArguments",
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:43076e3a4d5ab8b44780cbdbf386d8abd966881448431b2a2e461677024ddf5d"
+        }
+      ],
+      "digest": "sha256:2be317322a626b8d0d9437adb7618203e609702880a3a23d21a10af83d01184c"
+    }
+  }
+}

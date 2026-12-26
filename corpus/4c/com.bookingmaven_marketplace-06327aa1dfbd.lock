@@ -17,7 +17,7 @@
       },
       "serverInfo": {
         "name": "BookingMaven",
-        "version": "1.0.0"
+        "version": "1.1.0"
       },
       "capabilities": {
         "tools": {
@@ -27,7 +27,7 @@
       "tools": [
         {
           "name": "book_appointment",
-          "description": "Reserve an appointment slot at a service business. Provide a unique idempotency_key to safely retry without double-booking. Get service_id from get_business and start_time/end_time from get_availability. A service that needs a deposit or a signed form can't be booked here. The answer then gives the link to the shop's page.",
+          "description": "Reserve an appointment slot at a service business. Provide a unique idempotency_key to safely retry without double-booking. Get service_id from get_business and start_time/end_time from get_availability. The answer tells if the booking is confirmed or still waits for the shop, and the customer needs its lookup_token to move or cancel the booking. A price of 0 can mean that the shop saved none, so don't call it free. A shop that asks for a deposit or an intake form can't be booked here, and neither can a service that needs a signed form. The answer then gives the link to the shop's page.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
@@ -50,7 +50,7 @@
                 "type": "string"
               },
               "end_time": {
-                "description": "ISO 8601 datetime for the appointment end (from get_availability)",
+                "description": "The end_time of the same open time from get_availability, copied unchanged with its Z",
                 "type": "string"
               },
               "idempotency_key": {
@@ -68,11 +68,11 @@
                 "type": "string"
               },
               "staff_id": {
-                "description": "Staff member ID (from get_business). Omit when the customer has no preference. The shop then decides who does it.",
+                "description": "Staff member ID (from get_business). Omit when the customer has no preference. The booking then goes to a person who is free, and staff_name in the answer says who.",
                 "type": "string"
               },
               "start_time": {
-                "description": "ISO 8601 datetime for the appointment start (from get_availability)",
+                "description": "The start_time of an open time from get_availability, copied unchanged with its Z",
                 "type": "string"
               }
             },
@@ -95,7 +95,7 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:2e7f0f52e1629511c6316e057e475af8c2702ecc84d83494c102afc46084c482"
+          "digest": "sha256:06c141ae7f01578a6ce5cdaeaa8341cfd08a93f76ea49501b6381e3664e08398"
         },
         {
           "name": "cancel_appointment",
@@ -135,89 +135,103 @@
         },
         {
           "name": "create_account",
-          "description": "Get a BookingMaven signup link for the customer. The customer opens the link, sets a password and verifies the email address. Past bookings made with that email then appear in the account.",
+          "description": "Makes a link to the sign-up page for a customer, with the email address filled in. Use it only when the customer wants an account, because booking works without one. It does not create the account: the customer opens the link, chooses a password and confirms the address. Then give the link to the customer.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
               "email": {
-                "description": "Customer email (use the same email used for booking)",
+                "description": "The email address of the customer, the same one as for their bookings",
                 "format": "email",
                 "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
                 "type": "string"
               },
               "name": {
-                "description": "Customer full name",
+                "description": "The full name of the customer",
                 "type": "string"
               }
             },
             "required": ["email", "name"],
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get a sign-up link for a customer"
+          },
           "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
           },
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:09ac6b9e5f333e687244e7d8d8973b912c9d562fd5d02a5344c42d4f551de55b"
+          "digest": "sha256:54cc34dfc142680318ec22d42d05d870ecf79a2684b9da458bc9a8fb1ceab0ae"
         },
         {
           "name": "get_availability",
-          "description": "Get open appointment slots for a business on a specific date. Returns ISO timestamps for each available slot, with the local time at the business in start and end and its IANA zone in timezone. When a business is open past midnight, those times stand under the date on which it opened and go on past 24, so 25:00 is 1 AM on the next day. On the night when the clocks go back an hour comes twice, and clock_note says which of the two a slot is. Tell the customer that too. Use these start_time/end_time values when calling book_appointment.",
+          "description": "Lists the open times of one shop on one day, and does not hold a time for the customer. Use it after get_business, with a service_id and a date, and with a staff_id only when the customer wants one person. Read booking_note first, because some shops and services can't be booked with book_appointment. Then send start_time and end_time to book_appointment, or send them as new_start_time and new_end_time to reschedule_appointment.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
               "business_slug": {
-                "description": "The business slug from search_businesses results",
+                "description": "The slug of the shop from search_businesses",
                 "type": "string"
               },
               "date": {
-                "description": "Date to check in YYYY-MM-DD format, in the business's timezone",
+                "description": "The day as YYYY-MM-DD, on the calendar of the shop. Times after midnight stand under the day on which the shop opened, each with its own local_date.",
                 "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
                 "type": "string"
               },
               "service_id": {
-                "description": "The service ID from get_business. Send it so each slot is as long as the service and only the people who do it count. Without it every slot is 60 minutes.",
+                "description": "A service from get_business. Each time is then as long as the service. Without it, each one takes 60 minutes.",
                 "type": "string"
               },
               "staff_id": {
-                "description": "Specific staff member ID (from get_business), to see the open times of that person. Without it, a time is open when at least one person on the team can take it.",
+                "description": "A person from get_business. Without it, a time is open when at least one person on the team can take it.",
                 "type": "string"
               },
               "timezone": {
-                "description": "Not used. Slots are always in the business's own timezone, which is returned as timezone.",
+                "description": "Not used. The times are always on the clock of the shop, and the answer names its time zone.",
                 "type": "string"
               }
             },
             "required": ["business_slug", "date"],
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get open times"
+          },
           "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
           },
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:5295f06867437710ed0d3081f34b6a746113ac98954599ae33e47a60ef0840ed"
+          "digest": "sha256:75dd4497dc69e3e0668cc06c83deef658757356599e5d3fcc328220e0f36d6df"
         },
         {
           "name": "get_booking",
-          "description": "Look up the current status/time of a booking you made. Requires the booking_id and the lookup_token that book_appointment returned. No account needed.",
+          "description": "Shows one booking: shop, service, person, time, price and status, for example before reschedule_appointment or cancel_appointment changes it. Pending means the shop still has to confirm, and a price of 0 can mean that the shop saved none, so don't call it free. It needs the booking_id and the lookup_token from book_appointment, and can't find a booking by a name or an email address. When they are lost, the link in the booking email opens the booking on the website.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
               "booking_id": {
-                "description": "The booking_id returned from book_appointment",
+                "description": "The booking_id from book_appointment",
                 "type": "string"
               },
               "lookup_token": {
-                "description": "The lookup_token returned from book_appointment for this booking",
+                "description": "The lookup_token from book_appointment for this booking",
                 "type": "string"
               }
             },
@@ -225,48 +239,57 @@
             "type": "object"
           },
           "annotations": {
-            "openWorldHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
             "readOnlyHint": true,
-            "title": "Get booking"
+            "title": "Get a booking"
           },
           "behavior": {
             "destructive": false,
             "idempotent": true,
-            "openWorld": true,
+            "openWorld": false,
             "readOnly": true
           },
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:361ee2445f78b107ccc01d5eafe2bac6f6744058084290b110233b5f6f12009c"
+          "digest": "sha256:3b2183aab9825e330e9cf08f2a09f1b58be14dbb124bcf087bad2c4586c07ae3"
         },
         {
           "name": "get_business",
-          "description": "Get full details for a business including services (with IDs and prices), staff, and hours. You need service_id and optionally staff_id before calling book_appointment.",
+          "description": "Shows one shop: its services with ids, prices and lengths, its people with ids, and its opening hours. Use it after search_businesses, and read availability_note first, because some shops take bookings only on their own page. When price is null, tell the customer to ask the shop. It does not show open times, so call get_availability next.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
               "business_slug": {
-                "description": "Alias for slug: the business slug from search_businesses results",
+                "description": "The slug of the shop from search_businesses. Needed.",
                 "type": "string"
               },
               "slug": {
-                "description": "The business slug from search_businesses results",
+                "description": "The same as business_slug, under an older name",
                 "type": "string"
               }
             },
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get a shop"
+          },
           "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
           },
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:0a060fd9d540c24f1a9c7ccf5e568b87721fbcae337ce999855ede7d46f4e248"
+          "digest": "sha256:1367dad8de6de2bf1157290d04b78d2b99db23303d89da0658a1948bdbc96dcb"
         },
         {
           "name": "link_account",
@@ -296,27 +319,29 @@
         },
         {
           "name": "list_my_bookings",
-          "description": "List all appointments booked with your email address. Requires signing in (OAuth). Your AI must be connected with an authenticated account that has a verified email. Returns your upcoming and past bookings.",
+          "description": "Lists up to 50 bookings made with the email address of the signed-in customer, not with an address typed in the chat. Use it when a signed-in customer asks which bookings they have. Pending means the shop still has to confirm, and a price of 0 can mean that the shop saved none, so don't call it free. The list has no lookup_token, so get_booking, reschedule_appointment and cancel_appointment need the one from book_appointment, with or without sign-in.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {},
             "type": "object"
           },
           "annotations": {
-            "openWorldHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
             "readOnlyHint": true,
             "title": "List my bookings"
           },
           "behavior": {
             "destructive": false,
             "idempotent": true,
-            "openWorld": true,
+            "openWorld": false,
             "readOnly": true
           },
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:e93e8c05dc0e3fd185dcbca5e1fcabf20b43c4887de7ed2a2d867193ecab38f7"
+          "digest": "sha256:f24a12cbc2e8bc29c89ebb6113e7ebf616df0c447b7c80685291458386a88c96"
         },
         {
           "name": "reschedule_appointment",
@@ -333,11 +358,11 @@
                 "type": "string"
               },
               "new_end_time": {
-                "description": "ISO 8601 datetime for the new appointment end (from get_availability). The booking keeps its own length, so read the saved end in the answer.",
+                "description": "The end_time of the same open time from get_availability, copied unchanged with its Z. The booking keeps its own length, so read the saved end in the answer.",
                 "type": "string"
               },
               "new_start_time": {
-                "description": "ISO 8601 datetime for the new appointment start (from get_availability)",
+                "description": "The start_time of an open time from get_availability, copied unchanged with its Z",
                 "type": "string"
               }
             },
@@ -360,65 +385,72 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:5d60ec1905a1aea2188b0d530aa23e1223258a2c909d706ff1c682aabdc231f1"
+          "digest": "sha256:1610e589fd810b7a19e9a63997160b0637aafeb47fa598350e3b6038f77118f5"
         },
         {
           "name": "search_businesses",
-          "description": "Search for service businesses by location, by name, or by both. Returns businesses with their booking URLs, ratings, and descriptions. When the answer has a note, tell the person what it says. Use get_business to see services and get_availability to check open slots.",
+          "description": "Finds shops by place, by name, or by both. Use it first, because get_business, get_availability and book_appointment need the slug of a shop as business_slug. It does not show services or open times, so call get_business next. When the answer has a note, tell the customer what it says.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
               "category": {
-                "description": "Filter by business type",
+                "description": "Only shops of this type",
                 "enum": ["barbershop", "hair_salon", "tattoo_piercing", "nail_salon", "mobile_services", "fitness_training", "car_detailing", "spa_wellness", "yoga", "personal_trainer"],
                 "type": "string"
               },
               "limit": {
                 "default": 10,
-                "description": "Max results (default 10)",
+                "description": "How many shops at most. 10 when it is left out.",
                 "maximum": 20,
                 "minimum": 1,
                 "type": "number"
               },
               "location": {
-                "description": "City, city+state, state, or zip code. E.g. 'Brooklyn NY', 'Austin, TX', '90210'. Needed when there is no name",
+                "description": "City, city and state, state, or zip code. Examples: 'Brooklyn NY', 'Austin, TX', '90210'. Needed when there is no name.",
                 "type": "string"
               },
               "name": {
-                "description": "Name of the business, or a part of it",
+                "description": "Name of the shop, or a part of it",
                 "type": "string"
               }
             },
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Search shops"
+          },
           "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
           },
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:63cfcd77d67d5327b63a507f5a9a200ce62d04574b7652030c7eafc8924bb39c"
+          "digest": "sha256:6e2075fa90f788b766c910bf5fa793c6324a94f4be0fe904cab59c385b01dd5f"
         },
         {
           "name": "start_business_signup",
-          "description": "Get a link for a business owner to sign up and list their business on BookingMaven. Returns a URL with optional pre-filled details.",
+          "description": "Makes a link to the sign-up page for somebody who wants to list their own shop on BookingMaven. Use it only for shop owners, and create_account for customers. It does not create the account or the shop: the owner does that on the page. Then give the link to the owner.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
               "business_name": {
-                "description": "Name of the business",
+                "description": "Name of the shop. The owner still types it on the page.",
                 "type": "string"
               },
               "category": {
-                "description": "Type of business",
+                "description": "Type of shop. The owner still chooses it on the page.",
                 "enum": ["barbershop", "hair_salon", "tattoo_piercing", "nail_salon", "mobile_services", "fitness_training", "car_detailing", "spa_wellness", "yoga", "personal_trainer"],
                 "type": "string"
               },
               "email": {
-                "description": "Business owner email",
+                "description": "The email address of the owner. The page fills it in.",
                 "format": "email",
                 "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
                 "type": "string"
@@ -426,19 +458,26 @@
             },
             "type": "object"
           },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get a sign-up link for a shop owner"
+          },
           "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
           },
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:ea120c087177c0d93bccae45478d1f3a41b9bdec51f337599098921546697ad5"
+          "digest": "sha256:6d34345bba771d94281a0e9d61a6d8b3ad9a4dd6ad52a1981fdaa510d203a800"
         }
       ],
-      "digest": "sha256:58feb9e1ba98b14f3c71642d34df0b5560799272bfd172572083988b54f60778"
+      "digest": "sha256:0431c7480ed916b204addc4e01ec08f0f177b35d25d4b3576fc6c73b11fd084c"
     }
   }
 }

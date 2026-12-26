@@ -18,7 +18,7 @@
       "serverInfo": {
         "name": "layerhop",
         "title": "LayerHop",
-        "version": "0.9.0"
+        "version": "0.10.0"
       },
       "capabilities": {
         "completions": {},
@@ -34,6 +34,78 @@
       },
       "instructions": "LayerHop finds the best-priced route for cross-chain and same-chain token swaps (EVM chains and Solana) across many liquidity providers. The LayerHop MCP server holds no private keys and never signs or broadcasts transactions.\n\nAmounts in tool inputs are HUMAN decimal strings in the token's own units (\"100\" = 100 USDC, \"0.05\" = 0.05 ETH), never base units. Outputs show human amounts; fields named *BaseUnits are integers in the token's smallest unit.\n\nSafe workflow: list_chains / list_tokens if unsure -> get_quote -> show the user output, minimum received, every fee and the ETA -> get explicit confirmation -> prefer giving the user the swapLink (or get_swap_link) so they review and sign in their own wallet on layerhop.com. Only use build_transaction when the user has their own signer and asks for raw transaction data; never ask for or accept private keys or seed phrases.\n\nBefore a user buys or receives a token that is unverified or unfamiliar, call get_token_risk and show any caution or danger reasons. When get_quote fails with NO_ROUTE, the error may list alternatives that do quote (another destination or source token, or two steps through a hub): offer them, never switch silently. Gasless quotes (typed data) and Tron transactions can't be signed or completed through this server: give the user the swap link.\n\nLimit orders (create_limit_order and friends) return UNSIGNED transactions (Solana) or EIP-712 typed data to sign (EVM, CoW Protocol): only the maker's own wallet signs them; submit_limit_order only relays an already-made signature.\n\nDeposit addresses (create_deposit_address and friends, API key required) let a user swap or bridge by just sending a token to an address. When you show one, always tell the user: send ONLY that token on that chain (anything else may be lost), at least $1 worth, and refunds go to refundTo, which must be their own address, never an exchange deposit address. Test-key addresses are fake: never send real funds; use simulate_deposit.",
       "tools": [
+        {
+          "name": "bridge_to_address",
+          "title": "Bridge by sending tokens to a deposit address",
+          "description": "RECOMMENDED STARTING POINT: use this when the user (or agent) can only SEND tokens to an address, with no wallet connection or signing: returns a deposit address; whatever is sent to it is swapped/bridged and delivered to `recipient` on the destination chain. Needs a free LayerHop API key (dashboard.layerhop.com/keys); without one it explains how to get a key and returns a swap link instead. Returns the address, exactly what to send (token + chain), the minimum, refund rules and how to track it with `track`. Non-custodial; never signs.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "description": "Human units of fromToken (\"25\" = 25 USDC). Only sizes the estimate (the address accepts any amount worth at least $1).",
+                "type": ["string", "number"]
+              },
+              "fromChain": {
+                "description": "Source (where the user will send tokens) chain: slug (\"base\", \"solana\", \"ethereum\", \"arbitrum\"...) or numeric chain id. Unsure? call list_chains.",
+                "type": ["string", "number"]
+              },
+              "fromToken": {
+                "description": "The ONLY token to send to the address (source) token: a symbol (\"USDC\", \"ETH\", \"SOL\"), a contract address / SPL mint, or \"native\" for the gas coin.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "fromTokenDecimals": {
+                "description": "Only when the token is an address LayerHop does not list: its decimals.",
+                "maximum": 36,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "label": {
+                "description": "Your own reference for this address.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "recipient": {
+                "description": "Address that receives toToken on the destination chain.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "refundTo": {
+                "description": "The user's OWN address on the source chain, used for refunds. NEVER an exchange deposit address. Required to create the address; ask the user if unknown.",
+                "type": "string"
+              },
+              "toChain": {
+                "description": "Destination chain: slug (\"base\", \"solana\", \"ethereum\", \"arbitrum\"...) or numeric chain id. Unsure? call list_chains.",
+                "type": ["string", "number"]
+              },
+              "toToken": {
+                "description": "Token to deliver (destination) token: a symbol (\"USDC\", \"ETH\", \"SOL\"), a contract address / SPL mint, or \"native\" for the gas coin.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["fromChain", "fromToken", "recipient", "toChain", "toToken"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:762cfa272791f7e72967648480c07c00065b0a434ec0989aeeef576f4faa5df6"
+        },
         {
           "name": "build_transaction",
           "title": "Build the unsigned transaction for a quote",
@@ -980,6 +1052,127 @@
             "taskSupport": "forbidden"
           },
           "digest": "sha256:65fc6231279913630157ff345be02d52aaaaa4eefafb02464878c6a540a67f6c"
+        },
+        {
+          "name": "swap",
+          "title": "Swap or bridge tokens (best route, one call)",
+          "description": "RECOMMENDED STARTING POINT: use this for any 'swap / bridge / convert / move X token from chain A to chain B' request. One call finds the best route across all providers and returns a short summary (you send, you get ~, fees, ETA, provider), the quoteId, a one-click layerhop.com swap link a human opens to review and sign, and (when `sender` is given) the UNSIGNED transaction(s) for the user's own signer. Amounts are human units (\"50\" = 50 USDC), token symbols are resolved for you. Without `sender` you only get an indicative quote plus the link. Never signs or sends anything. Use get_quote / build_transaction instead only when you need every alternative quote or step-by-step control.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "description": "Amount to send in HUMAN units of fromToken, e.g. \"50\" for 50 USDC. NOT base units/wei.",
+                "type": ["string", "number"]
+              },
+              "fromChain": {
+                "description": "Source chain: slug (\"base\", \"solana\", \"ethereum\", \"arbitrum\"...) or numeric chain id. Unsure? call list_chains.",
+                "type": ["string", "number"]
+              },
+              "fromToken": {
+                "description": "Token to send (source) token: a symbol (\"USDC\", \"ETH\", \"SOL\"), a contract address / SPL mint, or \"native\" for the gas coin.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "fromTokenDecimals": {
+                "description": "Only when the token is an address LayerHop does not list: its decimals.",
+                "maximum": 36,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "recipient": {
+                "description": "Address that receives funds on the destination chain. Defaults to sender; REQUIRED for EVM <-> Solana.",
+                "type": "string"
+              },
+              "sender": {
+                "description": "The user's wallet address on the source chain. Give it to also get the unsigned transaction(s); omit it for just an indicative quote + swap link. Never ask for keys.",
+                "type": "string"
+              },
+              "slippageBps": {
+                "description": "Max slippage in basis points (default 50 = 0.5%).",
+                "maximum": 5000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "toChain": {
+                "description": "Destination chain: slug (\"base\", \"solana\", \"ethereum\", \"arbitrum\"...) or numeric chain id. Unsure? call list_chains.",
+                "type": ["string", "number"]
+              },
+              "toToken": {
+                "description": "Token to receive (destination) token: a symbol (\"USDC\", \"ETH\", \"SOL\"), a contract address / SPL mint, or \"native\" for the gas coin.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "toTokenDecimals": {
+                "$ref": "#/properties/fromTokenDecimals"
+              }
+            },
+            "required": ["amount", "fromChain", "fromToken", "toChain", "toToken"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:02e520f0f1a943accc47dd13d46a37bc473db330e76d89904a80229b366e1b15"
+        },
+        {
+          "name": "track",
+          "title": "Track a swap, bridge or deposit",
+          "description": "RECOMMENDED STARTING POINT: use this to answer 'what happened to my swap / transfer / deposit?' in one call. Pass a source-chain transaction hash or Solana signature (add `quoteId` or `provider` if you have them; otherwise every provider is checked), or a deposit address id (da_...). Returns the state (pending, filled = delivered, refunded, failed, dropped, unknown), what it means, explorer links and what to do next. If you pass a quoteId together with the txHash, the transaction is also reported to LayerHop so the order is tracked. Read-only apart from that report.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "Source-chain transaction hash (EVM 0x + 64 hex) or Solana signature, a deposit address id (da_...), or a quoteId (q_...) together with `txHash`.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "provider": {
+                "description": "The provider from the quote, if known. Skip it and every provider is checked.",
+                "type": "string"
+              },
+              "quoteId": {
+                "description": "The quoteId from swap / get_quote, if known (lets the order be registered and the provider be found).",
+                "pattern": "^q_",
+                "type": "string"
+              },
+              "txHash": {
+                "description": "Needed only when `id` is a quoteId: the transaction hash the user's wallet broadcast.",
+                "type": "string"
+              }
+            },
+            "required": ["id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b64b319efb8c3d362124678ed32f0f9e1068315bc4799ccd33963f81c6a29dff"
         }
       ],
       "resources": [
@@ -998,6 +1191,14 @@
           "description": "Built-in token list for one chain (JSON): symbol, address/mint, decimals.",
           "mimeType": "application/json",
           "digest": "sha256:d1ef02074d9c0699d5b720574435f519983bd4830d07cce985560ebc9f7ca92b"
+        },
+        {
+          "uri": "layerhop://tokens/alpen",
+          "name": "Alpen tokens",
+          "title": "LayerHop tokens per chain",
+          "description": "Built-in token list for one chain (JSON): symbol, address/mint, decimals.",
+          "mimeType": "application/json",
+          "digest": "sha256:7335d799da4a17a759da1dbfd14991efe5f2aa42b03dd282e9665b22692d5065"
         },
         {
           "uri": "layerhop://tokens/apechain",
@@ -1585,7 +1786,7 @@
           "digest": "sha256:02009e5c7499dc1da0393c391d83ff1420386f17a6cac64e47c4801a32a66b15"
         }
       ],
-      "digest": "sha256:40587aa112e33e4ce2a45c06ad2bb8527bd284a281d3ab4d26abaf5dcda4038b"
+      "digest": "sha256:e2d842e418d7b3ef7bbdc56cf2d6b8c40ac5b34f7f6d4a10ea72fea95bd60c1c"
     }
   }
 }

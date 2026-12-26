@@ -1,0 +1,1341 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.cyanheads/cdc-health-mcp-server": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://cdc.caseyjhand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "cdc-health-mcp-server",
+        "title": "cdc-health-mcp-server",
+        "version": "0.13.0",
+        "description": "Search and query CDC public health data — mortality, vaccinations, surveillance, behavioral risk (Socrata SODA API) via MCP. STDIO or Streamable HTTP."
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {
+            "directoryRead": true
+          }
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Use the cdc_* tools to access CDC public health data. Most tools query the CDC Open Data portal (~1,080 datasets) via the Socrata SODA API: search the catalog, inspect dataset schemas, and run SoQL queries across vaccinations, behavioral risk, surveillance, and other domains. Datasets are addressed by four-by-four IDs (e.g. bi63-dtpu); the catalog is heterogeneous, so the workflow is discover → inspect schema → query. The category and tags filters on cdc_discover_datasets are matched against the catalog's own controlled vocabulary, so a value it does not carry matches nothing — cdc_list_catalog_vocabulary lists both vocabularies with their entry counts. Socrata values come back as strings (geo columns as GeoJSON objects), and a column like \"year\" may be numeric in one dataset and text in another — match WHERE literals to the actual dataType from the schema. Separately, cdc_query_wonder queries CDC WONDER — a different CDC system — for national mortality statistics (deaths, population, crude and age-adjusted rates with their 95% confidence intervals), broken out by year, month, age, sex, race, Hispanic origin, or underlying cause and filtered by ICD-10 cause; its database input selects one of five mortality databases (final and provisional, underlying-cause and multiple-cause) covering 1999 through the current year. It is national-only, and CDC rejects requests made less than 15 seconds apart, so consecutive calls are spaced automatically. Where this server stages tables — cdc_dataframe_describe and cdc_dataframe_query are listed — a cdc_query_wonder call at offset 0 that leaves rows past its page (100 rows unless limit is set) stages the whole table and names it in stagedTable, and cdc_dataframe_query ranks, compares, or pages it with SQL without another WONDER request; without them, an omitted limit returns up to 10,000 rows in one call. The cdc-health-guide skill (skill://cdc-health-guide/SKILL.md) carries the gates for comparing death rates across groups and years, race beside Hispanic origin, the provisional database's partial year and withheld causes, finding a peak month, splicing databases, and reading stratified Socrata tables.",
+      "tools": [
+        {
+          "name": "cdc_discover_datasets",
+          "title": "Cdc Discover Datasets",
+          "description": "Search the CDC dataset catalog by keyword, category, tag, or asset type. Returns IDs, names, truncated descriptions, asset types, column counts, update timestamps, portal links, and for a file its download URL and MIME type. The catalog also holds charts, maps, stories, files, and links; an entry whose columnCount is 0 is one of those and yields no data from the other tools — download a file from its downloadUrl, reach a link through its accessPoints, and a chart or map through the dataset its parentIds name. Use cdc_get_dataset_schema for the full column list of a chosen dataset.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "asset_types": {
+                "description": "Limit the search to these catalog asset types, spelled as assetType reports them. An entry matches when it is any one of them, and totalCount counts only those; [\"dataset\", \"filter\"] returns just the entries with rows to query. Omitted or [] searches every type.",
+                "items": {
+                  "enum": ["dataset", "filter", "chart", "map", "story", "file", "href"],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "category": {
+                "description": "Filter by domain category (e.g., \"NNDSS\", \"Vaccinations\", \"Behavioral Risk Factors\"). Values come from the catalog's own vocabulary and are matched exactly, ignoring case — \"Vaccinations\" and \"vaccinations\" each match 89 entries while \"Vaccination\" matches none. Call cdc_list_catalog_vocabulary for every value with its entry count rather than guessing at one.",
+                "type": "string"
+              },
+              "domain": {
+                "default": "data.cdc.gov",
+                "description": "CDC Socrata host to search. \"data.cdc.gov\" (default) and \"chronicdata.cdc.gov\" front the same catalog and return the same entries, so switching hosts neither widens nor narrows a search — chronic-disease and small-area collections such as PLACES, the Heart Disease & Stroke Atlas, and Environmental Public Health Tracking are found from either.",
+                "enum": ["data.cdc.gov", "chronicdata.cdc.gov"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 10,
+                "description": "Results to return (default 10, max 10,000). offset plus limit must not exceed 10000.",
+                "maximum": 10000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Pagination offset for browsing beyond first page (max 9999). offset plus limit must not exceed 10000; both CDC portals hold well under two thousand entries, so offsets near that ceiling page past the end of the catalog.",
+                "maximum": 9999,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "order": {
+                "description": "Result ordering. Defaults to \"relevance\" when query is set and to \"dataset_id\" otherwise, at every offset; an explicit value always wins. \"relevance\" ranks best query matches first. \"updated\" sorts newest catalog update first by catalogUpdatedAt (which includes metadata edits and often differs from updatedAt, the last data update, so updatedAt may appear out of order). \"created\" sorts newest entries first by createdAt. Relevance and time orders can shift between calls, so offset paging can repeat or skip entries; \"dataset_id\" sorts stably so offset pages walk every match once.",
+                "enum": ["dataset_id", "relevance", "updated", "created"],
+                "type": "string"
+              },
+              "query": {
+                "description": "Full-text search across dataset names and descriptions (e.g., \"diabetes mortality\", \"lead exposure children\").",
+                "type": "string"
+              },
+              "tags": {
+                "description": "Filter by domain tags (e.g., [\"covid19\", \"surveillance\"]). Tags widen the search instead of narrowing it — a dataset matches when it carries any one of them, so every tag added returns more results, and an unrecognized tag matches nothing and leaves the result set unchanged. Values match the catalog's own tag vocabulary, case-insensitively; call cdc_list_catalog_vocabulary for the values in use with their entry counts, or read the tags field on any result. To narrow, combine tags with query or category, which intersect with the tag set.",
+                "items": {
+                  "description": "Tag value",
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["appliedFilters", "datasets", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "appliedFilters": {
+                "additionalProperties": false,
+                "description": "Filters applied to this query; absent fields indicate no filter on that dimension. Query, category, tags, and asset types intersect with each other, but multiple tags union, as do multiple asset types.",
+                "properties": {
+                  "assetTypes": {
+                    "description": "Asset types the search was limited to — an entry matched when it was any one of them.",
+                    "items": {
+                      "enum": ["dataset", "filter", "chart", "map", "story", "file", "href"],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "category": {
+                    "description": "Category filter used.",
+                    "type": "string"
+                  },
+                  "query": {
+                    "description": "Search query used.",
+                    "type": "string"
+                  },
+                  "tags": {
+                    "description": "Tag filters used — a dataset matched when it carried any one of them.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "datasets": {
+                "description": "Matching datasets.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single dataset catalog entry.",
+                  "properties": {
+                    "accessPoints": {
+                      "description": "The URLs a link (href) entry points to, each with its publisher's label, in catalog order — the only place a link entry's destination appears. Absent when the catalog lists none.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One publisher-labelled URL.",
+                        "properties": {
+                          "label": {
+                            "description": "Label the publisher gave the URL — free text, e.g. \"html\", \"map-server\".",
+                            "type": "string"
+                          },
+                          "url": {
+                            "description": "The URL.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["label", "url"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "assetType": {
+                      "description": "Catalog asset type as Socrata reports it — \"dataset\", \"filter\", \"chart\", \"map\", \"story\", \"file\", or \"href\" — and the value asset_types takes. Descriptive only: \"filter\" entries carry real columns and query normally, while \"chart\" and \"map\" entries do not. Read columnCount, not this field, to decide whether an entry is queryable.",
+                      "type": "string"
+                    },
+                    "catalogUpdatedAt": {
+                      "description": "Last catalog entry update timestamp when provided (includes metadata edits; sorted by order: \"updated\").",
+                      "type": "string"
+                    },
+                    "category": {
+                      "description": "Domain category when provided.",
+                      "type": "string"
+                    },
+                    "columnCount": {
+                      "description": "Number of columns in the dataset when reported by the catalog. A count of 0 means the entry is not tabular — cdc_get_dataset_schema and cdc_query_dataset return no usable data for it.",
+                      "type": "number"
+                    },
+                    "columnSample": {
+                      "description": "First 8 column field names as a preview. Call cdc_get_dataset_schema for the full column list with data types.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "createdAt": {
+                      "description": "Catalog entry creation timestamp when provided (sorted by order: \"created\").",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "Dataset description when provided by the catalog, as plain text — markup stripped and entity references decoded — then truncated to 300 characters, so the limit bounds visible text. Fetch the full text via cdc_get_dataset_schema with full_description: true.",
+                      "type": "string"
+                    },
+                    "downloadUrl": {
+                      "description": "URL that downloads a file entry, on the host this search addressed. It redirects to the file itself; fetch it with GET. Present on file entries only — no other asset type has a file to download.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "Four-by-four dataset identifier (e.g., \"bi63-dtpu\").",
+                      "type": "string"
+                    },
+                    "mimeType": {
+                      "description": "MIME type of a file entry as the catalog records it, parameters included (e.g. \"application/x-zip-compressed\", \"application/pdf; charset=binary\"). Present on file entries only, and absent on one the catalog records no type for.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Dataset display name from the catalog (e.g., \"Provisional COVID-19 Deaths by Sex and Age\").",
+                      "type": "string"
+                    },
+                    "pageViews": {
+                      "description": "Total page views when provided.",
+                      "type": "number"
+                    },
+                    "parentIds": {
+                      "description": "Four-by-four IDs of the datasets this entry is built on — every chart, map, and filter names one, and a story can name several. A chart or map has no rows of its own; cdc_get_dataset_schema and cdc_query_dataset read its parent. Absent on an entry built on no other dataset.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "permalink": {
+                      "description": "The entry's page on the CDC portal. For a link (href) entry it is a catalog landing page, the destination itself in accessPoints; for a file entry the file itself is at downloadUrl.",
+                      "type": "string"
+                    },
+                    "tags": {
+                      "description": "Domain tags when provided.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "updatedAt": {
+                      "description": "Last data update timestamp when provided.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["id", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Socrata API returns 429 Too Many Requests. `dataset_not_found`: Socrata returned 404 for the catalog endpoint itself — the Discovery API address is wrong or the service moved. `access_denied`: Socrata returned 403 — the catalog refused this request rather than failing to serve it. `upstream_error`: Socrata catalog API returned a 5xx server error, could not be reached, did not finish answering within 20 seconds, or answered with a body that is not the JSON it serves. `page_out_of_range`: offset is above 0 and offset plus limit exceeds 10000, which Socrata's catalog rejects outright. `invalid_query`: Catalog API returned 400 for a malformed query or invalid filter, or 403 refusing the wording of the query. Other values are possible when a failure originates below the handler.",
+                        "examples": ["rate_limited", "dataset_not_found", "access_denied", "upstream_error", "page_out_of_range", "invalid_query"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Guidance on an empty page — the catalog values closest to a category or tag filter that matched nothing, how to broaden the search, or where the result set ends — and, on a relevance- or time-ordered page with matches past it, that offset paging can repeat or skip entries.",
+                "type": "string"
+              },
+              "totalCount": {
+                "description": "Total matching datasets in the catalog (for pagination).",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:2645a57073f0aec91e8d7ab614906390cf2da71eba38212ce38d5e7409996c19"
+        },
+        {
+          "name": "cdc_get_dataset_schema",
+          "title": "Cdc Get Dataset Schema",
+          "description": "Get a CDC dataset's SoQL fields, display labels, types, descriptions, row count and last update. Filters identify their parent dataset. Publisher metadata includes coverage, update frequency, citation, footnotes, license and attribution when available. Pass include_values: true to include cached top values on text columns. A chart or map's error names its parent dataset. A file's error supplies its download URL and any recorded name and size. The first 100 columns are returned by default. Continue with column_offset. For a dataset description beyond 4,000 characters, pass full_description: true. Get dataset IDs from cdc_discover_datasets.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "column_limit": {
+                "default": 100,
+                "description": "Columns to return in this call (default 100). Every dataset under the default arrives whole; past it the response reports totalCount and a nextOffset to pass back as column_offset. Raise this to pull a wide schema in one call — a value at or above the column count returns every column.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "column_offset": {
+                "default": 0,
+                "description": "Index of the first column to return, for continuing past a previous call (default 0). Columns keep the order the dataset declares, so column_offset plus column_limit walks the schema without gaps or repeats. An offset at or past the column count returns an empty window rather than an error.",
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "datasetId": {
+                "description": "Four-by-four dataset identifier (e.g., \"bi63-dtpu\"). Obtain from cdc_discover_datasets.",
+                "pattern": "^[a-z0-9]{4}-[a-z0-9]{4}$",
+                "type": "string"
+              },
+              "domain": {
+                "default": "data.cdc.gov",
+                "description": "CDC Socrata host to fetch the dataset from. \"data.cdc.gov\" (default) and \"chronicdata.cdc.gov\" front the same catalog, so a four-by-four ID resolves on either and the default works whichever host the dataset was found on.",
+                "enum": ["data.cdc.gov", "chronicdata.cdc.gov"],
+                "type": "string"
+              },
+              "full_description": {
+                "default": false,
+                "description": "Return the dataset description whole (default false). By default a description longer than 4,000 characters is cut there, and the response sets descriptionTruncated and descriptionLength. Column descriptions are never shortened either way.",
+                "type": "boolean"
+              },
+              "include_values": {
+                "default": false,
+                "description": "Include Socrata's cached top values (up to 20, most frequent first) on text columns (default false). Values come from Socrata's column cache, which can lag live rows; when valuesComplete is false or values are absent, run a GROUP BY query via cdc_query_dataset.",
+                "type": "boolean"
+              }
+            },
+            "required": ["datasetId"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["columns", "name", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "attribution": {
+                "description": "The office the publisher credits for the dataset — publisher-written text in no fixed format (\"National Center for Health Statistics\"). Absent when the publisher recorded none.",
+                "type": "string"
+              },
+              "cap": {
+                "description": "The column_limit that bounded this response.",
+                "type": "number"
+              },
+              "citation": {
+                "description": "How the publisher asks the dataset to be cited — publisher-written text in no fixed format, placeholders such as \"[Last accessed date]\" included. Absent when the publisher recorded none.",
+                "type": "string"
+              },
+              "columns": {
+                "description": "The requested window of dataset columns, with full types and descriptions. Bounded by column_limit/column_offset; the enrichment fields say how the window sits in the whole schema.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single column in the dataset schema.",
+                  "properties": {
+                    "dataType": {
+                      "description": "Column data type (text, number, calendar_date, etc.).",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "Column description when provided.",
+                      "type": "string"
+                    },
+                    "fieldName": {
+                      "description": "Column field name (use in SoQL queries).",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Display label supplied by the publisher.",
+                      "type": "string"
+                    },
+                    "values": {
+                      "description": "Distinct stored values from Socrata's column cache, most frequent first (up to 20). Present only on text columns when include_values is true and cached values exist; cache can lag live rows.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "valuesComplete": {
+                      "description": "True when Socrata's cache returned fewer than 20 values (not truncated at the 20-value cap; complete for the cached snapshot, though newer rows may add values). False at 20 values — query distinct values with GROUP BY in cdc_query_dataset. Present only with values.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["dataType", "fieldName"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "description": {
+                "description": "Dataset description when provided, as plain text — markup stripped and entity references decoded. Capped at 4,000 characters by default and ending in \"…\" when cut, with descriptionTruncated and descriptionLength set.",
+                "type": "string"
+              },
+              "descriptionLength": {
+                "description": "Character count of the whole description, present only when description was cut.",
+                "type": "number"
+              },
+              "descriptionTruncated": {
+                "description": "True when description was cut at the 4,000-character cap. Absent means description is the whole text.",
+                "type": "boolean"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `dataset_not_found`: Dataset ID does not exist or has been retired. `not_queryable`: The ID names a catalog asset with no columns — a chart, map, story, file, or external link rather than a tabular dataset. `access_denied`: Socrata returned 403 — the asset is not readable through this endpoint or access is restricted. `invalid_query`: Socrata rejected the metadata request with a 400. `rate_limited`: Socrata API returns 429 Too Many Requests. `upstream_error`: Socrata metadata API returned a 5xx server error, could not be reached, did not finish answering within 20 seconds, or answered with a body that is not the JSON it serves. Other values are possible when a failure originates below the handler.",
+                        "examples": ["dataset_not_found", "not_queryable", "access_denied", "invalid_query", "rate_limited", "upstream_error"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "footnotes": {
+                "description": "Dataset footnotes explaining symbols or caveats in data rows — publisher-written text in no fixed format, sometimes a URL to a footnote lookup dataset. Absent when the publisher recorded none.",
+                "type": "string"
+              },
+              "geographicCoverage": {
+                "description": "Area the data covers — publisher-written text in no fixed format (\"United States\", \"50 states and District of Columbia\"). Absent when the publisher recorded none.",
+                "type": "string"
+              },
+              "license": {
+                "description": "Name of the license the dataset is published under — publisher-written text in no fixed format (\"Public Domain U.S. Government\", \"Open Data Commons Attribution License\"). Absent when the publisher named none.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Dataset display name from the catalog (e.g., \"Provisional COVID-19 Deaths by Sex and Age\").",
+                "type": "string"
+              },
+              "nextOffset": {
+                "description": "Value to pass as column_offset on the next call to continue after the last column returned. Present only when columns remain beyond this window.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "Guidance when the response is a subset of the schema — which columns it covers, how to reach the rest, or that column_offset ran past the end.",
+                "type": "string"
+              },
+              "parentId": {
+                "description": "Four-by-four ID of the dataset this asset is a view of — set on a filter, naming the dataset it was derived from. Absent on a dataset in its own right.",
+                "type": "string"
+              },
+              "rowCount": {
+                "description": "Total rows in the dataset; omitted when neither a live nor a cached figure is available. Read rowCountSource before sizing a pagination walk against it — the cached figure can understate an actively-updated dataset by a third or more.",
+                "type": "number"
+              },
+              "rowCountSource": {
+                "description": "Provenance of rowCount. \"live\" is a count(*) run against the dataset for this call. \"cached\" is the figure Socrata stored when it last built its column cache, returned when the count request did not succeed; Socrata does not refresh it as rows land. Absent exactly when rowCount is absent.",
+                "enum": ["live", "cached"],
+                "type": "string"
+              },
+              "shown": {
+                "description": "Number of columns returned in this response.",
+                "type": "number"
+              },
+              "temporalCoverage": {
+                "description": "Period the data covers — publisher-written text in no fixed format, relayed as written (\"2015-01-01/2026-05-31\", \"1999/2018\", \"2019/present\", \"N/A\"). Absent when the publisher recorded none.",
+                "type": "string"
+              },
+              "totalCount": {
+                "description": "Total columns in the dataset schema, before column_limit/column_offset.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when the returned columns are a subset of the schema. Absent means every column of the dataset is in this response.",
+                "type": "boolean"
+              },
+              "updateFrequency": {
+                "description": "How often the publisher updates the dataset — publisher-written text in no fixed format (\"R/P1M\", \"Weekly\", \"irregular\", \"No longer updated (dataset archived)\"). Absent when the publisher recorded none; updatedAt is when the data last changed, which alone does not tell a monthly series from a closed one.",
+                "type": "string"
+              },
+              "updatedAt": {
+                "description": "Last data update timestamp when provided.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:41a8cdcb243421569d756489567ff9169979f3250aa2398745937c2bb351f515"
+        },
+        {
+          "name": "cdc_list_catalog_vocabulary",
+          "title": "List CDC Catalog Vocabulary",
+          "description": "List the controlled vocabularies cdc_discover_datasets' category and tags filters are matched against — every domain category and domain tag the CDC catalog publishes, each with the number of entries carrying it. Call it before filtering a search: a value the catalog does not carry matches nothing and returns an empty page, which is indistinguishable from a real value with no results. All categories come back whole; the tag vocabulary runs to roughly 1,600 values, so tags are ranked by entry count and returned one page at a time via tag_limit and tag_offset. Pass filter to narrow both vocabularies to the values that have a word containing or starting each of its words, or whose every word contains or starts one of its words; a filter under three letters or digits matches whole words only.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "domain": {
+                "default": "data.cdc.gov",
+                "description": "CDC Socrata host to read the vocabulary from. \"data.cdc.gov\" (default) and \"chronicdata.cdc.gov\" front the same catalog and publish the same vocabulary, so this selects which host answers, never which values exist.",
+                "enum": ["data.cdc.gov", "chronicdata.cdc.gov"],
+                "type": "string"
+              },
+              "filter": {
+                "description": "Narrow both vocabularies to the values related to this text (at most 500 characters). A value matches when each word of the filter appears inside one of its words or begins with one (\"vaccin\" reaches \"Vaccinations\" and \"covid-19 vaccination\"; \"vaccinations\" reaches \"vaccination\", \"children\" reaches \"Child Vaccinations\"), or when each of its words contains or starts a word of the filter (\"nndss weekly\" reaches \"nndss\" and \"week\"). A word sitting inside a filter word past its start is no match: \"international\" does not reach \"national\", nor \"teenage\" \"age\". Matching is not fuzzy — a misspelling returns nothing rather than a guess. A word under three letters or digits matches only an equal word, so a short filter reaches the values carrying it as a whole word (\"tb\" reaches \"tuberculosis (tb)\", never \"outbreak\"); a short filter that reaches none, or one with no letters or digits, is ignored and both vocabularies come back unfiltered.",
+                "maxLength": 500,
+                "type": "string"
+              },
+              "tag_limit": {
+                "default": 50,
+                "description": "Tags to return in this call (default 50). Tags are ranked by entry count, so the default page is the most-used end of the vocabulary; the response reports how many matched and a nextOffset while more remain. A tag_limit at or above the number of matching tags returns all of them in one call. Categories are never paged — every one arrives whole.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "tag_offset": {
+                "default": 0,
+                "description": "Index of the first tag to return, for continuing past a previous call (default 0). Ranking is stable, so tag_offset plus tag_limit walks the vocabulary without gaps or repeats. An offset at or past the number of matching tags returns an empty tag list rather than an error.",
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["categories", "categoryCount", "domain", "tagCount", "tags", "vocabularySize"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "The tag_limit that bounded this response.",
+                "type": "number"
+              },
+              "categories": {
+                "description": "Every domain category matching the filter, ranked by entry count. Pass a value to cdc_discover_datasets' category input exactly as spelled here.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One vocabulary value with its catalog entry count.",
+                  "properties": {
+                    "datasetCount": {
+                      "description": "Catalog entries carrying this value, charts, maps, stories, files, and links included.",
+                      "type": "number"
+                    },
+                    "value": {
+                      "description": "The value as the catalog spells it, which cdc_discover_datasets matches ignoring case but otherwise exactly.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["datasetCount", "value"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "categoryCount": {
+                "description": "Categories matching the filter. Every one of them is in this response.",
+                "type": "number"
+              },
+              "domain": {
+                "description": "CDC Socrata host this vocabulary was read from.",
+                "enum": ["data.cdc.gov", "chronicdata.cdc.gov"],
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Socrata API returns 429 Too Many Requests. `dataset_not_found`: Socrata returned 404 for the vocabulary endpoint itself — the Discovery API address is wrong or the service moved. `access_denied`: Socrata returned 403 — the catalog refused this request rather than failing to serve it. `upstream_error`: Socrata catalog API returned a 5xx server error, could not be reached, did not finish answering within 20 seconds, or answered with a body that is not the JSON it serves. `invalid_query`: Socrata rejected the vocabulary request with a 400. Other values are possible when a failure originates below the handler.",
+                        "examples": ["rate_limited", "dataset_not_found", "access_denied", "upstream_error", "invalid_query"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "nextOffset": {
+                "description": "Value to pass as tag_offset on the next call to continue after the last tag returned. Present only while matching tags remain.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "Guidance when the response is a subset of the vocabulary, when a filter under three letters or digits was ignored because no value carries it as a whole word, when the filter matched nothing, or when tag_offset ran past the end of the matches.",
+                "type": "string"
+              },
+              "shown": {
+                "description": "Number of tags returned in this response.",
+                "type": "number"
+              },
+              "tagCount": {
+                "description": "Tags matching the filter, before tag_limit and tag_offset.",
+                "type": "number"
+              },
+              "tags": {
+                "description": "The requested window of domain tags, ranked by entry count. Pass values to cdc_discover_datasets' tags input; tags union there, so each one added widens the result set.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One vocabulary value with its catalog entry count.",
+                  "properties": {
+                    "datasetCount": {
+                      "description": "Catalog entries carrying this value, charts, maps, stories, files, and links included.",
+                      "type": "number"
+                    },
+                    "value": {
+                      "description": "The value as the catalog spells it, which cdc_discover_datasets matches ignoring case but otherwise exactly.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["datasetCount", "value"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "truncated": {
+                "description": "True when the returned tags are a subset of the matching ones. Absent means every matching tag is in this response.",
+                "type": "boolean"
+              },
+              "truncationCeiling": {
+                "description": "Upper bound on the entry count of every tag after this page — the tags from nextOffset on. Tags are ranked by entry count, so none of those is carried by more entries than the last tag shown. It does not bound the tags before tag_offset: those rank at or above the first tag shown.",
+                "type": "number"
+              },
+              "vocabularySize": {
+                "additionalProperties": false,
+                "description": "Size of each full vocabulary on this host, before any filter was applied.",
+                "properties": {
+                  "categories": {
+                    "description": "Domain categories published for this host.",
+                    "type": "number"
+                  },
+                  "tags": {
+                    "description": "Domain tags published for this host.",
+                    "type": "number"
+                  }
+                },
+                "required": ["categories", "tags"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:aff0955734db3ab224ffe80f6de00e5b50162bfdc359ee958f027e4f130f42d1"
+        },
+        {
+          "name": "cdc_query_dataset",
+          "title": "Cdc Query Dataset",
+          "description": "Execute a SoQL query against any CDC dataset. Supports filtering, aggregation, sorting, full-text search, and field selection. Use cdc_discover_datasets to find dataset IDs and cdc_get_dataset_schema to inspect columns before querying.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "datasetId": {
+                "description": "Four-by-four dataset identifier (e.g., \"bi63-dtpu\"). Obtain from cdc_discover_datasets.",
+                "pattern": "^[a-z0-9]{4}-[a-z0-9]{4}$",
+                "type": "string"
+              },
+              "domain": {
+                "default": "data.cdc.gov",
+                "description": "CDC Socrata host to query. \"data.cdc.gov\" (default) and \"chronicdata.cdc.gov\" front the same catalog, so a four-by-four ID returns the same rows from either and the default works whichever host the dataset was found on.",
+                "enum": ["data.cdc.gov", "chronicdata.cdc.gov"],
+                "type": "string"
+              },
+              "group": {
+                "description": "SoQL GROUP BY clause. Requires aggregate functions in select.",
+                "type": "string"
+              },
+              "having": {
+                "description": "SoQL HAVING clause. Filters aggregated results.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 100,
+                "description": "Rows to return (default 100). One call returns at most 5,000 rows: a larger limit, up to 1,000,000, is capped at 5,000, and the response says so and gives a nextOffset when more rows remain. Up to that cap, a page comes back shorter than limit only at the end of the result set. Pass select on a large page, since row width sets its size.",
+                "maximum": 1000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Row offset for pagination (max 1,000,000). Pair with a deterministic order clause — an offset walk over unordered results can skip or repeat rows.",
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "order": {
+                "description": "SoQL ORDER BY clause. Field name with optional ASC/DESC: \"total_deaths DESC\". Set one from the first page whenever paging with offset, and keep it for the whole walk: SODA does not order results implicitly, so consecutive offsets without a deterministic order, or under a changed one, can skip or repeat rows. End it with a tie-breaker unique to each row: on ungrouped rows, the system field `:id`, present on every dataset (order=\"year DESC, :id\"); on a grouped query, the grouped columns (order=\"total DESC, state\"); on a distinct select, the selected columns. Socrata rejects `:id` once rows are grouped.",
+                "type": "string"
+              },
+              "search": {
+                "description": "Full-text search across all text columns. For precise filtering use the where parameter instead.",
+                "type": "string"
+              },
+              "select": {
+                "description": "SoQL SELECT clause — column names, aliases, or aggregates: \"state, sum(deaths) as total_deaths\". Omit for all columns. To enumerate distinct values of a column, set select to \"{column}, count(*) as count\" with group=\"{column}\" and order=\"count DESC, {column}\".",
+                "type": "string"
+              },
+              "where": {
+                "description": "SoQL WHERE clause. Strings must be single-quoted: \"state='California' AND year=2020\". Text comparisons are case-sensitive; wrap both sides or normalize case with upper() when unsure (e.g., \"upper(state_territory)='UT'\"). If a column name matches a SoQL keyword (group, select, where, order, limit, offset, having, search), wrap it in backticks: \"`group`='By Year'\".",
+                "type": "string"
+              }
+            },
+            "required": ["datasetId"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["effectiveQuery", "rowCount", "rows"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "The row limit that bounded this response: the requested limit, or 5,000 when a larger one was capped.",
+                "type": "number"
+              },
+              "effectiveQuery": {
+                "description": "The SoQL clauses sent to Socrata, as `$clause=value` pairs joined by \"&\". Values read exactly as they were supplied — not URL-encoded — so a clause can be copied back into the matching parameter of another call.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `dataset_not_found`: Dataset ID does not exist or has been retired. `no_such_column`: WHERE/SELECT/GROUP/ORDER references a column that does not exist on this dataset. `type_mismatch`: Filter value type does not match the column data type (e.g., quoting a number). `invalid_query`: Socrata rejected the SoQL query for other syntax or semantic reasons. `not_queryable`: The ID names a non-tabular asset: the data endpoint answered with rows carrying no fields, and the asset reports no columns. `access_denied`: Socrata returned 403 — typically an ID naming a story, file, or external link rather than a tabular dataset. `rate_limited`: Socrata API returns 429 Too Many Requests. `upstream_error`: Socrata data API returned a 5xx server error, could not be reached, did not finish answering within 20 seconds, or answered with a body that is not the JSON it serves. Other values are possible when a failure originates below the handler.",
+                        "examples": ["dataset_not_found", "no_such_column", "type_mismatch", "invalid_query", "not_queryable", "access_denied", "rate_limited", "upstream_error"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "nextOffset": {
+                "description": "Offset to pass on the next call, under the same order, to resume immediately after the last row returned. Present only when further rows exist and the resume point is within the offset ceiling. The walk is gap-free only when that order ends in a tie-breaker unique to each row; when it does not, the notice says to restart from offset 0 with one.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "Guidance when no rows matched, when offset ran past the end of the result set, when every matched row came back with no fields, or when further rows remain — how to check the filters, lower offset, pick columns the rows populate, or page on without gaps.",
+                "type": "string"
+              },
+              "rowCount": {
+                "description": "Number of rows returned in this response.",
+                "type": "number"
+              },
+              "rows": {
+                "description": "Result rows with requested fields. Most values are strings (including numbers/dates); geo columns return GeoJSON objects. Symbols in a footnote column are explained by footnotes on cdc_get_dataset_schema.",
+                "items": {
+                  "additionalProperties": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "shown": {
+                "description": "Number of rows returned in this response.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when rows exist beyond the ones returned, established by fetching one row more than the limit rather than inferred from the row count. Absent means this response is the complete remainder of the result set.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:119281808e256b70e86d90bb39da493968c073a0d77de09f69a1ac9d0b3579a2"
+        },
+        {
+          "name": "cdc_query_wonder",
+          "title": "Cdc Query Wonder",
+          "description": "Query CDC WONDER for national US mortality statistics — deaths, population, and crude and age-adjusted death rates with their 95% confidence intervals — from one of five mortality databases, final and provisional, underlying-cause and multiple-cause, together covering 1999 through the current year. Break results out by year, month, age group, sex, race, Hispanic origin, or underlying cause of death — ICD-10 chapter or sub-chapter, CDC's 113-cause list, its 15 leading causes, or injury intent — and filter by ICD-10 cause of death, sex, age group, or year range; on a multiple-cause database, mcd_icd10 matches a cause listed anywhere on the death certificate rather than only the one certified as underlying. WONDER is a separate CDC system from the Socrata datasets the other cdc_* tools query. Data is national only — sub-national (state/county) breakdowns are not available through the API (CDC vital-statistics policy). Where this server stages tables (cdc_dataframe_query is listed), a first page that leaves rows past it also stages the whole table, which cdc_dataframe_query ranks, compares, or pages with SQL without another WONDER request. CDC rejects requests made less than 15 seconds apart across all five databases, so calls are spaced automatically: calls made while another is running wait their turn and run one after another, each queued call adding about 16 seconds plus its own query time before it returns. A request WONDER has not finished answering within 20 seconds fails as a retryable upstream_error, so one call queued behind another returns within about 56 seconds.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "age_groups": {
+                "description": "Restrict to deaths in any of the listed age groups — e.g. [\"25-34\",\"35-44\"] covers both; a repeated group counts once. \"1\" is the under-1-year group. \"NS\" is the group CDC puts a death in when the age was not recorded; it is not covered by any of the ten-year groups, so a filter listing all eleven of those still leaves those deaths out and returns fewer deaths than the same query unfiltered. CDC refuses \"NS\" beside only some of the other groups: list it on its own to count those deaths, or list all twelve values — the same as omitting age_groups — to include them. Omit for all ages, which includes them.",
+                "items": {
+                  "enum": ["1", "1-4", "5-14", "15-24", "25-34", "35-44", "45-54", "55-64", "65-74", "75-84", "85+", "NS"],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cause_icd10": {
+                "anyOf": [
+                  {
+                    "const": "",
+                    "description": "Empty string omits the filter.",
+                    "type": "string"
+                  },
+                  {
+                    "enum": ["999--999", "999-999"],
+                    "type": "string"
+                  },
+                  {
+                    "description": "ICD-10 underlying-cause code or range. WONDER takes a node of its ICD-10 tree — a chapter such as \"A00-B99\" (infectious) or \"V01-Y89\" (external causes), a block such as \"X40-X49\" (accidental poisoning) or \"C00-C97\" (malignant neoplasms), or a single code such as \"I21\" — and rejects any other span, e.g. \"X40-X44\", naming it in the error. Published ICD-10 chapter ranges (e.g. \"J00-J99\", \"O00-O9A\") and en dashes are rewritten to WONDER's matching chapter node and noted in the response. List the codes (or blocks) to cover a span that is not a tree node.",
+                    "pattern": "^(?:O00-O9A|[A-Z][0-9]{2}(\\.[0-9]+)?(-[A-Z][0-9]{2}(\\.[0-9]+)?)?)$",
+                    "type": "string"
+                  },
+                  {
+                    "description": "A list of up to 50 entries, each in the single-value form, matched as a union: a death counts once when it matches any of them, so a code set such as X40–X44 plus X60–X64 is one series with one set of rates. Repeated entries are ignored. An empty list reads as omitted.",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "enum": ["999--999", "999-999"],
+                          "type": "string"
+                        },
+                        {
+                          "description": "ICD-10 code or range.",
+                          "pattern": "^(?:O00-O9A|[A-Z][0-9]{2}(\\.[0-9]+)?(-[A-Z][0-9]{2}(\\.[0-9]+)?)?)$",
+                          "type": "string"
+                        }
+                      ],
+                      "description": "One list entry: an ICD-10 code or range, or the withheld-cause marker."
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  }
+                ],
+                "description": "Filter to ICD-10 underlying causes of death — the single condition CDC certified as having started the chain of events leading to death. Takes one code or range, or a list of them for a cause defined as a code set, e.g. drug overdose as [\"X40\",\"X41\",\"X42\",\"X43\",\"X44\",\"X60\",\"X61\",\"X62\",\"X63\",\"X64\",\"X85\",\"Y10\",\"Y11\",\"Y12\",\"Y13\",\"Y14\"]. Omit for all causes. Accepted by every database. \"999--999\" is not an ICD-10 code but CDC's own marker for deaths whose cause it is still withholding under the provisional database's six-month reporting lag, and the cause_code a chapter row carries for them; it counts that backlog, and only the \"provisional\" database offers it. \"999-999\", the cause_code a sub-chapter row carries for the same deaths, is accepted too and sent as \"999--999\". On that database CDC withholds external-cause (V01-Y89) and sudden-death (R95, R96) causes for the 24 weeks before its data-through date, so a filter reaching them — a block or chapter containing one included — undercounts those weeks; the notice names the cutoff."
+              },
+              "database": {
+                "default": "underlying_1999_2020",
+                "description": "Which WONDER mortality database to query. \"underlying_1999_2020\" (D76) is final data for 1999–2020 and the default. \"provisional\" (D176) runs 2018 through the current year, updated weekly; its latest year is partial — deaths only through the data-through date the response names, against a full-year population — so its counts and rates read low next to a finished year, and a notice says so whenever the years queried include it. \"underlying_2018_2024\" (D158) is settled data for 2018 through the latest final year. \"multiple_1999_2020\" (D77) and \"multiple_2018_2024\" (D157) record every cause listed on the death certificate; without an mcd_icd10 filter they return the same figures as the underlying-cause database for the same era, so pick one only to use that filter. The two 1999–2020 databases report race in CDC's four bridged groups and the other three in six single-race groups, so figures broken out by race are not comparable between the two families.",
+                "enum": ["underlying_1999_2020", "provisional", "underlying_2018_2024", "multiple_1999_2020", "multiple_2018_2024"],
+                "type": "string"
+              },
+              "group_by": {
+                "default": ["year"],
+                "description": "Dimensions to break results out by (1–4, each at most once), in output-column order — e.g. [\"year\"], [\"year\",\"sex\"], [\"icd_chapter\",\"year\"]. Results are always national. \"race\" resolves to whichever race vocabulary the selected database uses — four bridged groups (Asian and Pacific Islander combined) on the 1999–2020 databases, six single-race categories on the others, one of them \"More than one race\" — so a race series from one family cannot be spliced onto one from the other. \"hispanic_origin\" splits Hispanic or Latino, Not Hispanic or Latino, and Not Stated. \"month\" groups by calendar month (labels such as \"Jan., 2019\") and returns deaths only: CDC publishes no monthly population, so population and both rates are \"Not Applicable\". The rest group by underlying cause: \"icd_chapter\" and \"icd_subchapter\" by node of CDC's ICD-10 tree, each row carrying the node's code range as cause_code (e.g. \"C00-D48\"; the sub-chapter's when both are grouped, null where CDC sent none), which cause_icd10 takes as it stands; \"cause_113\" by CDC's 113-cause list, each row carrying cause_level, its depth in that nested list (1 for a top-level cause) — a deeper cause is already counted in the one containing it, so deaths do not sum across levels; \"leading_causes\" by the 15 leading causes, ranked by deaths, and only on its own — CDC refuses it beside any other dimension, though the filters still apply; \"injury_intent\" by intent (unintentional, suicide, homicide, undetermined, legal intervention, or no injury). The most values the listed dimensions can take, multiplied, must be 10,000 or fewer — e.g. icd_subchapter (177) × year (22 on the 1999–2020 databases) × sex (2) fits, and adding age_group (12) does not — or the call is refused before any request, since WONDER takes longer than the request deadline to answer a larger table. year beside month, and icd_chapter beside icd_subchapter, add nothing to the product, since each month names its year and each sub-chapter sits inside one chapter.",
+                "items": {
+                  "enum": ["year", "age_group", "sex", "race", "icd_chapter", "icd_subchapter", "cause_113", "leading_causes", "injury_intent", "hispanic_origin", "month"],
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "minItems": 1,
+                "type": "array"
+              },
+              "limit": {
+                "description": "Rows to return from the table CDC sent — any positive integer. One call returns at most 10,000 rows: a larger limit is lowered to 10,000, and the response says so and gives a nextOffset when rows remain. Omitted, it is 100 where this server stages tables for SQL (cdc_dataframe_query is listed), and otherwise the rest of the table from offset, up to 10,000 rows. WONDER's request carries no limit of its own, so every call fetches the whole table and returns a slice of it: the figures, caveats and messages are the same on every page, and a smaller page saves no time. Where tables are staged, a call at offset 0 that leaves rows past its page stages the whole table and names it in stagedTable, and cdc_dataframe_query reads the rest of it without another WONDER request; a call at a later offset stages nothing.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "mcd_icd10": {
+                "anyOf": [
+                  {
+                    "const": "",
+                    "description": "Empty string omits the filter.",
+                    "type": "string"
+                  },
+                  {
+                    "enum": ["999--999", "999-999"],
+                    "type": "string"
+                  },
+                  {
+                    "description": "ICD-10 code or range, same form as cause_icd10 — a chapter such as \"S00-T98\" (injury and poisoning, a chapter the underlying-cause finder does not list), a block such as \"J09-J18\" (influenza and pneumonia), or a single code such as \"T40.1\" (heroin).",
+                    "pattern": "^(?:O00-O9A|[A-Z][0-9]{2}(\\.[0-9]+)?(-[A-Z][0-9]{2}(\\.[0-9]+)?)?)$",
+                    "type": "string"
+                  },
+                  {
+                    "description": "A list of up to 50 entries, each in the single-value form, matched as a union: a death counts once when it matches any of them, so a code set such as X40–X44 plus X60–X64 is one series with one set of rates. Repeated entries are ignored. An empty list reads as omitted.",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "enum": ["999--999", "999-999"],
+                          "type": "string"
+                        },
+                        {
+                          "description": "ICD-10 code or range.",
+                          "pattern": "^(?:O00-O9A|[A-Z][0-9]{2}(\\.[0-9]+)?(-[A-Z][0-9]{2}(\\.[0-9]+)?)?)$",
+                          "type": "string"
+                        }
+                      ],
+                      "description": "One list entry: an ICD-10 code or range, or the withheld-cause marker."
+                    },
+                    "maxItems": 50,
+                    "type": "array"
+                  }
+                ],
+                "description": "Filter to deaths with any of these ICD-10 codes recorded anywhere on the death certificate, whether or not it was the underlying cause — e.g. \"died with a respiratory condition listed\", a population no underlying-cause query can produce. Takes one code or range, or a list of them, e.g. opioid involvement as [\"T40.0\",\"T40.1\",\"T40.2\",\"T40.3\",\"T40.4\",\"T40.6\"]. Valid only when database is \"multiple_1999_2020\", \"multiple_2018_2024\", or \"provisional\"; the other databases record only the underlying cause and reject it. \"999--999\", the withheld-cause marker described under cause_icd10, is offered here too but only by \"provisional\", where the 24-week withholding also covers drug poisoning (T36-T50) as a listed cause. Combines with cause_icd10, which keeps meaning the underlying cause: a death must match both filters. Omit for all causes."
+              },
+              "offset": {
+                "default": 0,
+                "description": "Index of the first row to return, for continuing past a previous call. Rows keep CDC's order, which is stable for a given query, so offset plus limit walks the table without gaps or repeats. An offset at or past the row total returns an empty page rather than an error.",
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sex": {
+                "default": "all",
+                "description": "Filter by sex.",
+                "enum": ["all", "male", "female"],
+                "type": "string"
+              },
+              "show_hidden_rows": {
+                "default": false,
+                "description": "Include strata with zero deaths and strata with suppressed counts (1–9 deaths) instead of letting CDC omit them. Suppressed rows carry null deaths with \"Suppressed\" in cellNotes — their counts stay withheld — while zero-death rows carry 0. Useful when separating true zeros from suppressed strata on a rare cause. A cause filter still limits rows to its own subtree. Has no effect with leading_causes, for which WONDER never returns zero or suppressed rows. On \"provisional\", strata inside the 24-week withheld-cause window return 0 rather than \"Suppressed\", so 0 there means withheld or none rather than confirmed zero deaths.",
+                "type": "boolean"
+              },
+              "year_range": {
+                "description": "Inclusive year range; from must not be later than to. Each database holds its own span, and a range outside it is rejected with that database's span named. Omit for all years the database holds.",
+                "properties": {
+                  "from": {
+                    "description": "First year of the range.",
+                    "maximum": 9007199254740991,
+                    "minimum": 1999,
+                    "type": "integer"
+                  },
+                  "to": {
+                    "description": "Last year of the range.",
+                    "maximum": 9007199254740991,
+                    "minimum": 1999,
+                    "type": "integer"
+                  }
+                },
+                "required": ["from", "to"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["caveats", "cellNotes", "database", "databaseTitle", "effectiveQuery", "messages", "rowCount", "rows", "suppressedCount", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "Page size that ended this response — limit as applied, or its default when omitted. Present only when rows remain past the page.",
+                "type": "number"
+              },
+              "caveats": {
+                "description": "CDC-provided caveats and footnotes: data revisions, population-estimate sources, suppression and rate-reliability rules. CDC's links to its methodology pages are kept as Markdown links, e.g. \"[More information.](https://wonder.cdc.gov/wonder/help/ucd-expanded.html#Confidence-Intervals)\".",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cellNotes": {
+                "description": "One entry per measure cell in this response's rows that CDC returned as a status token rather than a number — the cells that read null in rows.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One flagged measure cell: where it is and what CDC put there.",
+                  "properties": {
+                    "column": {
+                      "description": "Measure column whose numeric value the token replaced.",
+                      "type": "string"
+                    },
+                    "row": {
+                      "description": "Zero-based index into this response's rows, relative to the page rather than the whole table.",
+                      "type": "number"
+                    },
+                    "token": {
+                      "description": "Token CDC returned in place of a number: \"Suppressed\" (withheld for confidentiality, fewer than 10 persons), \"Unreliable\" (a rate CDC judges statistically unstable and replaces with this token — on D76 and D77 when it is computed from 20 or fewer deaths, and D176, D158, and D157 when its 95% confidence interval is wider than 160% of the rate, whatever the death count; the row's deaths and population stand), or \"Not Applicable\" (no population denominator).",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["column", "row", "token"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "database": {
+                "description": "WONDER dataset code the rows came from — e.g. \"D76\", \"D176\", \"D157\".",
+                "type": "string"
+              },
+              "databaseTitle": {
+                "description": "CDC's own title for that database, naming the era and record type the rows describe — e.g. \"Underlying Cause of Death, 1999-2020\".",
+                "type": "string"
+              },
+              "effectiveQuery": {
+                "description": "Human-readable summary of the grouping and filters sent to WONDER.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: The request contradicts itself (a reversed year_range, a group_by dimension listed twice), asks for a combination CDC refuses (age_groups holding \"NS\" beside only some of the known age groups, leading_causes beside another dimension), groups into a table past the bound group_by states, does not fit the selected database (a year_range outside its span, mcd_icd10 or the withheld-cause marker where it is not offered), or WONDER itself rejected it, e.g. an ICD-10 code or range its tree does not hold. `rate_limited`: A request reached WONDER less than 15 seconds after the previous response to the same source IP finished, and WONDER returned 429. This server queues its own calls, so the earlier request usually came from another client sharing that IP. `upstream_error`: WONDER returned an unexpected response, was unreachable, or did not finish answering a request within 20 seconds. `staging_failed`: WONDER answered, but the whole table could not be staged for SQL beside the page. Other values are possible when a failure originates below the handler.",
+                        "examples": ["invalid_query", "rate_limited", "upstream_error", "staging_failed"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "messages": {
+                "description": "Every message CDC attached to this table, verbatim apart from links, which are kept as Markdown links; empty when it attached none. Some say rows were withheld before the table was sent — \"Rows with zero Deaths are hidden.\" and \"Rows with suppressed Deaths are hidden.\" — and others withhold nothing, such as the note that a leading_causes table is ordered by deaths. A withheld row is absent from rows entirely, with nothing in the table marking the gap. A zero-only message means CDC tabulated no deaths for the omitted stratum, so deaths summed from rows stay complete, except that on a query the provisional cause lag affects, missing strata in that window may include deaths CDC counted under \"999--999\". A suppression message means a stratum missing from rows may have been dropped rather than unobserved, so counts, rankings, and completeness claims drawn from rows are partial. The notice says which reading applies.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nextOffset": {
+                "description": "Offset to pass on the next call to resume immediately after the last row returned. Present only when further rows remain.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "Guidance on reading this response: where the page sits in the table and how to reach the rest, what CDC withheld or flagged and what that means for the counts, how the rows relate, and what the selected database means for the figures.",
+                "type": "string"
+              },
+              "rowCount": {
+                "description": "Number of rows returned in this response.",
+                "type": "number"
+              },
+              "rows": {
+                "description": "One page of the table CDC sent, in its order. Each row carries the group-by dimensions, then cause_code or cause_level when group_by adds one, then deaths, population, crude_rate, and age_adjusted_rate (per 100,000) when age standardization is possible — it is omitted when age_group is a grouping dimension or age_groups selects a single group, and it is the rate to compare across groups, since crude_rate moves with each group's age mix. Each rate is followed by its 95% confidence interval: crude_rate_lower and crude_rate_upper, then age_adjusted_rate_lower and age_adjusted_rate_upper when the row has age_adjusted_rate. The bounds are CDC's own published figures, never computed here, and are null wherever CDC sent no interval (a \"Not Applicable\" rate, for one); an \"Unreliable\" rate reads null but keeps the interval CDC published with it. Dimension values are CDC's own labels with only surrounding whitespace removed, so the same year keys identically across databases; nothing inside a label is changed, and on the provisional database a year reads \"2025 (provisional)\" or \"2026 (provisional and partial)\" rather than a bare year. A measure cell CDC returned as a status token instead of a number is null here; cellNotes names the cell and the token. totalCount says how many rows the whole table holds, and stagedTable, when present, holds all of them for SQL.",
+                "items": {
+                  "additionalProperties": {
+                    "type": ["string", "number", "null"]
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "shown": {
+                "description": "Number of rows returned in this response.",
+                "type": "number"
+              },
+              "stagedTable": {
+                "description": "Name of the table holding all totalCount rows for SQL with cdc_dataframe_query — e.g. \"wonder_k3x9q2m7ab\" — in CDC's row order, with the columns of rows (plus a month_start DATE column right after month on month-grouped tables) followed by a <measure>_status column per measure holding the token CDC returned in place of the value (null where the value is a number). Present when this call staged the table, which is dropped an hour after the last query that read it, or earlier, earliest-expiring first, once 200 are staged.",
+                "type": "string"
+              },
+              "suppressedCount": {
+                "description": "How many cellNotes carry the \"Suppressed\" token, counted over the rows in this response.",
+                "type": "number"
+              },
+              "totalCount": {
+                "description": "Rows in the whole table CDC returned — an exact count, taken before any page.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when rows remain past the ones returned. Absent means this response runs to the end of the table, which is also the case for an offset past it.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:ef6df3ace1c5ce758b3ed70d94dce4ca7777f56ba0a69cf537d7996f60e61310"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "cdc://datasets",
+          "name": "CDC Dataset Catalog",
+          "title": "CDC Dataset Catalog",
+          "description": "Top 50 CDC catalog entries by popularity with names, categories, asset types, column counts, and update timestamps. Provides an overview of the CDC data landscape for orientation; an entry whose columnCount is 0 is not tabular and yields no data from cdc_get_dataset_schema or cdc_query_dataset. Use cdc_discover_datasets for full catalog search with filtering and pagination.",
+          "mimeType": "application/json",
+          "digest": "sha256:8d143acfffbe0342253d642afeae308ff03deb8df8a566fb0eb6b47187b92122"
+        },
+        {
+          "uri": "cdc://datasets/bi63-dtpu",
+          "name": "NCHS - Leading Causes of Death: United States",
+          "description": "Dataset metadata and column schema for a specific CDC dataset, addressable by URI. Carries the first 100 columns, the dataset's total column count, and a truncation flag; call cdc_get_dataset_schema with column_offset for the columns beyond that window. The dataset description is capped at 4,000 characters, with descriptionTruncated and descriptionLength set when cut; call cdc_get_dataset_schema with full_description: true for the whole text. The row count and its rowCountSource (\"live\" or \"cached\") match what cdc_get_dataset_schema reports for the same ID. A filter carries parentId, the dataset it is a view of; a chart, map, or file has no schema of its own, and the failure names the dataset a chart or map is built on, or a file's name, size in bytes, and download URL. Where the publisher recorded them, temporalCoverage, updateFrequency, geographicCoverage, citation, footnotes, license, and attribution carry its own text in no fixed format, as on cdc_get_dataset_schema.",
+          "mimeType": "application/json",
+          "digest": "sha256:d70de8f3760b66db8329038fd6af7744c64774f8174ef8fa9788f7ebf9951364"
+        },
+        {
+          "uri": "cdc://datasets/9bhg-hcku",
+          "name": "Provisional COVID-19 Deaths by Sex and Age",
+          "description": "Dataset metadata and column schema for a specific CDC dataset, addressable by URI. Carries the first 100 columns, the dataset's total column count, and a truncation flag; call cdc_get_dataset_schema with column_offset for the columns beyond that window. The dataset description is capped at 4,000 characters, with descriptionTruncated and descriptionLength set when cut; call cdc_get_dataset_schema with full_description: true for the whole text. The row count and its rowCountSource (\"live\" or \"cached\") match what cdc_get_dataset_schema reports for the same ID. A filter carries parentId, the dataset it is a view of; a chart, map, or file has no schema of its own, and the failure names the dataset a chart or map is built on, or a file's name, size in bytes, and download URL. Where the publisher recorded them, temporalCoverage, updateFrequency, geographicCoverage, citation, footnotes, license, and attribution carry its own text in no fixed format, as on cdc_get_dataset_schema.",
+          "mimeType": "application/json",
+          "digest": "sha256:042a4f5d7b2d661aa97522e37fbbfe6bc2cf6779827c030f00f130e0d47d6b5c"
+        },
+        {
+          "uri": "skill://cdc-health-guide/SKILL.md",
+          "name": "cdc-health-guide",
+          "description": "Gates for comparing, ranking, and trending cdc_* results — which CDC WONDER rate to compare, race beside Hispanic origin, the provisional database's partial year and withheld causes, finding a peak month, splicing WONDER databases, ranking or comparing a staged WONDER table, reading stratified Socrata tables, and reaching a file entry. Use before saying a CDC mortality or health figure rose, fell, peaks, or differs between groups or places.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:d64343d02837af3842d318cb03a67c2085df388b4503dca41c15fb6c0eef3175"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "cdc://datasets/{datasetId}",
+          "name": "CDC Dataset Detail",
+          "title": "CDC Dataset Detail",
+          "description": "Dataset metadata and column schema for a specific CDC dataset, addressable by URI. Carries the first 100 columns, the dataset's total column count, and a truncation flag; call cdc_get_dataset_schema with column_offset for the columns beyond that window. The dataset description is capped at 4,000 characters, with descriptionTruncated and descriptionLength set when cut; call cdc_get_dataset_schema with full_description: true for the whole text. The row count and its rowCountSource (\"live\" or \"cached\") match what cdc_get_dataset_schema reports for the same ID. A filter carries parentId, the dataset it is a view of; a chart, map, or file has no schema of its own, and the failure names the dataset a chart or map is built on, or a file's name, size in bytes, and download URL. Where the publisher recorded them, temporalCoverage, updateFrequency, geographicCoverage, citation, footnotes, license, and attribution carry its own text in no fixed format, as on cdc_get_dataset_schema.",
+          "mimeType": "application/json",
+          "digest": "sha256:9c3afa700b4b6530373743c5930a7dc13b58d35d67d577fc5e80e9b08dd71418"
+        },
+        {
+          "uriTemplate": "skill://{+path}",
+          "name": "io.modelcontextprotocol/skills",
+          "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "analyze_health_trend",
+          "description": "Structured workflow for investigating a public health question across CDC data. Picks between the two systems this server reads — CDC WONDER for national mortality (1999 through the current year, final and provisional), the Socrata catalog for everything else — then guides through: discover relevant datasets, inspect schemas, query for baseline data, compare across time/geography/demographics, and synthesize findings.",
+          "arguments": [
+            {
+              "name": "topic",
+              "description": "The health topic or question to investigate (e.g., \"diabetes mortality trends by state\", \"childhood vaccination coverage over time\").",
+              "required": true
+            },
+            {
+              "name": "timeRange",
+              "description": "Time period of interest (e.g., \"2015-2023\", \"last 10 years\"). Defaults to all available years.",
+              "required": false
+            },
+            {
+              "name": "geography",
+              "description": "Geographic scope — \"national\", a specific state name (e.g., \"California\"), or \"all states\" for comparison. Defaults to national.",
+              "required": false
+            }
+          ],
+          "digest": "sha256:956db150bc836b7815fe8dcc25d3e9c6356e0fe02813b83b489bc58d1bda70b5"
+        }
+      ],
+      "digest": "sha256:ccf98c2b5b57c6837e51dd59d6e6936b04b025db896ee1361af2792ba5a75dca"
+    }
+  }
+}

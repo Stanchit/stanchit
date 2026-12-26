@@ -1,0 +1,3251 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "com.simplifiedclaim/sred": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://simplifiedclaim.com/api/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "SimplifiedClaim SR&ED MCP",
+        "version": "3.6.2"
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/ui": {
+            "mimeTypes": ["text/html;profile=mcp-app"]
+          }
+        },
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "SimplifiedClaim prepares Canadian SR&ED claims (T661 + provincial forms). All reasoning (eligibility, extraction, review, narrative writing, time allocation) is done by YOU, the calling model: tools return the exact rules and output shape, and SimplifiedClaim never runs its own AI on client documents. It stores the claim and computes the credit with the same engine as its web app.\n\nEligibility screening: get the rubric with score_sred_eligibility, then show the assessed result with show_sred_eligibility. Only save a shareable report when the user asks to create it.\n\nClaim workflow:\n1. list_my_fiscal_years (tenants + fiscal years) → create_fiscal_year, or pick one.\n2. get_claim_summary { view: \"overview\" } → its \"checklist\" lists every missing input and question for the client with the tool that fixes it, and \"next_tools\" names the tools to use now: use those, not the whole tool list. Re-check after each step; work \"missing\" items first and ask the client the \"confirm\" questions (associated corporations, collaborations, specified employees). Use view \"full\" only when you need row ids or the narrative text.\n3. Claim settings: update_fiscal_year (dates, provinces, prior-year taxable income/capital, claimant name/BN/NEQ, associated corporations). After filing: save_assessment (what the CRA/RQ allowed and paid).\n4. Projects: scope_sred_projects → analyze_sred_project → generate_sred_draft → save_to_fiscal_year (narrative + details: start date, continuation, field/CRDC code + collaborations).\n5. Financials: extract_financial_document (per category) → review_financial_document for invoices → save_financial_document. Grants and capital need a projectId: unallocated grants are not deducted and unallocated capital counts $0.\n6. Time: estimate_time_allocation → save_time_allocation. Fix any row with save_allocations (allocations and/or fields).\n7. estimate_sred_credit (fiscalYearId) for the credit and its breakdown; get_claim_document_links for the forms.\n8. Audit readiness: save_evidence_log, generate_audit_package, import_rfi_letter when the CRA writes.\nAccess: the eligibility rubric (score_sred_eligibility) is open; every other tool needs a signed-in account, and the T661 analysis / writing method (analyze_sred_project, generate_sred_draft) needs a paid claim (pass its fiscalYearId). These methods are licensed for preparing claims in SimplifiedClaim only (see the terms of use).\nEvery write tool previews without confirm:true. Never present an estimate or allocation as filed; confirm inclusions with the user.",
+      "tools": [
+        {
+          "name": "analyze_sred_project",
+          "description": "[Signed-in users; paid claim] Turn raw technical documents or notes into structured SR&ED interview answers (project name, uncertainties, iterations, etc.). Accepts `text` or a `url`. Returns the analysis prompt and required JSON shape — YOU (the calling model) produce the answers JSON. Runs no AI of its own.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "fiscalYearId": {
+                "description": "The claim this analysis is for (from list_my_fiscal_years). The analysis method is part of the paid technical report.",
+                "type": "string"
+              },
+              "fiscal_year": {
+                "description": "Fiscal year being claimed, so work from other years is kept out of the iterations.",
+                "type": "string"
+              },
+              "text": {
+                "description": "The technical narrative / project description.",
+                "type": "string"
+              },
+              "url": {
+                "description": "A URL to fetch and read instead of inline text.",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:82ee8956125af0d7249ffd7ddce00acae7b8033d560d167b5ede7ac47858f6f3"
+        },
+        {
+          "name": "analyze_usrd_component",
+          "description": "[Signed-in users] Turn raw technical documents or notes into a structured US R&D (§41) business-component interview: four-part test booleans, hard exclusions, component type, information sought, and researchers for Form 6765 Section G. Accepts `text` or a `url`. Returns the analysis prompt and required JSON shape — YOU (the calling model) produce the answers JSON. Runs no AI of its own. Do NOT use this for Canadian SR&ED (use analyze_sred_project instead).",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "text": {
+                "description": "The technical narrative / project description.",
+                "type": "string"
+              },
+              "url": {
+                "description": "A URL to fetch and read instead of inline text.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:83db33791a6d5fcd934b71f28d4fb8908baa0a96978408579228b736cfe355e0"
+        },
+        {
+          "name": "create_fiscal_year",
+          "description": "Create a NEW SR&ED fiscal year in one of your tenants so you can save projects and financials into it. Get tenant IDs from list_my_fiscal_years (each fiscal year carries its tenantId). If you have no company workspace yet on a self-serve account, omit tenantId and pass companyName to create your first company and fiscal year together. WRITE tool: requires authentication and confirm:true — call once without confirm to preview (dry run), then again with confirm:true to actually create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "companyName": {
+                "description": "Company name when creating your first workspace without an existing tenantId.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "confirm": {
+                "description": "Must be true to actually create. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "corporationType": {
+                "description": "e.g. CCPC or OTHER. Defaults to CCPC.",
+                "type": "string"
+              },
+              "endDate": {
+                "description": "ISO end date (YYYY-MM-DD).",
+                "type": "string"
+              },
+              "name": {
+                "description": "Fiscal year name, e.g. \"FY2025\".",
+                "minLength": 1,
+                "type": "string"
+              },
+              "provinces": {
+                "description": "Provinces for the claim — full names preferred ([\"Ontario\"]) or codes ([\"ON\"]). Codes are normalized to full names.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sredMethod": {
+                "description": "Overhead method. Defaults to proxy.",
+                "enum": ["proxy", "traditional"],
+                "type": "string"
+              },
+              "startDate": {
+                "description": "ISO start date (YYYY-MM-DD).",
+                "type": "string"
+              },
+              "tenantId": {
+                "description": "Tenant to create the fiscal year under. Optional if passing companyName for a new workspace.",
+                "type": "string"
+              }
+            },
+            "required": ["name"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e4fd1b11361ff3d1c33d1fdb86a98658000c21725879e9e89ac984f83ea56169"
+        },
+        {
+          "name": "create_scenario",
+          "description": "Clone an existing fiscal year into a WHAT-IF scenario (same as the app sidebar Create Scenario). Copies projects, payroll, invoices, capital, grants, and documents; remaps project allocations. Use this to try alternate hours / allocations / province settings without touching the main claim. Pass the source fiscalYearId from list_my_fiscal_years (parent or another scenario). WRITE tool: requires authentication and confirm:true — call once without confirm to preview, then again with confirm:true to create.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "confirm": {
+                "description": "Must be true to actually create. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "fiscalYearId": {
+                "description": "Source fiscal year to clone (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "name": {
+                "description": "Optional scenario name. Defaults to \"<source> - Scenario N\".",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b8a6755ee51e24815315012020977382f97ee8f7e657327f4ae973254bb5075d"
+        },
+        {
+          "name": "delete_financial_records",
+          "description": "Delete one or more financial spreadsheet rows (payroll, invoice/contractor, grant, capital) from a fiscal year — same as deleting a row in the dashboard. Pass recordIds from get_claim_summary. Optional replaceWith: after delete, save a new document (category + data) in the same call so you can fix a bad import without leaving duplicates. WRITE tool: requires authentication and confirm:true — dry-run first (lists what will be deleted), then confirm:true.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "confirm": {
+                "description": "Must be true to actually write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "recordIds": {
+                "description": "Row ids to delete (from get_claim_summary salaries[].id / invoices[].id / etc.).",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "recordType": {
+                "description": "Which table. Contractor invoices use recordType \"invoice\".",
+                "enum": ["payroll", "invoice", "grant", "capital"],
+                "type": "string"
+              },
+              "replaceWith": {
+                "description": "If set: after deleting recordIds, save this as a new document (replace, not duplicate-add).",
+                "properties": {
+                  "category": {
+                    "description": "Category for the replacement document.",
+                    "enum": ["SALARIES", "CONTRACTORS", "MATERIALS", "CAPITAL", "GRANTS"],
+                    "type": "string"
+                  },
+                  "data": {
+                    "anyOf": [
+                      {
+                        "description": "SALARIES: array of employee rows.",
+                        "items": {
+                          "additionalProperties": {},
+                          "properties": {
+                            "amount": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "annualWage": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "bonus": {
+                              "type": "number"
+                            },
+                            "dailyHours": {
+                              "type": "number"
+                            },
+                            "deductions": {
+                              "type": "number"
+                            },
+                            "employeeName": {
+                              "description": "Canonical employee name.",
+                              "type": "string"
+                            },
+                            "grossPay": {
+                              "description": "Canonical dollar amount (required unless an alias is used).",
+                              "type": "number"
+                            },
+                            "grossSalary": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "income": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "jobTitle": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "description": "Alias for employeeName.",
+                              "type": "string"
+                            },
+                            "netPay": {
+                              "type": "number"
+                            },
+                            "periodEndDate": {
+                              "type": "string"
+                            },
+                            "periodStartDate": {
+                              "type": "string"
+                            },
+                            "province": {
+                              "type": "string"
+                            },
+                            "salary": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "specifiedEmployee": {
+                              "type": "boolean"
+                            },
+                            "taxableBenefits": {
+                              "type": "number"
+                            },
+                            "title": {
+                              "description": "Alias for jobTitle.",
+                              "type": "string"
+                            },
+                            "wages": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "additionalProperties": {},
+                        "description": "SALARIES: { items: [...] } wrapper.",
+                        "properties": {
+                          "items": {
+                            "items": {
+                              "additionalProperties": {},
+                              "properties": {
+                                "amount": {
+                                  "description": "Alias for grossPay.",
+                                  "type": "number"
+                                },
+                                "annualWage": {
+                                  "description": "Alias for grossPay.",
+                                  "type": "number"
+                                },
+                                "bonus": {
+                                  "type": "number"
+                                },
+                                "dailyHours": {
+                                  "type": "number"
+                                },
+                                "deductions": {
+                                  "type": "number"
+                                },
+                                "employeeName": {
+                                  "description": "Canonical employee name.",
+                                  "type": "string"
+                                },
+                                "grossPay": {
+                                  "description": "Canonical dollar amount (required unless an alias is used).",
+                                  "type": "number"
+                                },
+                                "grossSalary": {
+                                  "description": "Alias for grossPay.",
+                                  "type": "number"
+                                },
+                                "income": {
+                                  "description": "Alias for grossPay.",
+                                  "type": "number"
+                                },
+                                "jobTitle": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "description": "Alias for employeeName.",
+                                  "type": "string"
+                                },
+                                "netPay": {
+                                  "type": "number"
+                                },
+                                "periodEndDate": {
+                                  "type": "string"
+                                },
+                                "periodStartDate": {
+                                  "type": "string"
+                                },
+                                "province": {
+                                  "type": "string"
+                                },
+                                "salary": {
+                                  "description": "Alias for grossPay.",
+                                  "type": "number"
+                                },
+                                "specifiedEmployee": {
+                                  "type": "boolean"
+                                },
+                                "taxableBenefits": {
+                                  "type": "number"
+                                },
+                                "title": {
+                                  "description": "Alias for jobTitle.",
+                                  "type": "string"
+                                },
+                                "wages": {
+                                  "description": "Alias for grossPay.",
+                                  "type": "number"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": ["items"],
+                        "type": "object"
+                      },
+                      {
+                        "additionalProperties": {},
+                        "description": "CONTRACTORS / MATERIALS: invoice header + lineItems.",
+                        "properties": {
+                          "amount": {
+                            "description": "Header-level total if no lineItems.",
+                            "type": "number"
+                          },
+                          "category": {
+                            "type": "string"
+                          },
+                          "consumed": {
+                            "description": "MATERIALS: qualified consumed $ on this same vendor row.",
+                            "type": "number"
+                          },
+                          "currency": {
+                            "type": "string"
+                          },
+                          "date": {
+                            "type": "string"
+                          },
+                          "invoiceNumber": {
+                            "type": "string"
+                          },
+                          "items": {
+                            "description": "Multiple suppliers: each item is its own invoice (provider + total). Product lines of one invoice if items have no provider.",
+                            "items": {
+                              "additionalProperties": {},
+                              "properties": {
+                                "amount": {
+                                  "description": "Canonical line amount.",
+                                  "type": "number"
+                                },
+                                "category": {
+                                  "type": "string"
+                                },
+                                "cost": {
+                                  "description": "Alias for amount.",
+                                  "type": "number"
+                                },
+                                "description": {
+                                  "type": "string"
+                                },
+                                "destination": {
+                                  "type": "string"
+                                },
+                                "lineTotal": {
+                                  "description": "Alias for amount.",
+                                  "type": "number"
+                                },
+                                "price": {
+                                  "description": "Alias for amount.",
+                                  "type": "number"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "lineItems": {
+                            "items": {
+                              "additionalProperties": {},
+                              "properties": {
+                                "amount": {
+                                  "description": "Canonical line amount.",
+                                  "type": "number"
+                                },
+                                "category": {
+                                  "type": "string"
+                                },
+                                "cost": {
+                                  "description": "Alias for amount.",
+                                  "type": "number"
+                                },
+                                "description": {
+                                  "type": "string"
+                                },
+                                "destination": {
+                                  "type": "string"
+                                },
+                                "lineTotal": {
+                                  "description": "Alias for amount.",
+                                  "type": "number"
+                                },
+                                "price": {
+                                  "description": "Alias for amount.",
+                                  "type": "number"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "projectId": {
+                            "description": "Optional project to assign C/T dollars to.",
+                            "type": "string"
+                          },
+                          "projectName": {
+                            "description": "Optional project name if projectId is unknown.",
+                            "type": "string"
+                          },
+                          "provider": {
+                            "description": "Canonical vendor / contractor name.",
+                            "type": "string"
+                          },
+                          "province": {
+                            "type": "string"
+                          },
+                          "remainderPercent": {
+                            "description": "MATERIALS: extra % of leftover (vendor total − consumed − transformed), added to consumed. Use this instead of a second duplicate vendor row.",
+                            "type": "number"
+                          },
+                          "subtotal": {
+                            "type": "number"
+                          },
+                          "taxes": {
+                            "type": "number"
+                          },
+                          "total": {
+                            "type": "number"
+                          },
+                          "transformed": {
+                            "description": "MATERIALS: qualified transformed $ on this same vendor row.",
+                            "type": "number"
+                          },
+                          "vendor": {
+                            "description": "Alias for provider.",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "description": "CONTRACTORS / MATERIALS: array of invoices.",
+                        "items": {
+                          "additionalProperties": {},
+                          "properties": {
+                            "amount": {
+                              "description": "Header-level total if no lineItems.",
+                              "type": "number"
+                            },
+                            "category": {
+                              "type": "string"
+                            },
+                            "consumed": {
+                              "description": "MATERIALS: qualified consumed $ on this same vendor row.",
+                              "type": "number"
+                            },
+                            "currency": {
+                              "type": "string"
+                            },
+                            "date": {
+                              "type": "string"
+                            },
+                            "invoiceNumber": {
+                              "type": "string"
+                            },
+                            "items": {
+                              "description": "Multiple suppliers: each item is its own invoice (provider + total). Product lines of one invoice if items have no provider.",
+                              "items": {
+                                "additionalProperties": {},
+                                "properties": {
+                                  "amount": {
+                                    "description": "Canonical line amount.",
+                                    "type": "number"
+                                  },
+                                  "category": {
+                                    "type": "string"
+                                  },
+                                  "cost": {
+                                    "description": "Alias for amount.",
+                                    "type": "number"
+                                  },
+                                  "description": {
+                                    "type": "string"
+                                  },
+                                  "destination": {
+                                    "type": "string"
+                                  },
+                                  "lineTotal": {
+                                    "description": "Alias for amount.",
+                                    "type": "number"
+                                  },
+                                  "price": {
+                                    "description": "Alias for amount.",
+                                    "type": "number"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "lineItems": {
+                              "items": {
+                                "additionalProperties": {},
+                                "properties": {
+                                  "amount": {
+                                    "description": "Canonical line amount.",
+                                    "type": "number"
+                                  },
+                                  "category": {
+                                    "type": "string"
+                                  },
+                                  "cost": {
+                                    "description": "Alias for amount.",
+                                    "type": "number"
+                                  },
+                                  "description": {
+                                    "type": "string"
+                                  },
+                                  "destination": {
+                                    "type": "string"
+                                  },
+                                  "lineTotal": {
+                                    "description": "Alias for amount.",
+                                    "type": "number"
+                                  },
+                                  "price": {
+                                    "description": "Alias for amount.",
+                                    "type": "number"
+                                  }
+                                },
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "projectId": {
+                              "description": "Optional project to assign C/T dollars to.",
+                              "type": "string"
+                            },
+                            "projectName": {
+                              "description": "Optional project name if projectId is unknown.",
+                              "type": "string"
+                            },
+                            "provider": {
+                              "description": "Canonical vendor / contractor name.",
+                              "type": "string"
+                            },
+                            "province": {
+                              "type": "string"
+                            },
+                            "remainderPercent": {
+                              "description": "MATERIALS: extra % of leftover (vendor total − consumed − transformed), added to consumed. Use this instead of a second duplicate vendor row.",
+                              "type": "number"
+                            },
+                            "subtotal": {
+                              "type": "number"
+                            },
+                            "taxes": {
+                              "type": "number"
+                            },
+                            "total": {
+                              "type": "number"
+                            },
+                            "transformed": {
+                              "description": "MATERIALS: qualified transformed $ on this same vendor row.",
+                              "type": "number"
+                            },
+                            "vendor": {
+                              "description": "Alias for provider.",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "description": "GRANTS / CAPITAL: array of rows.",
+                        "items": {
+                          "additionalProperties": {},
+                          "properties": {
+                            "acquisitionDate": {
+                              "type": "string"
+                            },
+                            "amount": {
+                              "description": "Canonical dollar amount (required).",
+                              "type": "number"
+                            },
+                            "cost": {
+                              "description": "Alias for amount.",
+                              "type": "number"
+                            },
+                            "date": {
+                              "type": "string"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "provider": {
+                              "type": "string"
+                            },
+                            "province": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      {
+                        "additionalProperties": {},
+                        "description": "GRANTS / CAPITAL: { items: [...] } wrapper.",
+                        "properties": {
+                          "items": {
+                            "items": {
+                              "additionalProperties": {},
+                              "properties": {
+                                "acquisitionDate": {
+                                  "type": "string"
+                                },
+                                "amount": {
+                                  "description": "Canonical dollar amount (required).",
+                                  "type": "number"
+                                },
+                                "cost": {
+                                  "description": "Alias for amount.",
+                                  "type": "number"
+                                },
+                                "date": {
+                                  "type": "string"
+                                },
+                                "description": {
+                                  "type": "string"
+                                },
+                                "provider": {
+                                  "type": "string"
+                                },
+                                "province": {
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          }
+                        },
+                        "required": ["items"],
+                        "type": "object"
+                      }
+                    ],
+                    "description": "Per-category shape from extract_financial_document. SALARIES: [{ employeeName, grossPay, jobTitle?, province?, ... }] or { items: [...] } — dollar amount MUST be grossPay (aliases accepted: amount, grossSalary, income, salary). CONTRACTORS/MATERIALS: one invoice per supplier — pass an array or { items: [{ provider, total, ... }] }. Never flatten several vendors into lineItems of one invoice (that creates one unnamed merged row). MATERIALS may set consumed + transformed on the SAME row as the vendor total; remainderPercent is an extra % of leftover stock added to consumed. (aliases: vendor→provider; cost/price/lineTotal→amount). GRANTS/CAPITAL: [{ amount, ... }] or { items: [...] }. Save rejects payloads that would write $0."
+                  },
+                  "filename": {
+                    "description": "Display name for the replacement document.",
+                    "type": "string"
+                  }
+                },
+                "required": ["category", "data"],
+                "type": "object"
+              }
+            },
+            "required": ["fiscalYearId", "recordIds", "recordType"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ba5e37dcfc0ed2aba2f528a92e04afade2d0748fc64e2d503c2d4a5e6270bb56"
+        },
+        {
+          "name": "delete_fiscal_year",
+          "description": "Permanently delete a fiscal year (or scenario) with its projects, financial rows, scenarios and uploaded files, same as deleting it in the app. Refuses finalized years. Tenant admins only. Call without confirm to see what would be deleted; to delete, pass confirm:true AND confirmName equal to the fiscal year's exact name. Only do this when the user explicitly asked.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "confirm": {
+                "description": "true to delete. Omit/false = preview.",
+                "type": "boolean"
+              },
+              "confirmName": {
+                "description": "The fiscal year's exact name, typed back as a safety check.",
+                "type": "string"
+              },
+              "fiscalYearId": {
+                "description": "Fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:26f76b119decd07e70c92efb324c5c029cfb64a310c5360db7ec72d1a382bb76"
+        },
+        {
+          "name": "estimate_sred_credit",
+          "title": "SR&ED Tax Credit Calculator",
+          "description": "Estimate the Canadian federal and provincial SR&ED investment tax credit. For an existing claim, pass `fiscalYearId` (from list_my_fiscal_years) to use the same saved inputs and engine as the claim dashboard. For a what-if scenario, omit the ID and pass the fiscal year and eligible expenditures inline. For an aggregate amount already allocated to SR&ED, set `amount` and `allocationPercent: 100` on its row. Computes an estimate without editing or saving a claim.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asOfDate": {
+                "description": "With fiscalYearId: treat the saved amounts as \"to date\" at this date (YYYY-MM-DD) and add a full-year projection (base pay extended per employee, contractors/materials by share of year; bonuses, capital and grants as entered). Omit to use the claim's saved check-in date, if any.",
+                "type": "string"
+              },
+              "capitalExpenditures": {
+                "items": {},
+                "type": "array"
+              },
+              "contractors": {
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {
+                    "allocationPercent": {
+                      "type": "number"
+                    },
+                    "allocations": {
+                      "additionalProperties": {
+                        "type": "number"
+                      },
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "amount": {
+                      "type": "number"
+                    },
+                    "benefits": {
+                      "type": "number"
+                    },
+                    "bonus": {
+                      "type": "number"
+                    },
+                    "income": {
+                      "type": "number"
+                    },
+                    "isSpecified": {
+                      "type": "boolean"
+                    },
+                    "lineItems": {
+                      "items": {},
+                      "type": "array"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "nonArmsLength": {
+                      "type": ["boolean", "number"]
+                    },
+                    "overhead": {
+                      "type": "number"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "province": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "usageType": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "fiscalYear": {
+                "additionalProperties": {},
+                "properties": {
+                  "averageGrossRevenue": {
+                    "type": "number"
+                  },
+                  "ccpcStatus": {
+                    "type": "boolean"
+                  },
+                  "corporationType": {
+                    "type": "string"
+                  },
+                  "endDate": {
+                    "type": "string"
+                  },
+                  "method": {
+                    "enum": ["proxy", "traditional"],
+                    "type": "string"
+                  },
+                  "previousYearAverageGrossRevenue": {
+                    "type": "number"
+                  },
+                  "provinces": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "startDate": {
+                    "type": "string"
+                  },
+                  "taxableCapital": {
+                    "type": "number"
+                  },
+                  "taxableIncome": {
+                    "type": "number"
+                  },
+                  "waiveOrdtc": {
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "fiscalYearId": {
+                "description": "Existing fiscal year id (from list_my_fiscal_years). When set + authenticated, the estimate uses persisted data and matches the dashboard exactly. Inline data below is ignored in this mode.",
+                "type": "string"
+              },
+              "grants": {
+                "items": {},
+                "type": "array"
+              },
+              "materials": {
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {
+                    "allocationPercent": {
+                      "type": "number"
+                    },
+                    "allocations": {
+                      "additionalProperties": {
+                        "type": "number"
+                      },
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "amount": {
+                      "type": "number"
+                    },
+                    "benefits": {
+                      "type": "number"
+                    },
+                    "bonus": {
+                      "type": "number"
+                    },
+                    "income": {
+                      "type": "number"
+                    },
+                    "isSpecified": {
+                      "type": "boolean"
+                    },
+                    "lineItems": {
+                      "items": {},
+                      "type": "array"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "nonArmsLength": {
+                      "type": ["boolean", "number"]
+                    },
+                    "overhead": {
+                      "type": "number"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "province": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "usageType": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "projects": {
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "salaries": {
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {
+                    "allocationPercent": {
+                      "type": "number"
+                    },
+                    "allocations": {
+                      "additionalProperties": {
+                        "type": "number"
+                      },
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "amount": {
+                      "type": "number"
+                    },
+                    "benefits": {
+                      "type": "number"
+                    },
+                    "bonus": {
+                      "type": "number"
+                    },
+                    "income": {
+                      "type": "number"
+                    },
+                    "isSpecified": {
+                      "type": "boolean"
+                    },
+                    "lineItems": {
+                      "items": {},
+                      "type": "array"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "nonArmsLength": {
+                      "type": ["boolean", "number"]
+                    },
+                    "overhead": {
+                      "type": "number"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "province": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "usageType": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "meta": {
+            "openai/outputTemplate": "ui://simplifiedclaim/sred-calculator-v7.html",
+            "ui": {
+              "resourceUri": "ui://simplifiedclaim/sred-calculator-v7.html"
+            },
+            "ui/resourceUri": "ui://simplifiedclaim/sred-calculator-v7.html"
+          },
+          "digest": "sha256:c3fad56a7aaa7934ccf2341f0fc8ba306748bc2d3954fccfead92eaa22c21e26"
+        },
+        {
+          "name": "estimate_time_allocation",
+          "description": "Get everything needed to estimate how each employee split their time across the SR&ED projects: employees (ids, titles), project narratives, document snippets, the estimation rules and the output shape. Runs no AI: YOU produce the per-employee x per-project cells (percent, confidence, audit rationale) and a memo, then persist with save_time_allocation. Requires authentication. For invoice/grant/capital % use save_allocations.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5bdbd20f766172b91a6157c183d77df8c35461ea7ea217ff12b127b51888a56e"
+        },
+        {
+          "name": "extract_document_text",
+          "description": "Extract the text layer of a document (PDF, DOCX, DOC, HTML, or plain text). Runs no AI: scanned PDFs and images return needs_client_reading and YOU read them with your own model. Prefer `document_ref` or `url` — do NOT pass large files as `file_base64` (MCP/clients cannot handle multi‑hundred‑KB JSON args). For local files: `curl -F file=@doc.pdf $BASE/api/mcp/stage` then pass `document_ref`. Read-only.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "document_ref": {
+                "description": "ID from POST /api/mcp/stage (preferred for local/large files).",
+                "type": "string"
+              },
+              "file_base64": {
+                "description": "Base64-encoded document bytes — only for tiny files (<50KB).",
+                "type": "string"
+              },
+              "file_name": {
+                "description": "File name (drives type detection for base64 input).",
+                "type": "string"
+              },
+              "file_type": {
+                "description": "MIME type, e.g. application/pdf.",
+                "type": "string"
+              },
+              "url": {
+                "description": "Public URL to the document to extract.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:42d9e6adbb1df9782a596a21e4befd2ed3fc45a499045c713cf128525122ce7c"
+        },
+        {
+          "name": "extract_financial_document",
+          "description": "[Signed-in users] Get the extraction instructions for a financial document (payroll register / T4 summary, contractor or materials invoice, capital purchase or lease, grant letter). Runs no AI: pass `category` (SALARIES, CONTRACTORS, MATERIALS, CAPITAL, GRANTS) and it returns the exact prompt and JSON shape; YOU extract the data, then hand it to save_financial_document. If you cannot tell the category, omit it to get the classification rules first. Pass `url` only when the document is online and you have not read it (its text is returned).",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "category": {
+                "description": "Document category. Omit to get the classification rules first.",
+                "enum": ["TECHNICAL", "SALARIES", "CONTRACTORS", "MATERIALS", "CAPITAL", "GRANTS", "OTHER"],
+                "type": "string"
+              },
+              "text": {
+                "description": "The technical narrative / project description.",
+                "type": "string"
+              },
+              "url": {
+                "description": "A URL to fetch and read instead of inline text.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:8733e2ffea0cdbc5527f9b3ef6cda7aeb12e33f16c0f109682aaee27214b6ade"
+        },
+        {
+          "name": "generate_audit_package",
+          "description": "Assemble and optionally SAVE the CRA audit package shown on Review → Audit Package. Returns the checklist (technical / time / financial + letter-specific RFI items), auto schedules (employee register, salary reconciliation to T661, assistance), outstanding items, and a draft response letter. WRITE with confirm:true to fill the tab: saves the letter + CRA letter meta, applies checklist patches (status / note / documentIds), optionally imports Time Allocation evidence-board files into each project's A3 media slot, and can update C3 employee register fields (qualifications / role). Auto sections (C3/C5/C7) already reflect live payroll/grants/allocations — no save needed. External slot docs (trial balance, org chart, time logs, TU reports…) must be uploaded in the app or attached here via documentIds. Use import_rfi_letter first to adopt a CRA letter's numbering. With an imported RFI, sections[].rfiItems carry the letter's own numbers (requested:false = not asked for), and the letter is written in the RFI's language under the claimant's legal name. Checklist notes stay internal: put CRA-facing text for letter-specific items in items[].answer. Get fiscal year IDs from list_my_fiscal_years. Requires authentication.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "accountNumber": {
+                "description": "CRA account number, e.g. 84915 3069 RC0001.",
+                "type": "string"
+              },
+              "caseNumber": {
+                "description": "CRA reference case number, e.g. 39265371.",
+                "type": "string"
+              },
+              "confirm": {
+                "description": "Must be true to write to the Audit Package tab (letter, meta, items, board import, employees). Omit/false = preview only.",
+                "type": "boolean"
+              },
+              "craContact": {
+                "description": "CRA contact name the letter should address.",
+                "type": "string"
+              },
+              "deadline": {
+                "description": "Submission deadline from the CRA letter.",
+                "type": "string"
+              },
+              "employees": {
+                "description": "On confirm, update C3 employee register fields on payroll rows.",
+                "items": {
+                  "properties": {
+                    "jobTitle": {
+                      "type": ["string", "null"]
+                    },
+                    "payrollId": {
+                      "description": "Payroll row id (from the employee register / claim payroll).",
+                      "type": "string"
+                    },
+                    "qualifications": {
+                      "type": ["string", "null"]
+                    },
+                    "roleInProject": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["payrollId"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "importEvidenceBoard": {
+                "description": "On confirm, pull Time Allocation evidence-board files/links into each project's A3 supporting-media slot (same as the app's Import from board).",
+                "type": "boolean"
+              },
+              "items": {
+                "description": "Checklist cell updates to persist on confirm (status, notes, document slots).",
+                "items": {
+                  "properties": {
+                    "addDocumentIds": {
+                      "description": "Append Document ids (deduped) without clearing existing.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "answer": {
+                      "description": "CRA-facing written answer for a letter-specific item (RFI:N), printed in the response letter in the RFI's language. Without it the letter only says enclosed / to follow from the item's status. null or \"\" clears it.",
+                      "type": ["string", "null"]
+                    },
+                    "documentIds": {
+                      "description": "Replace attached Document ids for this slot.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "key": {
+                      "description": "Checklist key: section (A4, C1), section:entityId (A3:projectId, B1:payrollId), or RFI:N for letter-specific items.",
+                      "type": "string"
+                    },
+                    "note": {
+                      "description": "INTERNAL working note for this cell. Never printed in the CRA response letter (except A4, the meeting attendees).",
+                      "type": ["string", "null"]
+                    },
+                    "status": {
+                      "anyOf": [
+                        {
+                          "enum": ["todo", "in_progress", "done", "na"],
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Manual status override. null clears override (auto from content)."
+                    }
+                  },
+                  "required": ["key"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "meetingAttendees": {
+                "description": "A4 note: engineers/technical staff who will attend the CRA review meeting.",
+                "type": "string"
+              },
+              "rfiDate": {
+                "description": "Date of the CRA letter, e.g. \"April 10, 2026\".",
+                "type": "string"
+              },
+              "saveLetter": {
+                "description": "Deprecated alias: with confirm:true, the letter is always saved. Kept so older clients still work.",
+                "type": "boolean"
+              },
+              "signerName": {
+                "description": "Who signs the response letter.",
+                "type": "string"
+              },
+              "signerTitle": {
+                "description": "Signer's title, e.g. President.",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:613d2e35ae1fb3a59f645b89e0593fd998d76a58cf360be5af562bb68ec6ae38"
+        },
+        {
+          "name": "generate_financing_pack",
+          "description": "Build the financing pack a lender asks for (SR&ED bridge financing): for one client, the last 3 filed claims with claimed (engine) vs assessed vs received amounts, filing and payment dates, days to payment, 3-year totals, the current-year projection and the project titles (no narratives). Returns the data plus the PDF download link (opens for a signed-in user of the app). Missing assessments are filled with save_assessment. Read-only. Get tenant ids from list_my_fiscal_years.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "language": {
+                "description": "PDF language (default en).",
+                "enum": ["en", "fr"],
+                "type": "string"
+              },
+              "tenantId": {
+                "description": "Client (tenant) id, from list_my_fiscal_years.",
+                "type": "string"
+              }
+            },
+            "required": ["tenantId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:fe94158e62ba54c03ef8f431082b7156909843e9b71703c4c55c225fa6590b0a"
+        },
+        {
+          "name": "generate_sred_draft",
+          "description": "[Signed-in users; paid claim] Draft the T661 technical narrative (lines 242, 244, 246) from structured SR&ED answers (e.g. the output of analyze_sred_project). When revising an existing project, pass its current narrative as existing_narrative (it becomes the base), and pass fiscal_year. Returns the writing prompt (house style: word caps, sentence frames, no em dashes) and required JSON shape. YOU (the calling model) write the narrative. Runs no AI of its own.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "answers": {
+                "additionalProperties": {},
+                "description": "Structured SR&ED answers, e.g. the JSON from analyze_sred_project.",
+                "properties": {
+                  "achievementStatus": {
+                    "type": "string"
+                  },
+                  "constraints": {
+                    "type": "string"
+                  },
+                  "industryContext": {
+                    "type": "string"
+                  },
+                  "iterations": {
+                    "items": {
+                      "additionalProperties": {},
+                      "properties": {},
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "projectName": {
+                    "type": "string"
+                  },
+                  "technologicalObjective": {
+                    "type": "string"
+                  },
+                  "thisYearGoals": {
+                    "type": "string"
+                  },
+                  "uncertainties": {
+                    "items": {
+                      "additionalProperties": {},
+                      "properties": {},
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "existing_narrative": {
+                "description": "The project's current narrative (e.g. from list_fiscal_year_projects). It becomes the base: storyline, uncertainties and wording are kept.",
+                "properties": {
+                  "line_242": {
+                    "type": "string"
+                  },
+                  "line_244": {
+                    "type": "string"
+                  },
+                  "line_246": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "fiscalYearId": {
+                "description": "The claim this narrative is for (from list_my_fiscal_years). The T661 writing method is part of the paid technical report.",
+                "type": "string"
+              },
+              "fiscal_year": {
+                "description": "Fiscal year being claimed, e.g. \"FY2025 (2025-01-01 to 2025-12-31)\". Only that year's work goes in 244/246.",
+                "type": "string"
+              },
+              "prior_year_narrative": {
+                "description": "Prior-year narrative for a continuation project; its uncertainties are carried forward.",
+                "properties": {
+                  "line_242": {
+                    "type": "string"
+                  },
+                  "line_244": {
+                    "type": "string"
+                  },
+                  "line_246": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "required": ["answers", "fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ad90a8f3a1de0994c8efe6ee6f06a8f437dba2bd179581ad8ad37a53002624b0"
+        },
+        {
+          "name": "get_claim_document_links",
+          "description": "Get deep links into the app for a fiscal year's claim documents (single source of truth): the financial estimate (open + Print for PDF), tax schedules (T661 + provincial forms), and the workspace home. Prefer this over inventing URLs. Get fiscal year IDs from list_my_fiscal_years. Requires authentication.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f402d9edef630a9381340b9bc590e2f983ebea26e254df9e92ab42a063542da4"
+        },
+        {
+          "name": "get_claim_summary",
+          "description": "Assemble a fiscal year's SR&ED claim: project narratives (T661 lines) plus full financial records (salaries, invoices, capital, grants) with every spreadsheet column — hours, comments, lineItems, FX, BN, overhead, CDAE, etc. — plus project allocation percentages. Materials invoices with consumed/transformed splits report effective % of subtotal and qualified C/T dollars — not invoice total × the stored 100 sentinel. Each project has timeByActivity: hours per employee split into development, testing, design/meetings/code review, investigating approaches and recording results (from the %; \"unsplit\" = hours not yet split). Get fiscal year IDs from list_my_fiscal_years. Requires authentication. For the dollar credit estimate use estimate_sred_credit.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "view": {
+                "description": "overview (recommended first): settings, claimant, projects without narrative text, financial totals, checklist and next_tools. full (default): every record and the narrative lines.",
+                "enum": ["overview", "full"],
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:245eb319edf8dd21385c18e4a003689ec072b8d3ff3da52de21553709aacdcfd"
+        },
+        {
+          "name": "import_rfi_letter",
+          "description": "Adopt a CRA SR&ED review letter (Request for Information) for the audit package. TWO STEPS, no server AI: (1) call with the letter (`text`, `url`, or `document_ref`) → returns the parse rules, the audit-package section catalogue and output_schema; YOU parse the letter. (2) call with `parsed` (your JSON) → validated preview; add confirm:true to save. After saving, generate_audit_package and the app's Review tab follow the letter's numbering. Requires authentication.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "confirm": {
+                "description": "Step 2: true to save the parsed RFI. Omit/false = preview.",
+                "type": "boolean"
+              },
+              "document_ref": {
+                "description": "Step 1: ID from POST /api/mcp/stage (PDFs with a text layer).",
+                "type": "string"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "parsed": {
+                "additionalProperties": {},
+                "description": "Step 2: your parse, matching output_schema.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "text": {
+                "description": "Step 1: the letter text (e.g. from extract_document_text).",
+                "type": "string"
+              },
+              "url": {
+                "description": "Step 1: public URL of the letter to fetch.",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:421a5c2f84991117329f88330c0492f0a54c24d2b2e08ad321af9240af25a42a"
+        },
+        {
+          "name": "list_evidence_log",
+          "description": "List Evidence Log entries for a fiscal year (Review tab → Evidence Log): dated, source-linked contemporaneous records (evidence, uncertainties, experiments, AI evals, routine exclusions, notes), optionally tied to a project. Read-only. Use save_evidence_log to create/update/delete. Get fiscal year IDs from list_my_fiscal_years. Requires authentication.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:73ab4df08ed4b256f3eb519d89a5997bd49ad8d146ef806bc166389a7bf22238"
+        },
+        {
+          "name": "list_fiscal_year_projects",
+          "description": "List the projects in one of your fiscal years (id, name, whether each T661 narrative line is filled, and how many saved report versions it has). Use the returned projectId with save_to_fiscal_year to UPDATE an existing project instead of creating a new one. Requires authentication.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "fiscalYearId": {
+                "description": "Fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f4f0f6f513db6baa1e79252c66c79fd3ecca26147335de83c2e18119f3f8dfd3"
+        },
+        {
+          "name": "list_my_fiscal_years",
+          "description": "List your tenants (id, name, role) and the SR&ED fiscal years you have access to. Each fiscal year carries tenantId + tenantName; scenarios are flagged isScenario with their parent. Use a tenant id from `tenants` with create_fiscal_year (a tenant may have no fiscal years yet). Pass `tenantId` to list one tenant only (much smaller response). Requires authentication.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "tenantId": {
+                "description": "Only this tenant's fiscal years (from a previous call's `tenants`).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a09cb86a99a9975f43c38fe7834afa72356a830193e44091278b197aaab8fd0f"
+        },
+        {
+          "name": "list_precommercialization_activities",
+          "description": "List the Quebec CRIC pre-commercialization activities on a fiscal year — the column B counterpart to projects on RD-1029.8.CR. Two kinds exist: CERTIFICATION (initial regulatory homologation) and DESIGN (design of an industrially manufactured product). Both are eligible ONLY when the work is not itself R-D and continues R-D carried out in Quebec. Read-only.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "fiscalYearId": {
+                "description": "Fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5d877a41a369c13fd6bc16c3e2b67fe487dcc3c7dea3979696a737428e787648"
+        },
+        {
+          "name": "review_financial_document",
+          "description": "[Signed-in users] Get the audit-grade review rules for an extracted invoice's line items (CRA T661 eligibility, destination, audit rationale, plus a skeptical self-check). Runs no AI: YOU review the lines and return the JSON in output_schema. Pass `fiscalYearId` (requires authentication) to get the claim's projects so each line can be mapped to one. Then save with save_financial_document.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "category": {
+                "description": "Invoice category. Defaults to MATERIALS routing if omitted.",
+                "enum": ["CONTRACTORS", "MATERIALS"],
+                "type": "string"
+              },
+              "data": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {},
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "items": {
+                      "additionalProperties": {},
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                ],
+                "description": "Extracted invoice data from extract_financial_document (header + lineItems, or an array)."
+              },
+              "fiscalYearId": {
+                "description": "Map lines to this fiscal year's projects (requires authentication + access).",
+                "type": "string"
+              }
+            },
+            "required": ["data"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5baa2cab6260d094a115594faf678eb609f776e54ebba99e18671df295f62368"
+        },
+        {
+          "name": "save_allocations",
+          "description": "Update ANY existing row (payroll, invoice, grant, capital) without re-importing the document: set its project allocation % and/or patch its details (`fields`, e.g. specifiedEmployee, contractor BN, capital acquisition date). Unallocated grants are not deducted and unallocated capital counts $0. Use recordType + recordId from get_claim_summary. Materials invoices with consumed/transformed splits: percent is the effective share of subtotal. This rescales C/T dollars and keeps stored project % at 100 so the engine does not apply a second cut. Do not write a reduced % expecting to stack it on existing C/T amounts. Do NOT use save_time_allocation for invoices (that tool is payroll + audit-run only and will error). Do NOT re-call save_financial_document to change % (that duplicates rows). For AI payroll estimates WITH memo/rationale audit trail, use estimate_time_allocation → save_time_allocation instead. WRITE tool: requires authentication and confirm:true — dry-run first, then confirm:true.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "activities": {
+                "description": "PAYROLL ONLY: time by project and activity, in HOURS. Each listed project's % becomes total hours ÷ the employee's year hours (shown in get_claim_summary projects[].timeByActivity). All zeros clears that project (0 %). Do not also pass `allocations` for the same project. Later % edits scale the activities proportionally.",
+                "items": {
+                  "properties": {
+                    "design": {
+                      "description": "Hours: design, meetings and code review.",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "development": {
+                      "description": "Hours: development (usually timesheet hours).",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "investigating": {
+                      "description": "Hours: investigating approaches.",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "projectId": {
+                      "description": "Project id (from list_fiscal_year_projects).",
+                      "type": "string"
+                    },
+                    "recording": {
+                      "description": "Hours: recording results.",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "testing": {
+                      "description": "Hours: testing and analysis.",
+                      "minimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "required": ["projectId"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "allocations": {
+                "description": "Project allocation cells to write.",
+                "items": {
+                  "properties": {
+                    "percent": {
+                      "description": "% of this row allocated to the project (0-100). On materials C/T invoices this is the effective share of subtotal, not a second factor on top of C/T dollars.",
+                      "type": "number"
+                    },
+                    "projectId": {
+                      "description": "Project id (from list_fiscal_year_projects).",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["percent", "projectId"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "confirm": {
+                "description": "Must be true to actually write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "fields": {
+                "additionalProperties": {
+                  "type": ["string", "number", "boolean", "null"]
+                },
+                "description": "Patch details on the row instead of (or as well as) allocations. payroll: specifiedEmployee, bonus, taxableBenefits, income, jobTitle, qualifications, roleInProject, province, workStartDate, workEndDate, dailyHours, vacationDays, statHolidays, totalHoursOverride, comments. invoice: businessNumber, provider, invoiceNumber, date, province, nonArmsLength (% non-arm's length), comments. grant: provider, amount, date, province, comments. capital: description, kind, acquisitionDate, availableForUseDate, leaseSredBand, operatingTimePercent, sharedUseEquipment, amount, comments. Fields that do not belong to the recordType are rejected.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "mode": {
+                "description": "merge (default): update listed projects, keep other project %s. replace: set allocations to ONLY the listed projects.",
+                "enum": ["merge", "replace"],
+                "type": "string"
+              },
+              "recordId": {
+                "description": "Row id from get_claim_summary (e.g. invoices[].id or salaries[].id).",
+                "type": "string"
+              },
+              "recordType": {
+                "description": "Which table the record lives in. Contractor invoices use recordType \"invoice\".",
+                "enum": ["payroll", "invoice", "grant", "capital"],
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId", "recordId", "recordType"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:9bf6466ce9f7331bb7dfc66447b4a6188399d04699bdd65f853dbffd908308df"
+        },
+        {
+          "name": "save_assessment",
+          "description": "Record what the CRA / Revenu Québec allowed and paid for a filed claim (Notice of Assessment): assessed federal and provincial credit, assessment date, cash received and date, and a note. The claimed credit always comes from the engine; this stores only the assessed / received side, so the history shows claimed vs received (lenders ask for it). Works on finalized claims. Pass null to clear a field. WRITE tool: call once without confirm to preview, then with confirm:true.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "assessedAt": {
+                "description": "Notice of assessment date (YYYY-MM-DD).",
+                "type": ["string", "null"]
+              },
+              "assessedFederal": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Federal ITC allowed on the notice of assessment."
+              },
+              "assessedProvincial": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Provincial credit(s) allowed, all provinces combined."
+              },
+              "assessmentNote": {
+                "description": "Short note: adjustments, review, offsets.",
+                "type": ["string", "null"]
+              },
+              "confirm": {
+                "description": "Must be true to actually write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "fiscalYearId": {
+                "description": "Fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "receivedAmount": {
+                "anyOf": [
+                  {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Cash actually received (refund or deposit)."
+              },
+              "receivedAt": {
+                "description": "Date the cash was received (YYYY-MM-DD).",
+                "type": ["string", "null"]
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e35957319556126ebc5e7cded9183b4c9ea42a114246b02da2ae9f0ce09d1b02"
+        },
+        {
+          "name": "save_evidence_log",
+          "description": "Create, update, or delete Evidence Log entries (Review tab → Evidence Log) — the contemporaneous dated/source-linked work log CRA looks for. Pass `entries` to upsert (omit `id` to create; include `id` from list_evidence_log to update) and/or `deleteIds` to remove rows. WRITE tool: call once without confirm to preview, then with confirm:true to persist. Kinds: EVIDENCE | UNCERTAINTY | EXPERIMENT | AI_EVAL | ROUTINE_EXCLUSION | NOTE. Statuses: DRAFT | NEEDS_REVIEW | ACCEPTED | EXCLUDED. Get projectIds from list_fiscal_year_projects. Requires authentication.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "confirm": {
+                "description": "Must be true to write. Omit/false = dry-run preview only.",
+                "type": "boolean"
+              },
+              "deleteIds": {
+                "description": "Evidence entry ids to delete (from list_evidence_log).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "entries": {
+                "description": "Entries to create or update. Omit when only deleting.",
+                "items": {
+                  "properties": {
+                    "detail": {
+                      "description": "Optional detail: unknown, what you tried, result…",
+                      "type": ["string", "null"]
+                    },
+                    "documentId": {
+                      "description": "Optional linked Document id.",
+                      "type": ["string", "null"]
+                    },
+                    "id": {
+                      "description": "Existing entry id to update. Omit to create a new entry.",
+                      "type": "string"
+                    },
+                    "kind": {
+                      "description": "Row type. Default EVIDENCE.",
+                      "enum": ["EVIDENCE", "UNCERTAINTY", "EXPERIMENT", "AI_EVAL", "ROUTINE_EXCLUSION", "NOTE"],
+                      "type": "string"
+                    },
+                    "occurredAt": {
+                      "description": "Date the work happened (YYYY-MM-DD). Distinct from when it was logged.",
+                      "type": ["string", "null"]
+                    },
+                    "people": {
+                      "description": "People attributable (payroll names or free text).",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "projectId": {
+                      "description": "Project id from list_fiscal_year_projects, or null.",
+                      "type": ["string", "null"]
+                    },
+                    "sensitivity": {
+                      "description": "Default NORMAL.",
+                      "enum": ["NORMAL", "SENSITIVE", "RESTRICTED"],
+                      "type": "string"
+                    },
+                    "sourceLabel": {
+                      "description": "Short source label, e.g. PR #482.",
+                      "type": ["string", "null"]
+                    },
+                    "sourceUrl": {
+                      "description": "Link to source artifact (PR, ticket, doc).",
+                      "type": ["string", "null"]
+                    },
+                    "status": {
+                      "description": "Default DRAFT.",
+                      "enum": ["DRAFT", "NEEDS_REVIEW", "ACCEPTED", "EXCLUDED"],
+                      "type": "string"
+                    },
+                    "title": {
+                      "description": "Short title / what happened.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:df813b6563e36287ebb40e914560665908cbee091b5836d7251c3ef65bbd4b14"
+        },
+        {
+          "name": "save_financial_document",
+          "description": "Save an extracted financial document (the `data` from extract_financial_document) into a fiscal year as a REAL document, creating Invoice / Payroll / Grant / Capital records that show up in the dashboard. Provide the `category` and the extracted `data`. Per-category shape from extract_financial_document. SALARIES: [{ employeeName, grossPay, jobTitle?, province?, ... }] or { items: [...] } — dollar amount MUST be grossPay (aliases accepted: amount, grossSalary, income, salary). CONTRACTORS/MATERIALS: one invoice per supplier — pass an array or { items: [{ provider, total, ... }] }. Never flatten several vendors into lineItems of one invoice (that creates one unnamed merged row). MATERIALS may set consumed + transformed on the SAME row as the vendor total; remainderPercent is an extra % of leftover stock added to consumed. (aliases: vendor→provider; cost/price/lineTotal→amount). GRANTS/CAPITAL: [{ amount, ... }] or { items: [...] }. Save rejects payloads that would write $0. WRITE tool: requires authentication and confirm:true — call once without confirm to preview (dry run shows normalized totals), then again with confirm:true to save.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "category": {
+                "description": "SR&ED category of the document (drives which records are created).",
+                "enum": ["SALARIES", "CONTRACTORS", "MATERIALS", "CAPITAL", "GRANTS"],
+                "type": "string"
+              },
+              "confirm": {
+                "description": "Must be true to actually write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "data": {
+                "anyOf": [
+                  {
+                    "description": "SALARIES: array of employee rows.",
+                    "items": {
+                      "additionalProperties": {},
+                      "properties": {
+                        "amount": {
+                          "description": "Alias for grossPay.",
+                          "type": "number"
+                        },
+                        "annualWage": {
+                          "description": "Alias for grossPay.",
+                          "type": "number"
+                        },
+                        "bonus": {
+                          "type": "number"
+                        },
+                        "dailyHours": {
+                          "type": "number"
+                        },
+                        "deductions": {
+                          "type": "number"
+                        },
+                        "employeeName": {
+                          "description": "Canonical employee name.",
+                          "type": "string"
+                        },
+                        "grossPay": {
+                          "description": "Canonical dollar amount (required unless an alias is used).",
+                          "type": "number"
+                        },
+                        "grossSalary": {
+                          "description": "Alias for grossPay.",
+                          "type": "number"
+                        },
+                        "income": {
+                          "description": "Alias for grossPay.",
+                          "type": "number"
+                        },
+                        "jobTitle": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "Alias for employeeName.",
+                          "type": "string"
+                        },
+                        "netPay": {
+                          "type": "number"
+                        },
+                        "periodEndDate": {
+                          "type": "string"
+                        },
+                        "periodStartDate": {
+                          "type": "string"
+                        },
+                        "province": {
+                          "type": "string"
+                        },
+                        "salary": {
+                          "description": "Alias for grossPay.",
+                          "type": "number"
+                        },
+                        "specifiedEmployee": {
+                          "type": "boolean"
+                        },
+                        "taxableBenefits": {
+                          "type": "number"
+                        },
+                        "title": {
+                          "description": "Alias for jobTitle.",
+                          "type": "string"
+                        },
+                        "wages": {
+                          "description": "Alias for grossPay.",
+                          "type": "number"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": {},
+                    "description": "SALARIES: { items: [...] } wrapper.",
+                    "properties": {
+                      "items": {
+                        "items": {
+                          "additionalProperties": {},
+                          "properties": {
+                            "amount": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "annualWage": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "bonus": {
+                              "type": "number"
+                            },
+                            "dailyHours": {
+                              "type": "number"
+                            },
+                            "deductions": {
+                              "type": "number"
+                            },
+                            "employeeName": {
+                              "description": "Canonical employee name.",
+                              "type": "string"
+                            },
+                            "grossPay": {
+                              "description": "Canonical dollar amount (required unless an alias is used).",
+                              "type": "number"
+                            },
+                            "grossSalary": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "income": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "jobTitle": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "description": "Alias for employeeName.",
+                              "type": "string"
+                            },
+                            "netPay": {
+                              "type": "number"
+                            },
+                            "periodEndDate": {
+                              "type": "string"
+                            },
+                            "periodStartDate": {
+                              "type": "string"
+                            },
+                            "province": {
+                              "type": "string"
+                            },
+                            "salary": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            },
+                            "specifiedEmployee": {
+                              "type": "boolean"
+                            },
+                            "taxableBenefits": {
+                              "type": "number"
+                            },
+                            "title": {
+                              "description": "Alias for jobTitle.",
+                              "type": "string"
+                            },
+                            "wages": {
+                              "description": "Alias for grossPay.",
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": ["items"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": {},
+                    "description": "CONTRACTORS / MATERIALS: invoice header + lineItems.",
+                    "properties": {
+                      "amount": {
+                        "description": "Header-level total if no lineItems.",
+                        "type": "number"
+                      },
+                      "category": {
+                        "type": "string"
+                      },
+                      "consumed": {
+                        "description": "MATERIALS: qualified consumed $ on this same vendor row.",
+                        "type": "number"
+                      },
+                      "currency": {
+                        "type": "string"
+                      },
+                      "date": {
+                        "type": "string"
+                      },
+                      "invoiceNumber": {
+                        "type": "string"
+                      },
+                      "items": {
+                        "description": "Multiple suppliers: each item is its own invoice (provider + total). Product lines of one invoice if items have no provider.",
+                        "items": {
+                          "additionalProperties": {},
+                          "properties": {
+                            "amount": {
+                              "description": "Canonical line amount.",
+                              "type": "number"
+                            },
+                            "category": {
+                              "type": "string"
+                            },
+                            "cost": {
+                              "description": "Alias for amount.",
+                              "type": "number"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "destination": {
+                              "type": "string"
+                            },
+                            "lineTotal": {
+                              "description": "Alias for amount.",
+                              "type": "number"
+                            },
+                            "price": {
+                              "description": "Alias for amount.",
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "lineItems": {
+                        "items": {
+                          "additionalProperties": {},
+                          "properties": {
+                            "amount": {
+                              "description": "Canonical line amount.",
+                              "type": "number"
+                            },
+                            "category": {
+                              "type": "string"
+                            },
+                            "cost": {
+                              "description": "Alias for amount.",
+                              "type": "number"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "destination": {
+                              "type": "string"
+                            },
+                            "lineTotal": {
+                              "description": "Alias for amount.",
+                              "type": "number"
+                            },
+                            "price": {
+                              "description": "Alias for amount.",
+                              "type": "number"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "projectId": {
+                        "description": "Optional project to assign C/T dollars to.",
+                        "type": "string"
+                      },
+                      "projectName": {
+                        "description": "Optional project name if projectId is unknown.",
+                        "type": "string"
+                      },
+                      "provider": {
+                        "description": "Canonical vendor / contractor name.",
+                        "type": "string"
+                      },
+                      "province": {
+                        "type": "string"
+                      },
+                      "remainderPercent": {
+                        "description": "MATERIALS: extra % of leftover (vendor total − consumed − transformed), added to consumed. Use this instead of a second duplicate vendor row.",
+                        "type": "number"
+                      },
+                      "subtotal": {
+                        "type": "number"
+                      },
+                      "taxes": {
+                        "type": "number"
+                      },
+                      "total": {
+                        "type": "number"
+                      },
+                      "transformed": {
+                        "description": "MATERIALS: qualified transformed $ on this same vendor row.",
+                        "type": "number"
+                      },
+                      "vendor": {
+                        "description": "Alias for provider.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "description": "CONTRACTORS / MATERIALS: array of invoices.",
+                    "items": {
+                      "additionalProperties": {},
+                      "properties": {
+                        "amount": {
+                          "description": "Header-level total if no lineItems.",
+                          "type": "number"
+                        },
+                        "category": {
+                          "type": "string"
+                        },
+                        "consumed": {
+                          "description": "MATERIALS: qualified consumed $ on this same vendor row.",
+                          "type": "number"
+                        },
+                        "currency": {
+                          "type": "string"
+                        },
+                        "date": {
+                          "type": "string"
+                        },
+                        "invoiceNumber": {
+                          "type": "string"
+                        },
+                        "items": {
+                          "description": "Multiple suppliers: each item is its own invoice (provider + total). Product lines of one invoice if items have no provider.",
+                          "items": {
+                            "additionalProperties": {},
+                            "properties": {
+                              "amount": {
+                                "description": "Canonical line amount.",
+                                "type": "number"
+                              },
+                              "category": {
+                                "type": "string"
+                              },
+                              "cost": {
+                                "description": "Alias for amount.",
+                                "type": "number"
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "destination": {
+                                "type": "string"
+                              },
+                              "lineTotal": {
+                                "description": "Alias for amount.",
+                                "type": "number"
+                              },
+                              "price": {
+                                "description": "Alias for amount.",
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "lineItems": {
+                          "items": {
+                            "additionalProperties": {},
+                            "properties": {
+                              "amount": {
+                                "description": "Canonical line amount.",
+                                "type": "number"
+                              },
+                              "category": {
+                                "type": "string"
+                              },
+                              "cost": {
+                                "description": "Alias for amount.",
+                                "type": "number"
+                              },
+                              "description": {
+                                "type": "string"
+                              },
+                              "destination": {
+                                "type": "string"
+                              },
+                              "lineTotal": {
+                                "description": "Alias for amount.",
+                                "type": "number"
+                              },
+                              "price": {
+                                "description": "Alias for amount.",
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "projectId": {
+                          "description": "Optional project to assign C/T dollars to.",
+                          "type": "string"
+                        },
+                        "projectName": {
+                          "description": "Optional project name if projectId is unknown.",
+                          "type": "string"
+                        },
+                        "provider": {
+                          "description": "Canonical vendor / contractor name.",
+                          "type": "string"
+                        },
+                        "province": {
+                          "type": "string"
+                        },
+                        "remainderPercent": {
+                          "description": "MATERIALS: extra % of leftover (vendor total − consumed − transformed), added to consumed. Use this instead of a second duplicate vendor row.",
+                          "type": "number"
+                        },
+                        "subtotal": {
+                          "type": "number"
+                        },
+                        "taxes": {
+                          "type": "number"
+                        },
+                        "total": {
+                          "type": "number"
+                        },
+                        "transformed": {
+                          "description": "MATERIALS: qualified transformed $ on this same vendor row.",
+                          "type": "number"
+                        },
+                        "vendor": {
+                          "description": "Alias for provider.",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "description": "GRANTS / CAPITAL: array of rows.",
+                    "items": {
+                      "additionalProperties": {},
+                      "properties": {
+                        "acquisitionDate": {
+                          "type": "string"
+                        },
+                        "amount": {
+                          "description": "Canonical dollar amount (required).",
+                          "type": "number"
+                        },
+                        "cost": {
+                          "description": "Alias for amount.",
+                          "type": "number"
+                        },
+                        "date": {
+                          "type": "string"
+                        },
+                        "description": {
+                          "type": "string"
+                        },
+                        "provider": {
+                          "type": "string"
+                        },
+                        "province": {
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": {},
+                    "description": "GRANTS / CAPITAL: { items: [...] } wrapper.",
+                    "properties": {
+                      "items": {
+                        "items": {
+                          "additionalProperties": {},
+                          "properties": {
+                            "acquisitionDate": {
+                              "type": "string"
+                            },
+                            "amount": {
+                              "description": "Canonical dollar amount (required).",
+                              "type": "number"
+                            },
+                            "cost": {
+                              "description": "Alias for amount.",
+                              "type": "number"
+                            },
+                            "date": {
+                              "type": "string"
+                            },
+                            "description": {
+                              "type": "string"
+                            },
+                            "provider": {
+                              "type": "string"
+                            },
+                            "province": {
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": ["items"],
+                    "type": "object"
+                  }
+                ],
+                "description": "Per-category shape from extract_financial_document. SALARIES: [{ employeeName, grossPay, jobTitle?, province?, ... }] or { items: [...] } — dollar amount MUST be grossPay (aliases accepted: amount, grossSalary, income, salary). CONTRACTORS/MATERIALS: one invoice per supplier — pass an array or { items: [{ provider, total, ... }] }. Never flatten several vendors into lineItems of one invoice (that creates one unnamed merged row). MATERIALS may set consumed + transformed on the SAME row as the vendor total; remainderPercent is an extra % of leftover stock added to consumed. (aliases: vendor→provider; cost/price/lineTotal→amount). GRANTS/CAPITAL: [{ amount, ... }] or { items: [...] }. Save rejects payloads that would write $0."
+              },
+              "filename": {
+                "description": "Display name for the document in the dashboard.",
+                "type": "string"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              }
+            },
+            "required": ["category", "data", "fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:aa4038d97e6e210fc210ad170e5cf47c1e94ca413975ef39c7e916e786c2c415"
+        },
+        {
+          "name": "save_precommercialization_activity",
+          "description": "Create or update a Quebec CRIC pre-commercialization activity (RD-1029.8.CR column B, RD-1029.8.PR). Pass activityId to update, omit it to create. `continuedProjectIds` is the substantive eligibility test — the R-D projects this work continues — and fills RD-1029.8.PR tables 40/61. Design may precede that R-D; certification cannot. WRITE tool: requires authentication and confirm:true — dry-run first, then confirm:true.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "activityId": {
+                "description": "Existing activity id to update. Omit to create a new one.",
+                "type": "string"
+              },
+              "activityNote": {
+                "description": "Description of the work done in the year (lines 31 / 57).",
+                "type": "string"
+              },
+              "authority": {
+                "description": "CERTIFICATION only: the regulator requiring it (line 10).",
+                "type": "string"
+              },
+              "confirm": {
+                "description": "Must be true to write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "continuedProjectIds": {
+                "description": "Ids of the R-D projects this activity continues (from list_fiscal_year_projects).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "continuityNote": {
+                "description": "How the work continues that R-D (lines 41 / 62).",
+                "type": "string"
+              },
+              "endDate": {
+                "description": "YYYY-MM-DD (actual or expected).",
+                "type": "string"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "CERTIFICATION = initial regulatory homologation (RD-1029.8.PR part 3). DESIGN = design of an industrially manufactured product (part 4). Software and website design are excluded by name.",
+                "enum": ["CERTIFICATION", "DESIGN"],
+                "type": "string"
+              },
+              "name": {
+                "description": "Certification name (line 12) or designed product name (line 50).",
+                "type": "string"
+              },
+              "standards": {
+                "description": "CERTIFICATION only: standards or codes referenced (line 13).",
+                "type": "string"
+              },
+              "startDate": {
+                "description": "YYYY-MM-DD.",
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b1178fd9ba970905ffaf5bc7c0a68e7897589cbcc8592e9119dc024ee60e6400"
+        },
+        {
+          "name": "save_precommercialization_allocations",
+          "description": "Allocate a payroll, invoice, grant or capital row to pre-commercialization activities (Quebec CRIC column B). Mirrors save_allocations but writes the separate `precommAllocations` map — the two never mix, and R-D keeps precedence if a row is over-allocated. An employee can be 100% pre-commercialization with no project allocation at all. WRITE tool: requires authentication and confirm:true — dry-run first, then confirm:true.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "allocations": {
+                "items": {
+                  "properties": {
+                    "activityId": {
+                      "description": "Activity id (from list_precommercialization_activities).",
+                      "type": "string"
+                    },
+                    "percent": {
+                      "description": "% of this row allocated to the activity (0-100).",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["activityId", "percent"],
+                  "type": "object"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "confirm": {
+                "description": "Must be true to write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id.",
+                "type": "string"
+              },
+              "mode": {
+                "description": "merge (default) or replace.",
+                "enum": ["merge", "replace"],
+                "type": "string"
+              },
+              "recordId": {
+                "description": "Row id (from get_claim_summary).",
+                "type": "string"
+              },
+              "recordType": {
+                "description": "Which table the row lives in.",
+                "enum": ["payroll", "invoice", "grant", "capital"],
+                "type": "string"
+              }
+            },
+            "required": ["allocations", "fiscalYearId", "recordId", "recordType"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:38427d4a43f0da9f46a44aa347a6aa33750b2e3d9a4b89200115526dc974c99c"
+        },
+        {
+          "name": "save_time_allocation",
+          "description": "PAYROLL ONLY — save an estimate_time_allocation result as a CRA audit run (rationale/memo + Time Allocation tab) and apply those % to live payroll rows. Cells must use payroll employee ids (salaries[].id / estimate_time_allocation employeeId). Dry-run FAILS if any id is not a payroll row in this fiscal year (does not silently skip). Do NOT use this for contractor invoices, grants, or capital — use save_allocations (recordType: invoice|grant|capital|payroll) instead. WRITE tool: requires authentication — call once without confirm to preview, then with confirm:true.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "cells": {
+                "description": "The cells to persist — must be the `cells` from estimate_time_allocation.",
+                "items": {
+                  "properties": {
+                    "basis": {
+                      "description": "Evidence basis: documentation | role_title | narrative | inferred.",
+                      "type": "string"
+                    },
+                    "confidence": {
+                      "description": "0-1 confidence in this percentage.",
+                      "type": "number"
+                    },
+                    "employeeId": {
+                      "description": "PAYROLL row id only (from estimate_time_allocation or get_claim_summary salaries[].id). Not an invoice id.",
+                      "type": "string"
+                    },
+                    "percent": {
+                      "description": "% of the employee's total time on this project (0-100).",
+                      "type": "number"
+                    },
+                    "projectId": {
+                      "description": "Project id.",
+                      "type": "string"
+                    },
+                    "rationale": {
+                      "description": "Audit-facing reason for this percentage.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["employeeId", "percent", "projectId"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "confirm": {
+                "description": "Must be true to actually write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "memo": {
+                "description": "Overall reasoning / where documentation was insufficient (stored as the run memo).",
+                "type": "string"
+              }
+            },
+            "required": ["cells", "fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d1205a336f5acfa078c2f129db73dab6e37f9409ce3517af2431daf40dca01dd"
+        },
+        {
+          "name": "save_to_fiscal_year",
+          "description": "Save an SR&ED project narrative (title + T661 lines 242/244/246) to one of your fiscal years. Get fiscal year IDs from list_my_fiscal_years. CREATE a new project (omit projectId), or UPDATE an existing one (pass projectId from list_fiscal_year_projects). When updating, the default is SAFE: the narrative is attached as a saved VERSION of the report — nothing live changes until the user reviews it in the report's History and restores it. Pass applyLive:true to overwrite the live narrative directly instead (the previous text is kept as a version first). Also sets project `details` (start/end date, continuation, field of science, CRDC code) and `collaborations` (other businesses, T661 lines 218/220), which apply live; pass only those with projectId to update them alone. WRITE tool: requires authentication and confirm:true. The dry run is optional: both the dry run and the confirmed save return a style_check (word counts vs. the house caps, em dashes, dates, first person, 244 opening), so you can confirm directly and fix with a new draft.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "applyLive": {
+                "description": "Only with projectId: overwrite the live narrative directly instead of attaching a draft. Default false (attach draft).",
+                "type": "boolean"
+              },
+              "collaborations": {
+                "description": "Other businesses the project was done with or for (T661 lines 218/220/221, max 3). Applied live.",
+                "properties": {
+                  "add": {
+                    "items": {
+                      "properties": {
+                        "otherProjectId": {
+                          "description": "Or: its project in the app (you must belong to its tenant).",
+                          "type": "string"
+                        },
+                        "partnerBn": {
+                          "description": "Its business number.",
+                          "type": "string"
+                        },
+                        "partnerFiscalYearId": {
+                          "description": "Or: its claim year in the app (the project is matched or copied there).",
+                          "type": "string"
+                        },
+                        "partnerName": {
+                          "description": "Other business name (manual entry).",
+                          "type": "string"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "remove": {
+                    "description": "Collaboration ids from get_claim_summary.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "confirm": {
+                "description": "Must be true to actually write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "details": {
+                "description": "Project details for T661 Part 2. Always applied live (they are not narrative).",
+                "properties": {
+                  "crdcCode": {
+                    "description": "Full CRDC field of research code (T661 line 207), e.g. RDF1020301.",
+                    "type": "string"
+                  },
+                  "endDate": {
+                    "description": "Completion date, actual or expected, YYYY-MM-DD.",
+                    "type": "string"
+                  },
+                  "fieldOfResearch": {
+                    "description": "Field of science/technology (T661 line 206), e.g. \"Computer sciences\".",
+                    "type": "string"
+                  },
+                  "isContinuation": {
+                    "description": "true when the project continues work claimed in a prior year.",
+                    "type": "boolean"
+                  },
+                  "startDate": {
+                    "description": "Project start date YYYY-MM-DD (T661 line 202).",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "fiscalYearId": {
+                "description": "Target fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "line_242": {
+                "description": "T661 line 242 narrative.",
+                "type": "string"
+              },
+              "line_244": {
+                "description": "T661 line 244 narrative.",
+                "type": "string"
+              },
+              "line_246": {
+                "description": "T661 line 246 narrative.",
+                "type": "string"
+              },
+              "projectId": {
+                "description": "Existing project to UPDATE (from list_fiscal_year_projects). Omit to CREATE a new project.",
+                "type": "string"
+              },
+              "projectTitle": {
+                "description": "Project name (~35 chars). Required when creating; optional when updating (renames the project).",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:6b4dd1316f856652131d5c779254e854b8d51c1f4d5930f358f402f006f600bd"
+        },
+        {
+          "name": "scope_sred_projects",
+          "description": "[Signed-in users] Scope a SR&ED claim from a codebase. Give it source code, a repository description, commit history, READMEs, or technical notes as `text` (or a `url` to read first) and it returns an expert rubric for deciding HOW MANY distinct SR&ED projects exist, which work is routine / non-qualifying, and what report approach fits. IMPORTANT: YOU (the calling model) perform the scoping from the returned rubric — this tool runs no AI of its own.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "text": {
+                "description": "The technical narrative / project description.",
+                "type": "string"
+              },
+              "url": {
+                "description": "A URL to fetch and read instead of inline text.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:1dcc0464f510f2ce35a850f9576b508c4104a2c637f98753e73927ff91d76cb6"
+        },
+        {
+          "name": "score_sred_eligibility",
+          "description": "Get the CRA five-question rubric and response shape from project text or a website. Assess the work yourself using that rubric, then use show_sred_eligibility to score and display the assessment in chat. Call this tool with `assessment` only if the user explicitly wants a shareable report. That call saves the assessment and returns a link anyone with the URL can open.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "assessment": {
+                "additionalProperties": {},
+                "description": "The assessment JSON to save. Supply only after the user chooses to create a shareable report.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "company": {
+                "description": "Company name to show on the report (optional).",
+                "type": "string"
+              },
+              "text": {
+                "description": "The technical narrative / project description.",
+                "type": "string"
+              },
+              "url": {
+                "description": "A URL to fetch and read instead of inline text.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:57dd32889b9f7ef5f530a4e090bd03673df781718c680539fef13a5dcea9f223"
+        },
+        {
+          "name": "show_sred_eligibility",
+          "title": "Show SR&ED Readiness Assessment",
+          "description": "Score and display a preliminary SR&ED readiness assessment in chat. First use score_sred_eligibility without an assessment to get the CRA five-question rubric, then assess the work and pass the resulting JSON here. Displays the score, verdict, criteria, and evidence. This call does not save or share the assessment.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "assessment": {
+                "additionalProperties": {},
+                "properties": {
+                  "fiveQuestions": {
+                    "items": {
+                      "additionalProperties": {},
+                      "properties": {
+                        "id": {
+                          "enum": ["uncertainty", "hypothesis", "systematic", "advancement", "records"],
+                          "type": "string"
+                        },
+                        "reasoning": {
+                          "type": "string"
+                        },
+                        "verdict": {
+                          "enum": ["MET", "PARTIAL", "NOT_MET"],
+                          "type": "string"
+                        }
+                      },
+                      "required": ["id", "reasoning", "verdict"],
+                      "type": "object"
+                    },
+                    "maxItems": 5,
+                    "minItems": 5,
+                    "type": "array"
+                  },
+                  "overallVerdict": {
+                    "enum": ["LIKELY_ELIGIBLE", "POSSIBLE", "UNLIKELY"],
+                    "type": "string"
+                  }
+                },
+                "required": ["fiveQuestions", "overallVerdict"],
+                "type": "object"
+              },
+              "company": {
+                "description": "Company name to show on the card.",
+                "type": "string"
+              },
+              "url": {
+                "description": "Source URL to include only if the user later shares the report.",
+                "type": "string"
+              }
+            },
+            "required": ["assessment"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "meta": {
+            "openai/outputTemplate": "ui://simplifiedclaim/sred-eligibility-v2.html",
+            "ui": {
+              "resourceUri": "ui://simplifiedclaim/sred-eligibility-v2.html"
+            },
+            "ui/resourceUri": "ui://simplifiedclaim/sred-eligibility-v2.html"
+          },
+          "digest": "sha256:d668747c28842db95249834c5e307eea009ca6b826ad5864a22493c8e7e50670"
+        },
+        {
+          "name": "update_fiscal_year",
+          "description": "Update a fiscal year's claim settings: name, dates, provinces, corporation type, SR&ED method, waive ORDTC, prior-year taxable income/capital/revenue (expenditure limit), the claimant identity (legal name, BN, NEQ), associated corporations (shared expenditure limit), and the client's \"none\" answers to the checklist questions (associated corps, collaborations, specified employees). get_claim_summary.checklist says which of these are still needed. WRITE tool: requires authentication and confirm:true — call once without confirm to preview, then again with confirm:true to save. Get fiscal year IDs from list_my_fiscal_years.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "associatedCorporations": {
+                "description": "Associated corporations: share one SR&ED expenditure limit, which changes the credit.",
+                "properties": {
+                  "add": {
+                    "description": "Associated corporations not in the app (they share the expenditure limit).",
+                    "items": {
+                      "properties": {
+                        "businessNumber": {
+                          "type": "string"
+                        },
+                        "corporationName": {
+                          "type": "string"
+                        },
+                        "previousYearAverageGrossRevenue": {
+                          "type": "number"
+                        },
+                        "previousYearTaxableCapital": {
+                          "type": "number"
+                        },
+                        "previousYearTaxableIncome": {
+                          "type": "number"
+                        }
+                      },
+                      "required": ["corporationName"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "confirmNone": {
+                    "description": "true once the client confirmed the corporation is NOT associated with any other.",
+                    "type": "boolean"
+                  },
+                  "linkFiscalYearIds": {
+                    "description": "Associated corporations that have their own claim year in the app (you must belong to both tenants).",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "remove": {
+                    "description": "associationId values from get_claim_summary.associatedCorporations.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "claimant": {
+                "description": "Claimant identity. Applies to the whole tenant (every fiscal year). TENANT_ADMIN only.",
+                "properties": {
+                  "businessNumber": {
+                    "description": "CRA business number, e.g. 123456789RC0001.",
+                    "type": "string"
+                  },
+                  "corporationName": {
+                    "description": "Legal corporation name printed on the forms.",
+                    "type": "string"
+                  },
+                  "neq": {
+                    "description": "Quebec enterprise number (NEQ), Quebec claims only.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "collaborationsConfirmNone": {
+                "description": "true once the client confirmed no project was done jointly with/for another business (T661 lines 218/220).",
+                "type": "boolean"
+              },
+              "confirm": {
+                "description": "Must be true to actually write. Omit/false = dry-run preview.",
+                "type": "boolean"
+              },
+              "corporationType": {
+                "description": "e.g. CCPC or OTHER.",
+                "type": "string"
+              },
+              "endDate": {
+                "description": "ISO end date (YYYY-MM-DD). Pass empty string to clear.",
+                "type": "string"
+              },
+              "fiscalYearId": {
+                "description": "Fiscal year id (from list_my_fiscal_years).",
+                "type": "string"
+              },
+              "name": {
+                "description": "New fiscal year name.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "ordtcWaiverAmount": {
+                "description": "Schedule 508 line 320: dollars of the current-year ORDTC to waive. A positive amount also turns the waiver on. Null clears a stored amount; a waiver with no amount still waives the whole credit.",
+                "type": ["number", "null"]
+              },
+              "previousYearAverageGrossRevenue": {
+                "description": "Prior-year average gross revenue.",
+                "type": ["number", "null"]
+              },
+              "previousYearTaxableCapital": {
+                "description": "Prior-year taxable capital.",
+                "type": ["number", "null"]
+              },
+              "previousYearTaxableIncome": {
+                "description": "Prior-year taxable income.",
+                "type": ["number", "null"]
+              },
+              "provinces": {
+                "description": "Replacement province list — full names preferred ([\"Ontario\"]) or codes ([\"ON\"]). Codes are normalized.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "specifiedEmployeesConfirmNone": {
+                "description": "true once the client confirmed no employee owns 10%+ of any share class (or is related to such a shareholder).",
+                "type": "boolean"
+              },
+              "sredMethod": {
+                "description": "Overhead method.",
+                "enum": ["proxy", "traditional"],
+                "type": "string"
+              },
+              "startDate": {
+                "description": "ISO start date (YYYY-MM-DD). Pass empty string to clear.",
+                "type": "string"
+              },
+              "waiveOrdtc": {
+                "description": "Waive Ontario ORDTC (Ontario claims). With no amount, this waives the whole credit.",
+                "type": "boolean"
+              }
+            },
+            "required": ["fiscalYearId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:0175ebb09d0287781f6e4cb0848e383dd0b5babd04dfde52477312a92ec55e43"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "ui://simplifiedclaim/sred-calculator-v7.html",
+          "name": "sred-calculator",
+          "title": "SimplifiedClaim SR&ED Tax Credit Calculator",
+          "description": "Canadian SR&ED estimate, credit breakdown, and what-if inputs.",
+          "mimeType": "text/html;profile=mcp-app",
+          "digest": "sha256:c3dc77a4ce381631d68fbe4c9a03b9e220031df0a37943e4ee5651b9d8453cbb"
+        },
+        {
+          "uri": "ui://simplifiedclaim/sred-calculator-v5.html",
+          "name": "sred-calculator-v5",
+          "title": "SimplifiedClaim SR&ED Tax Credit Calculator",
+          "description": "Canadian SR&ED estimate, credit breakdown, and what-if inputs.",
+          "mimeType": "text/html;profile=mcp-app",
+          "digest": "sha256:f76514a414d2c74e36a67b44dc034a8ea1bd6575d7010e5dbb72c9a19acf7efd"
+        },
+        {
+          "uri": "ui://simplifiedclaim/sred-calculator-v6.html",
+          "name": "sred-calculator-v6",
+          "title": "SimplifiedClaim SR&ED Tax Credit Calculator",
+          "description": "Canadian SR&ED estimate, credit breakdown, and what-if inputs.",
+          "mimeType": "text/html;profile=mcp-app",
+          "digest": "sha256:fac1e2d2ee6850f4c7116b0571cbf2b06c70e77612c897d86f32e4b05b53fad3"
+        },
+        {
+          "uri": "ui://simplifiedclaim/sred-eligibility-v2.html",
+          "name": "sred-eligibility",
+          "title": "SimplifiedClaim SR&ED Readiness",
+          "description": "Readiness score, five-question assessment, and evidence to strengthen.",
+          "mimeType": "text/html;profile=mcp-app",
+          "digest": "sha256:c279d3461d6cce6e2e0e9e0b12b5c88b56db09dfe5ab9f639c2e89dabd791809"
+        },
+        {
+          "uri": "ui://simplifiedclaim/sred-eligibility-v1.html",
+          "name": "sred-eligibility-v1",
+          "title": "SimplifiedClaim SR&ED Readiness",
+          "description": "Readiness score, five-question assessment, and evidence to strengthen.",
+          "mimeType": "text/html;profile=mcp-app",
+          "digest": "sha256:96fd7aedb01212c250bb092c507a86882ac61972c0b91335944f0cd1d3e76f82"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "analyze_usrd_component",
+          "description": "Assess whether described work qualifies under IRC §41(d) (US R&D four-part test) using your own model.",
+          "arguments": [
+            {
+              "name": "text",
+              "description": "The technical narrative / project description.",
+              "required": false
+            },
+            {
+              "name": "url",
+              "description": "A URL to fetch and read instead of inline text.",
+              "required": false
+            }
+          ],
+          "digest": "sha256:fe9a344ce8cf1cdfaf993e7a92a27b3d3bd5d532451bf50e5223e74132571d42"
+        },
+        {
+          "name": "score_sred_eligibility",
+          "description": "Assess whether described work qualifies as SR&ED (CRA five-question test) using your own model.",
+          "arguments": [
+            {
+              "name": "text",
+              "description": "The technical narrative / project description.",
+              "required": false
+            },
+            {
+              "name": "url",
+              "description": "A URL to fetch and read instead of inline text.",
+              "required": false
+            }
+          ],
+          "digest": "sha256:4b70886b0a44faa3b6d982a63c24a3c88301a89a8c92d6a27f33aa042dddba05"
+        }
+      ],
+      "digest": "sha256:e851fa09e63beedd458eb496434f95de3920708d64ed10693c7607e6731b0885"
+    }
+  }
+}

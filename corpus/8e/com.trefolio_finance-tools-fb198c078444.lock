@@ -1,0 +1,1216 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "com.trefolio/finance-tools": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.trefolio.com/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "trefolio-finance-tools",
+        "version": "0.2.0"
+      },
+      "capabilities": {
+        "prompts": {
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Trefolio computes tax figures from the user's own records. Orientative, not tax advice. Inputs and results are processed in memory and never stored.\nCoverage:\n- Portuguese IRS capital gains (securities and crypto), any ECB currency\n- Spain IRPF savings base (territorio común), tax years 2024-2026: stocks, ETFs and crypto.\n- Netherlands Box 3 (savings and investments), tax years 2024-2026, deemed and actual return.\n- Germany: capital income tax on securities and funds, and private crypto sales, tax years 2024-2026.\n\nWorkflow:\n1. Ask where the user files, the tax year, and every broker or exchange they have used in any year. The prompt prepare_tax_calculation lists the questions per country.\n2. Ask for each broker's full transaction export. Degiro, Interactive Brokers, Trading 212, Trade Republic, XTB, Kraken, Revolut, Coinbase and Bitpanda CSVs go through parse_broker_csv (free); convert other exports into the trades array yourself, following the tool's inputSchema. Show the trades to the user before using them.\n3. Send the whole history, earlier years included: FIFO needs the buys behind every sale. Only sales inside tax_year are reported.\n4. Call validate_trades (free): it returns the exact error a paid call would give, the price and the number of sales. get_example (free) shows a real result.\n5. Call the paid tool. Pay with L402 (Lightning), prepaid credits (buy_credits) or USDC on Base (x402); get_pricing lists prices.\n\nLimits: 5,000 trades and 6 MB per request. Results with more than 300 sales are summarised per asset (totals unchanged) unless you pass detail: \"full\".\nCurrencies: any currency with an ECB reference rate on the trade date (1999 onwards); USDT and USDC are converted as US dollars. price is per unit in the trade currency; fees are the trade's total.",
+      "tools": [
+        {
+          "name": "buy_credits",
+          "description": "Creates a Lightning invoice and a prepaid credits token; once paid, pass the token as credits_token (or Authorization: Bearer) and each call debits its price. Free.\nVolume bonus: +10% credits from 5,000 sats, +20% from 20,000 sats. Balances never expire and are not refundable in sats.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "amount_sats": {
+                "description": "Sats to load, within the published min/max",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["amount_sats"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a20130331ca240b380dd9f35fa3c85d7cdb6713ab988b3abdc5c955839d8ed55"
+        },
+        {
+          "name": "de_capital_gains",
+          "title": "Germany capital gains tax (stocks, funds, crypto)",
+          "description": "Computes German tax on stock, ETF and bond gains (25% Abgeltungsteuer + 5.5% Soli, share-loss pot, fund Teilfreistellung) and on private crypto sales (1-year rule, 1,000 EUR Freigrenze). 200 sats via L402. Coverage: tax years 2024-2026.\nSend the full trade history (FIFO per asset) with each asset's kind; only sales inside tax_year are reported. Crypto-to-crypto swaps are disposals: send a sell and a buy at market value. Optional wallet per crypto trade, Vorabpauschalen, dividends/interest and allowance already used. Each leg is converted to EUR at the ECB rate of its date. Returns per-sale detail, loss pots, Sparer-Pauschbetrag, tax estimate and crypto result. Orientative calculation, not tax advice; trades are processed in memory and never stored.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "credits_token": {
+                "description": "Prepaid credits token from buy_credits",
+                "type": "string"
+              },
+              "detail": {
+                "description": "Optional. \"full\": one row per sale and per lot. \"summary\": totals per asset instead. Default: full up to 300 rows per list, summary above (large results do not fit an assistant's context). Totals are identical either way.",
+                "enum": ["full", "summary"],
+                "type": "string"
+              },
+              "joint": {
+                "default": false,
+                "description": "Jointly assessed spouses (Sparer-Pauschbetrag 2,000 EUR)",
+                "type": "boolean"
+              },
+              "l402": {
+                "description": "After paying the invoice from a payment_required result: the macaroon (preimage optional, macaroon:preimage also accepted)",
+                "type": "string"
+              },
+              "other_capital_income_eur": {
+                "description": "Dividends and interest of the year not yet taxed (e.g. at a foreign broker); they use the Sparer-Pauschbetrag first",
+                "type": "number"
+              },
+              "personal_marginal_rate": {
+                "description": "Personal marginal income-tax rate for crypto (§23), e.g. 0.42",
+                "maximum": 0.45,
+                "minimum": 0,
+                "type": "number"
+              },
+              "prior_losses": {
+                "description": "Capital losses carried forward from previous years (§20(6) EStG), as positive amounts. Crypto (§23) losses are not taken",
+                "properties": {
+                  "general_eur": {
+                    "description": "Other capital losses carried forward (allgemeiner Verlusttopf)",
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "share_eur": {
+                    "description": "Share-sale losses carried forward (Aktienverlusttopf, last Verlustfeststellung or bank Verlustbescheinigung)",
+                    "minimum": 0,
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "sparer_used_eur": {
+                "description": "Sparer-Pauschbetrag already used elsewhere (Freistellungsauftrag at a German bank)",
+                "minimum": 0,
+                "type": "number"
+              },
+              "tax_year": {
+                "description": "Fiscal year: 2024, 2025, 2026",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "trades": {
+                "description": "Full trade history needed for FIFO, including buys from earlier years",
+                "items": {
+                  "properties": {
+                    "asset": {
+                      "description": "Ticker, ISIN or crypto symbol; the same identifier for every trade of one asset",
+                      "maxLength": 32,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "currency": {
+                      "description": "ISO 4217 code of the price and fees, e.g. EUR, USD; USDT and USDC are converted as US dollars",
+                      "pattern": "^([A-Z]{3}|USDT|USDC)$",
+                      "type": "string"
+                    },
+                    "date": {
+                      "description": "Trade date, YYYY-MM-DD",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                      "type": "string"
+                    },
+                    "fees": {
+                      "description": "Total fees for this trade, in `currency`",
+                      "maximum": 1000000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "kind": {
+                      "description": "share; equity_fund (>50% equities), mixed_fund (>=25%), other_fund; other (bonds, certificates); crypto",
+                      "enum": ["share", "equity_fund", "mixed_fund", "other_fund", "other", "crypto"],
+                      "type": "string"
+                    },
+                    "price": {
+                      "description": "Unit price in `currency`, up to 1e12",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1000000000000,
+                      "type": "number"
+                    },
+                    "quantity": {
+                      "description": "Units traded, above 0.000000001 and up to 1e18",
+                      "exclusiveMinimum": 1e-9,
+                      "maximum": 1000000000000000000,
+                      "type": "number"
+                    },
+                    "side": {
+                      "enum": ["buy", "sell"],
+                      "type": "string"
+                    },
+                    "vorabpauschale_eur": {
+                      "description": "On a fund sale: total Vorabpauschalen taxed during the holding period of the units sold",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "wallet": {
+                      "description": "Crypto wallet or exchange account; FIFO runs per wallet when given (BMF letter of 6 March 2025)",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["asset", "currency", "date", "kind", "price", "quantity", "side"],
+                  "type": "object"
+                },
+                "maxItems": 5000,
+                "minItems": 1,
+                "type": "array"
+              },
+              "vorabpauschalen": {
+                "description": "Vorabpauschalen for the previous calendar year, deemed received on the first working day of tax_year (InvStG §18(3))",
+                "items": {
+                  "properties": {
+                    "amount_eur": {
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "fund": {
+                      "maxLength": 32,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": ["equity_fund", "mixed_fund", "other_fund"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["amount_eur", "fund", "kind"],
+                  "type": "object"
+                },
+                "maxItems": 200,
+                "type": "array"
+              }
+            },
+            "required": ["tax_year", "trades"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": {},
+            "properties": {
+              "as_of": {},
+              "disclaimer": {},
+              "disposals": {
+                "description": "One row per FIFO-matched sale (EUR amounts, ECB rates, holding days)",
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {},
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notes": {
+                "items": {},
+                "type": "array"
+              },
+              "rules_version": {
+                "description": "Version of the tax rules applied",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Official sources for the rules",
+                "items": {},
+                "type": "array"
+              },
+              "tax_estimate_eur": {
+                "description": "Estimated tax in EUR (orientative)"
+              },
+              "tax_year": {
+                "description": "Fiscal year computed",
+                "type": "number"
+              },
+              "totals": {
+                "additionalProperties": {},
+                "description": "Aggregated gains/losses in EUR",
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e5a4b003b593cfb2faeece4281ade49e7a482346490450c418dae420d2053f2a"
+        },
+        {
+          "name": "es_savings_gains",
+          "title": "Spain IRPF savings gains (stocks, ETFs, crypto)",
+          "description": "Computes Spanish IRPF savings-base gains on stocks, ETFs and crypto (FIFO, ECB rates, 2-month repurchase rule, progressive 19-30% scale). 200 sats via L402. Coverage: residents of common territory (not Basque Country or Navarre), tax years 2024-2026.\nSend the full trade history across all brokers; only sales inside tax_year are reported. Crypto swaps: pair the legs with swap_id. Optional dividends/interest and prior-year losses apply the art. 49 offsets. Returns per-sale detail, deferred losses, savings base, tax estimate and Modelo 100 2025 sums. Orientative calculation, not tax advice; trades are processed in memory and never stored.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "carryforward": {
+                "description": "Pending negative balances from up to 4 previous years (casilla 0460 area of the prior returns)",
+                "items": {
+                  "properties": {
+                    "amount": {
+                      "description": "Pending negative balance (negative number)",
+                      "maximum": 0,
+                      "type": "number"
+                    },
+                    "type": {
+                      "enum": ["gl", "rcm"],
+                      "type": "string"
+                    },
+                    "year": {
+                      "maximum": 9007199254740991,
+                      "minimum": -9007199254740991,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["amount", "type", "year"],
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "credits_token": {
+                "description": "Prepaid credits token from buy_credits",
+                "type": "string"
+              },
+              "detail": {
+                "description": "Optional. \"full\": one row per sale and per lot. \"summary\": totals per asset instead. Default: full up to 300 rows per list, summary above (large results do not fit an assistant's context). Totals are identical either way.",
+                "enum": ["full", "summary"],
+                "type": "string"
+              },
+              "l402": {
+                "description": "After paying the invoice from a payment_required result: the macaroon (preimage optional, macaroon:preimage also accepted)",
+                "type": "string"
+              },
+              "rcm_net_eur": {
+                "description": "Optional net savings-base capital income of the year (dividends, interest), in EUR",
+                "type": "number"
+              },
+              "tax_year": {
+                "description": "Fiscal year: 2024, 2025, 2026",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "trades": {
+                "description": "Full trade history across all brokers and exchanges (FIFO is global per asset)",
+                "items": {
+                  "properties": {
+                    "asset": {
+                      "description": "Ticker, ISIN or crypto symbol; the same identifier for every trade of one asset",
+                      "maxLength": 32,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "currency": {
+                      "description": "ISO 4217 code of the price and fees, e.g. EUR, USD; USDT and USDC are converted as US dollars",
+                      "pattern": "^([A-Z]{3}|USDT|USDC)$",
+                      "type": "string"
+                    },
+                    "date": {
+                      "description": "Trade date, YYYY-MM-DD",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                      "type": "string"
+                    },
+                    "fees": {
+                      "description": "Total fees for this trade, in `currency`",
+                      "maximum": 1000000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "kind": {
+                      "description": "security = shares, listed ETFs, bonds; crypto = virtual currencies",
+                      "enum": ["security", "crypto"],
+                      "type": "string"
+                    },
+                    "price": {
+                      "description": "Unit price in `currency`, up to 1e12",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1000000000000,
+                      "type": "number"
+                    },
+                    "quantity": {
+                      "description": "Units traded, above 0.000000001 and up to 1e18",
+                      "exclusiveMinimum": 1e-9,
+                      "maximum": 1000000000000000000,
+                      "type": "number"
+                    },
+                    "side": {
+                      "enum": ["buy", "sell"],
+                      "type": "string"
+                    },
+                    "swap_id": {
+                      "description": "Crypto-to-crypto swap: give the sell leg and the buy leg the same swap_id, each priced at its market value",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["asset", "currency", "date", "kind", "price", "quantity", "side"],
+                  "type": "object"
+                },
+                "maxItems": 5000,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["tax_year", "trades"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": {},
+            "properties": {
+              "as_of": {},
+              "disclaimer": {},
+              "disposals": {
+                "description": "One row per FIFO-matched sale (EUR amounts, ECB rates, holding days)",
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {},
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notes": {
+                "items": {},
+                "type": "array"
+              },
+              "rules_version": {
+                "description": "Version of the tax rules applied",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Official sources for the rules",
+                "items": {},
+                "type": "array"
+              },
+              "tax_estimate_eur": {
+                "description": "Estimated tax in EUR (orientative)"
+              },
+              "tax_year": {
+                "description": "Fiscal year computed",
+                "type": "number"
+              },
+              "totals": {
+                "additionalProperties": {},
+                "description": "Aggregated gains/losses in EUR",
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:86cb6be217170c1af5befbd002585c2ff9f02bc1c32c86beeba5ba65257bbf74"
+        },
+        {
+          "name": "get_balance",
+          "description": "Returns the remaining balance of a prepaid credits token and activates it once its invoice is paid. Free.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "credits_token": {
+                "pattern": "^tfc_[0-9a-f]{64}$",
+                "type": "string"
+              }
+            },
+            "required": ["credits_token"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b2ffb33cd9b7ad449d210f904c93b8e72536db34740a33cb2aaa2d531b9636bc"
+        },
+        {
+          "name": "get_example",
+          "description": "Runs a paid tool on its fixed sample input and returns the real output, so you can see exactly what you get before paying. Free. Only the sample is computed: to calculate your own trades call the tool itself.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "tool": {
+                "description": "Paid tool name, e.g. pt_capital_gains",
+                "type": "string"
+              }
+            },
+            "required": ["tool"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:79a2c1d0ae2289ef2cb3f6db1aaf723cb6fca58597efc1a5a42b4bc47b85f91a"
+        },
+        {
+          "name": "get_pricing",
+          "description": "Lists every tool with its price in sats and how to pay (L402 or prepaid credits). Free.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a53b3a2fd77e624a0d423683354b56d1522da5dfd42a0ed8941cf7195a949905"
+        },
+        {
+          "name": "nl_box3",
+          "title": "Netherlands Box 3 wealth tax",
+          "description": "Computes Dutch Box 3 tax on savings and investments (deemed return on 1 January assets, 36%) and compares the actual return under the counter-evidence rule. 200 sats via L402. Coverage: tax years 2024-2026.\nBox 3 does not tax individual sales: send the 1 January balances (bank, other assets including crypto, debts). Optionally send the year's actual return data to see whether the tegenbewijsregeling lowers the tax. 2026 bank and debt rates are provisional. Orientative calculation, not tax advice; inputs are processed in memory and never stored.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "actual": {
+                "description": "Optional counter-evidence data (tegenbewijsregeling, art. 5.25-5.28) to compare the actual return",
+                "properties": {
+                  "debt_interest_eur": {
+                    "default": 0,
+                    "description": "Interest paid on box 3 debts",
+                    "maximum": 100000000000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "income_eur": {
+                    "description": "Interest, dividends and other regular income of the year",
+                    "type": "number"
+                  },
+                  "other_end_eur": {
+                    "description": "Value of the other assets on 31 December",
+                    "maximum": 100000000000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "other_start_eur": {
+                    "description": "Value of the other assets on 1 January",
+                    "maximum": 100000000000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "purchases_eur": {
+                    "default": 0,
+                    "description": "Money put into the other assets during the year (purchases)",
+                    "maximum": 100000000000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "sales_eur": {
+                    "default": 0,
+                    "description": "Money taken out of the other assets during the year (sales)",
+                    "maximum": 100000000000,
+                    "minimum": 0,
+                    "type": "number"
+                  }
+                },
+                "required": ["income_eur", "other_end_eur", "other_start_eur"],
+                "type": "object"
+              },
+              "bank_eur": {
+                "description": "Bank balances on 1 January",
+                "maximum": 100000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "credits_token": {
+                "description": "Prepaid credits token from buy_credits",
+                "type": "string"
+              },
+              "debts_eur": {
+                "description": "Box 3 debts on 1 January",
+                "maximum": 100000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "detail": {
+                "description": "Optional. \"full\": one row per sale and per lot. \"summary\": totals per asset instead. Default: full up to 300 rows per list, summary above (large results do not fit an assistant's context). Totals are identical either way.",
+                "enum": ["full", "summary"],
+                "type": "string"
+              },
+              "fiscal_partner": {
+                "default": false,
+                "description": "Household with a fiscal partner: amounts are the joint totals",
+                "type": "boolean"
+              },
+              "l402": {
+                "description": "After paying the invoice from a payment_required result: the macaroon (preimage optional, macaroon:preimage also accepted)",
+                "type": "string"
+              },
+              "other_assets_eur": {
+                "description": "Other assets on 1 January: shares and ETFs at the last closing price of the previous year, crypto, bonds, second home",
+                "maximum": 100000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "tax_year": {
+                "description": "Fiscal year: 2024, 2025, 2026",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": ["bank_eur", "debts_eur", "other_assets_eur", "tax_year"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": {},
+            "properties": {
+              "as_of": {},
+              "disclaimer": {},
+              "disposals": {
+                "description": "One row per FIFO-matched sale (EUR amounts, ECB rates, holding days)",
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {},
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notes": {
+                "items": {},
+                "type": "array"
+              },
+              "rules_version": {
+                "description": "Version of the tax rules applied",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Official sources for the rules",
+                "items": {},
+                "type": "array"
+              },
+              "tax_estimate_eur": {
+                "description": "Estimated tax in EUR (orientative)"
+              },
+              "tax_year": {
+                "description": "Fiscal year computed",
+                "type": "number"
+              },
+              "totals": {
+                "additionalProperties": {},
+                "description": "Aggregated gains/losses in EUR",
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:9e8d56bda809e9651d95ee5ca1412d0f822fbe5527a29c2581f7881e37062688"
+        },
+        {
+          "name": "parse_broker_csv",
+          "description": "Converts a broker export into the trades array the tax tools take. Free. Supported CSVs: Degiro Transactions, Interactive Brokers Activity Statement (Trades section, stocks/ETFs), Trading 212 history, Trade Republic transaction export, XTB cash operations (pass account_currency), Kraken trades history, Revolut stocks statement, Coinbase and Bitpanda transaction history. Splits, spin-offs, redemptions, crypto-to-crypto swaps and rewards are listed in unparsed_rows for you to add, never skipped. Rows it cannot read come back in unparsed_rows with a reason; nothing is guessed. Show the trades to your user before using them, and add `kind` for es_savings_gains / de_capital_gains. The file is processed in memory and never stored. The CSV travels as text through your context: a very large export may not fit it; split it by year and merge the trades arrays.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "account_currency": {
+                "description": "XTB only: the account currency, from the file name (EUR_12345_….csv)",
+                "pattern": "^[A-Za-z]{3}$",
+                "type": "string"
+              },
+              "csv": {
+                "description": "The CSV file content as text",
+                "maxLength": 2000000,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["csv"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:03646c514d57f9075a7ca7377af6283dc738d71eaa469bfc18806eebfc7b356e"
+        },
+        {
+          "name": "pt_capital_gains",
+          "title": "Portugal capital gains tax (stocks/ETFs)",
+          "description": "Computes Portuguese capital gains on stocks and ETFs (FIFO, ECB rates) with totals for IRS annexes G and J. 200 sats via L402. Coverage: any listed security, any ECB currency.\nSend the full trade history (FIFO needs earlier buys); only sales inside tax_year are reported. Each leg is converted to EUR at the ECB reference rate of its own date (last business day). Returns per-sale detail, totals by annex and a 28% autonomous-taxation estimate. Orientative calculation, not tax advice; trades are processed in memory and never stored.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "credits_token": {
+                "description": "Prepaid credits token from buy_credits",
+                "type": "string"
+              },
+              "detail": {
+                "description": "Optional. \"full\": one row per sale and per lot. \"summary\": totals per asset instead. Default: full up to 300 rows per list, summary above (large results do not fit an assistant's context). Totals are identical either way.",
+                "enum": ["full", "summary"],
+                "type": "string"
+              },
+              "l402": {
+                "description": "After paying the invoice from a payment_required result: the macaroon (preimage optional, macaroon:preimage also accepted)",
+                "type": "string"
+              },
+              "tax_year": {
+                "description": "Fiscal year to report, e.g. 2025",
+                "maximum": 9007199254740991,
+                "minimum": 2015,
+                "type": "integer"
+              },
+              "trades": {
+                "description": "Full trade history needed for FIFO, including buys from earlier years",
+                "items": {
+                  "properties": {
+                    "asset": {
+                      "description": "Ticker, ISIN or crypto symbol; the same identifier for every trade of one asset",
+                      "maxLength": 32,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "currency": {
+                      "description": "ISO 4217 code of the price and fees, e.g. EUR, USD; USDT and USDC are converted as US dollars",
+                      "pattern": "^([A-Z]{3}|USDT|USDC)$",
+                      "type": "string"
+                    },
+                    "date": {
+                      "description": "Trade date, YYYY-MM-DD",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                      "type": "string"
+                    },
+                    "fees": {
+                      "description": "Total fees for this trade, in `currency`",
+                      "maximum": 1000000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "price": {
+                      "description": "Unit price in `currency`, up to 1e12",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1000000000000,
+                      "type": "number"
+                    },
+                    "quantity": {
+                      "description": "Units traded, above 0.000000001 and up to 1e18",
+                      "exclusiveMinimum": 1e-9,
+                      "maximum": 1000000000000000000,
+                      "type": "number"
+                    },
+                    "side": {
+                      "enum": ["buy", "sell"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["asset", "currency", "date", "price", "quantity", "side"],
+                  "type": "object"
+                },
+                "maxItems": 5000,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["tax_year", "trades"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": {},
+            "properties": {
+              "as_of": {},
+              "disclaimer": {},
+              "disposals": {
+                "description": "One row per FIFO-matched sale (EUR amounts, ECB rates, holding days)",
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {},
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notes": {
+                "items": {},
+                "type": "array"
+              },
+              "rules_version": {
+                "description": "Version of the tax rules applied",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Official sources for the rules",
+                "items": {},
+                "type": "array"
+              },
+              "tax_estimate_eur": {
+                "description": "Estimated tax in EUR (orientative)"
+              },
+              "tax_year": {
+                "description": "Fiscal year computed",
+                "type": "number"
+              },
+              "totals": {
+                "additionalProperties": {},
+                "description": "Aggregated gains/losses in EUR",
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:25b54042b4a7005e3002d8262c2d6ed28209f419d94d27b25bed47d7d01bf2a4"
+        },
+        {
+          "name": "pt_crypto_gains",
+          "title": "Portugal crypto gains tax",
+          "description": "Computes Portuguese crypto gains: sales held 365+ days are excluded, shorter holdings taxed at 28%. 200 sats via L402. Coverage: any crypto asset priced in an ECB currency.\nSend the full trade history (FIFO per asset); only sales inside tax_year are reported. Each leg is converted to EUR at the ECB reference rate of its own date. Returns per-sale detail with holding days and exemption flag, plus totals. Orientative calculation, not tax advice; trades are processed in memory and never stored.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "credits_token": {
+                "description": "Prepaid credits token from buy_credits",
+                "type": "string"
+              },
+              "detail": {
+                "description": "Optional. \"full\": one row per sale and per lot. \"summary\": totals per asset instead. Default: full up to 300 rows per list, summary above (large results do not fit an assistant's context). Totals are identical either way.",
+                "enum": ["full", "summary"],
+                "type": "string"
+              },
+              "l402": {
+                "description": "After paying the invoice from a payment_required result: the macaroon (preimage optional, macaroon:preimage also accepted)",
+                "type": "string"
+              },
+              "tax_year": {
+                "description": "Fiscal year to report, e.g. 2025",
+                "maximum": 9007199254740991,
+                "minimum": 2015,
+                "type": "integer"
+              },
+              "trades": {
+                "description": "Full trade history needed for FIFO, including buys from earlier years",
+                "items": {
+                  "properties": {
+                    "asset": {
+                      "description": "Ticker, ISIN or crypto symbol; the same identifier for every trade of one asset",
+                      "maxLength": 32,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "currency": {
+                      "description": "ISO 4217 code of the price and fees, e.g. EUR, USD; USDT and USDC are converted as US dollars",
+                      "pattern": "^([A-Z]{3}|USDT|USDC)$",
+                      "type": "string"
+                    },
+                    "date": {
+                      "description": "Trade date, YYYY-MM-DD",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                      "type": "string"
+                    },
+                    "fees": {
+                      "description": "Total fees for this trade, in `currency`",
+                      "maximum": 1000000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "price": {
+                      "description": "Unit price in `currency`, up to 1e12",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1000000000000,
+                      "type": "number"
+                    },
+                    "quantity": {
+                      "description": "Units traded, above 0.000000001 and up to 1e18",
+                      "exclusiveMinimum": 1e-9,
+                      "maximum": 1000000000000000000,
+                      "type": "number"
+                    },
+                    "side": {
+                      "enum": ["buy", "sell"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["asset", "currency", "date", "price", "quantity", "side"],
+                  "type": "object"
+                },
+                "maxItems": 5000,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["tax_year", "trades"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": {},
+            "properties": {
+              "as_of": {},
+              "disclaimer": {},
+              "disposals": {
+                "description": "One row per FIFO-matched sale (EUR amounts, ECB rates, holding days)",
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {},
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notes": {
+                "items": {},
+                "type": "array"
+              },
+              "rules_version": {
+                "description": "Version of the tax rules applied",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Official sources for the rules",
+                "items": {},
+                "type": "array"
+              },
+              "tax_estimate_eur": {
+                "description": "Estimated tax in EUR (orientative)"
+              },
+              "tax_year": {
+                "description": "Fiscal year computed",
+                "type": "number"
+              },
+              "totals": {
+                "additionalProperties": {},
+                "description": "Aggregated gains/losses in EUR",
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e9be35d0d19e55cf8386bdcaab68e9893c4d85177d2b072d02377f307fc29966"
+        },
+        {
+          "name": "validate_trades",
+          "description": "Checks an input for a paid tool before paying, with the same engine: returns valid true/false with the exact error a paid call would give, the price, and the FIFO open positions (unsold lots) left by the trades. Free. Does not return the tax result.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "detail": {
+                "description": "Optional. \"full\": one row per sale and per lot. \"summary\": totals per asset instead. Default: full up to 300 rows per list, summary above (large results do not fit an assistant's context). Totals are identical either way.",
+                "enum": ["full", "summary"],
+                "type": "string"
+              },
+              "input": {
+                "additionalProperties": {},
+                "description": "The arguments you would pass to that tool",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "tool": {
+                "description": "Paid tool name, e.g. es_savings_gains",
+                "type": "string"
+              }
+            },
+            "required": ["input", "tool"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ece728585457770cc778991ed78e9a7f149dd39a70561da41678c1c1325d08bb"
+        },
+        {
+          "name": "what_if_sell",
+          "title": "What if I sell? (PT/ES/DE)",
+          "description": "Simulates selling now: runs the Portuguese, Spanish or German engine on your trade history with and without hypothetical sales at prices you supply, and returns the tax difference, the open FIFO lots left afterwards and, for crypto, the date each lot becomes tax-exempt (PT 365 days, DE one year). 200 sats via L402. Coverage: pt_capital_gains, pt_crypto_gains, es_savings_gains, de_capital_gains.\nFigures only, not a recommendation: FIFO decides which lots are sold. Trades are processed in memory and never stored.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "credits_token": {
+                "description": "Prepaid credits token from buy_credits",
+                "type": "string"
+              },
+              "detail": {
+                "description": "Optional. \"full\": one row per sale and per lot. \"summary\": totals per asset instead. Default: full up to 300 rows per list, summary above (large results do not fit an assistant's context). Totals are identical either way.",
+                "enum": ["full", "summary"],
+                "type": "string"
+              },
+              "input": {
+                "additionalProperties": {},
+                "description": "That tool's usual input (trade history and extras); tax_year is set to the sale year",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "l402": {
+                "description": "After paying the invoice from a payment_required result: the macaroon (preimage optional, macaroon:preimage also accepted)",
+                "type": "string"
+              },
+              "sells": {
+                "description": "Hypothetical sales to add",
+                "items": {
+                  "properties": {
+                    "asset": {
+                      "maxLength": 32,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "currency": {
+                      "description": "ISO 4217 code of the price and fees, e.g. EUR, USD; USDT and USDC are converted as US dollars",
+                      "pattern": "^([A-Z]{3}|USDT|USDC)$",
+                      "type": "string"
+                    },
+                    "date": {
+                      "description": "Sale date, default today; not in the future",
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                      "type": "string"
+                    },
+                    "fees": {
+                      "description": "Total fees for this trade, in `currency`",
+                      "maximum": 1000000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "price": {
+                      "description": "Assumed sale price per unit, supplied by you (no market data is fetched)",
+                      "exclusiveMinimum": 0,
+                      "maximum": 1000000000000,
+                      "type": "number"
+                    },
+                    "quantity": {
+                      "description": "Units traded, above 0.000000001 and up to 1e18",
+                      "exclusiveMinimum": 1e-9,
+                      "maximum": 1000000000000000000,
+                      "type": "number"
+                    },
+                    "wallet": {
+                      "description": "de_capital_gains crypto only: wallet the units are sold from; needed when the history has the asset in several wallets",
+                      "maxLength": 64,
+                      "minLength": 1,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["asset", "currency", "price", "quantity"],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              },
+              "tool": {
+                "description": "Which engine to simulate with",
+                "enum": ["pt_capital_gains", "pt_crypto_gains", "es_savings_gains", "de_capital_gains"],
+                "type": "string"
+              }
+            },
+            "required": ["input", "sells", "tool"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": {},
+            "properties": {
+              "as_of": {},
+              "disclaimer": {},
+              "disposals": {
+                "description": "One row per FIFO-matched sale (EUR amounts, ECB rates, holding days)",
+                "items": {
+                  "additionalProperties": {},
+                  "properties": {},
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notes": {
+                "items": {},
+                "type": "array"
+              },
+              "rules_version": {
+                "description": "Version of the tax rules applied",
+                "type": "string"
+              },
+              "sources": {
+                "description": "Official sources for the rules",
+                "items": {},
+                "type": "array"
+              },
+              "tax_estimate_eur": {
+                "description": "Estimated tax in EUR (orientative)"
+              },
+              "tax_year": {
+                "description": "Fiscal year computed",
+                "type": "number"
+              },
+              "totals": {
+                "additionalProperties": {},
+                "description": "Aggregated gains/losses in EUR",
+                "properties": {},
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:9536f314a4e11432e6ae69d047d74fc1137e37fb3bff7a06291818441dd1009c"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "prepare_tax_calculation",
+          "title": "Prepare a tax calculation",
+          "description": "The questions to ask the user and the files to collect before calling a Trefolio tax tool, per country.",
+          "arguments": [
+            {
+              "name": "country",
+              "description": "Where the user files: pt, es, nl, de",
+              "required": true
+            }
+          ],
+          "digest": "sha256:9c87377103fe67faa01e171f43c79876f4e8c029e0fdd758cc79c13ce7fd8f3c"
+        }
+      ],
+      "digest": "sha256:bd3803d864ecd8767dfce2e3a5db11e58a61eb3566852362757beca2165f8e83"
+    }
+  }
+}

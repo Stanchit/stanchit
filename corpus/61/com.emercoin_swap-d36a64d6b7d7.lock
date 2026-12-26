@@ -1,0 +1,466 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "com.emercoin/swap": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://swap.emercoin.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "swap",
+        "version": "0.1.0"
+      },
+      "capabilities": {
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Buy EMC, no account needed. Two ways to pay: (1) USDC via x402 — call buy_emc_x402, pay the returned terms, retry with the payment; EMC is sent in the same call, no gas needed. (2) a plain transfer — buy_emc (network tron = USDT TRC20, base / ethereum = USDC, ethereum_usdt = USDT on Ethereum) returns a deposit address and an EXACT amount to send (one-way, no refunds), then poll get_order_status by token until 'notified'; cancel_order drops an unpaid order. get_swap_config lists rates, denominations and which ways are enabled.",
+      "tools": [
+        {
+          "name": "buy_emc",
+          "title": "Buy EMC with USDT (open an order)",
+          "description": "Open an order to buy EMC with USDT on TRON (default), USDC on Base / Ethereum or\nUSDT on Ethereum (`network`) and get back the shared `deposit_address` plus the EXACT `amount_usdt`\nto send (in the returned `asset`). This does NOT move funds:\nyou then transfer that exact figure (it is your order's matching tag) to the\ndeposit address; on confirmed payment, EMC (amount_usdt × rate) is delivered to\nyour address automatically. Keep the returned `token` and poll get_order_status\nuntil 'notified'; to abandon before paying, call cancel_order. One-way — a wrong\namount cannot be matched and is NOT refunded. By default each call opens a NEW\norder; pass a stable `idempotency_key` to make retries return the same order. Use\nget_swap_config first to pick a valid amount.",
+          "inputSchema": {
+            "properties": {
+              "amount_usdt": {
+                "description": "amount to pay (USDT on tron, USDC on EVM networks); must be one of the denominations get_swap_config lists for the chosen network",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "destination_emc_address": {
+                "description": "your EMC address to receive EMC (legacy 'E…' or bech32 'em1…')",
+                "type": "string"
+              },
+              "idempotency_key": {
+                "default": "",
+                "description": "optional: a stable string you choose; retrying buy_emc with the same key + address + amount returns the SAME order instead of opening a new one (use it so a retry after a timeout doesn't create a duplicate)",
+                "type": "string"
+              },
+              "network": {
+                "default": "tron",
+                "description": "payment network: 'tron' (USDT TRC20, default), 'base' or 'ethereum' (USDC), 'ethereum_usdt' (USDT ERC20 on Ethereum); see get_swap_config `networks` for what is enabled",
+                "enum": ["tron", "base", "ethereum", "ethereum_usdt"],
+                "type": "string"
+              }
+            },
+            "required": ["amount_usdt", "destination_emc_address"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "OrderStatus": {
+                "enum": ["created", "awaiting_payment", "confirmed", "emc_delivered", "notified", "underpaid", "overpaid", "aml_hold", "deliver_failed", "expired"],
+                "title": "OrderStatus",
+                "type": "string"
+              }
+            },
+            "properties": {
+              "amount_usdt": {
+                "description": "EXACT amount to send — pay this figure (in `asset`; the field name predates USDC)",
+                "type": "number"
+              },
+              "asset": {
+                "default": "USDT",
+                "description": "token to send: USDT (tron, ethereum_usdt) or USDC (base, ethereum)",
+                "type": "string"
+              },
+              "deposit_address": {
+                "type": "string"
+              },
+              "emc_amount": {
+                "type": "number"
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "network": {
+                "default": "tron",
+                "description": "network to pay on: tron | base | ethereum | ethereum_usdt",
+                "type": "string"
+              },
+              "order_id": {
+                "type": "integer"
+              },
+              "status": {
+                "$ref": "#/$defs/OrderStatus"
+              },
+              "token": {
+                "description": "opaque handle to poll this order",
+                "type": "string"
+              }
+            },
+            "required": ["amount_usdt", "deposit_address", "emc_amount", "expires_at", "order_id", "status", "token"],
+            "title": "WebOrderResponse",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:c3059a0a6de0993a204cc136b103ce869c11868c01c2d6c40abc431b2859edc3"
+        },
+        {
+          "name": "buy_emc_x402",
+          "title": "Buy EMC with USDC via x402 (pay in the call)",
+          "description": "Buy EMC with USDC using the x402 payment protocol: payment travels inside the\ncall, so EMC is delivered in the same call and you pay no gas. First call it\nwithout a payment: it returns isError with x402 PaymentRequired terms (network,\nUSDC asset, amount in base units, payTo). Sign that payment (EIP-3009) with an\nx402 client and call again with the same arguments and the payment in\n_meta[\"x402/payment\"]. On success you get the order (status, emc_amount,\nemc_txid once sent) and a `token` for get_order_status, with the settlement\nreceipt in _meta[\"x402/payment-response\"]. Retrying with the same payment returns\nthe same order, never a second charge. One-way, no refunds. Use buy_emc instead to\npay USDT on TRON; check get_swap_config first for amounts and availability.",
+          "inputSchema": {
+            "properties": {
+              "amount_usdc": {
+                "description": "USDC to pay; one of get_swap_config.x402.allowed_amounts",
+                "type": "number"
+              },
+              "destination_emc_address": {
+                "description": "your EMC address to receive EMC (legacy 'E…' or bech32 'em1…')",
+                "type": "string"
+              }
+            },
+            "required": ["amount_usdc", "destination_emc_address"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:885538d3f6ce8164c0d415cb3c2ea03643a1d62e2b64c2965a628cba3ab7055d"
+        },
+        {
+          "name": "cancel_order",
+          "title": "Cancel an unpaid EMC order",
+          "description": "Cancel a still-unpaid buy_emc order by its `token`, expiring it now and freeing\nits slot ahead of the TTL. Use this only before you pay; once a payment is in\nflight or confirmed it is too late and this errors. A payment sent after\ncancellation matches nothing and is NOT refunded. To only inspect an order without\nchanging it, use get_order_status.",
+          "inputSchema": {
+            "properties": {
+              "token": {
+                "description": "opaque order handle returned by buy_emc; pass it back unchanged",
+                "type": "string"
+              }
+            },
+            "required": ["token"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "OrderStatus": {
+                "enum": ["created", "awaiting_payment", "confirmed", "emc_delivered", "notified", "underpaid", "overpaid", "aml_hold", "deliver_failed", "expired"],
+                "title": "OrderStatus",
+                "type": "string"
+              }
+            },
+            "properties": {
+              "amount_usdt": {
+                "type": "number"
+              },
+              "asset": {
+                "default": "USDT",
+                "description": "token paid: USDT (tron) or USDC",
+                "type": "string"
+              },
+              "deposit_address": {
+                "description": "where the payment goes (TRON address for 'tron', the EVM address for the EVM rails and 'x402')",
+                "type": "string"
+              },
+              "destination_emc_address": {
+                "type": "string"
+              },
+              "emc_amount": {
+                "type": "number"
+              },
+              "emc_txid": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "order_id": {
+                "description": "human-quotable order number (DB id)",
+                "type": "integer"
+              },
+              "rail": {
+                "default": "tron",
+                "description": "how the order is paid: 'tron' (USDT TRC20), 'base' / 'ethereum' (USDC transfer), 'ethereum_usdt' (USDT transfer) — all exact amount to the deposit address — or 'x402' (signed USDC authorization on Base)",
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/OrderStatus"
+              }
+            },
+            "required": ["amount_usdt", "deposit_address", "destination_emc_address", "emc_amount", "expires_at", "order_id", "status"],
+            "title": "WebStatusResponse",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:4d044461bf3223472e67c0bdca83a665e6e77b5481663455b438ffb5ad9378d2"
+        },
+        {
+          "name": "get_order_status",
+          "title": "Get EMC order status",
+          "description": "Return the current status of a buy_emc order by its `token`: the status, the\nexact amount, the EMC amount and destination address, and the `emc_txid` once\ndelivered. Use this to poll after buy_emc — status progresses awaiting_payment →\nconfirmed → emc_delivered → notified (done). Read-only; to cancel an unpaid order\nuse cancel_order instead.",
+          "inputSchema": {
+            "properties": {
+              "token": {
+                "description": "opaque order handle returned by buy_emc; pass it back unchanged",
+                "type": "string"
+              }
+            },
+            "required": ["token"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "OrderStatus": {
+                "enum": ["created", "awaiting_payment", "confirmed", "emc_delivered", "notified", "underpaid", "overpaid", "aml_hold", "deliver_failed", "expired"],
+                "title": "OrderStatus",
+                "type": "string"
+              }
+            },
+            "properties": {
+              "amount_usdt": {
+                "type": "number"
+              },
+              "asset": {
+                "default": "USDT",
+                "description": "token paid: USDT (tron) or USDC",
+                "type": "string"
+              },
+              "deposit_address": {
+                "description": "where the payment goes (TRON address for 'tron', the EVM address for the EVM rails and 'x402')",
+                "type": "string"
+              },
+              "destination_emc_address": {
+                "type": "string"
+              },
+              "emc_amount": {
+                "type": "number"
+              },
+              "emc_txid": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "expires_at": {
+                "type": "string"
+              },
+              "order_id": {
+                "description": "human-quotable order number (DB id)",
+                "type": "integer"
+              },
+              "rail": {
+                "default": "tron",
+                "description": "how the order is paid: 'tron' (USDT TRC20), 'base' / 'ethereum' (USDC transfer), 'ethereum_usdt' (USDT transfer) — all exact amount to the deposit address — or 'x402' (signed USDC authorization on Base)",
+                "type": "string"
+              },
+              "status": {
+                "$ref": "#/$defs/OrderStatus"
+              }
+            },
+            "required": ["amount_usdt", "deposit_address", "destination_emc_address", "emc_amount", "expires_at", "order_id", "status"],
+            "title": "WebStatusResponse",
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:2f1eba5f2d029c388e2006c3396e65b51356794aab8695d750c377516f8c3b03"
+        },
+        {
+          "name": "get_swap_config",
+          "title": "Get EMC swap limits and rate",
+          "description": "Return the payment networks, denominations and fixed rate for buying EMC.\n`networks` lists every network buy_emc accepts (tron = USDT TRC20; base / ethereum\n= USDC; ethereum_usdt = USDT ERC20), each with its deposit address and the exact amounts it takes;\n`allowed_amounts` is the TRON set (fixed denominations, not a free range); `min_usdt`/`max_usdt` are its\nbounds and emc_per_usdt is the rate (EMC you receive = amount_usdt × emc_per_usdt).\nCall this first to choose a valid amount for buy_emc. Read-only — it neither creates\nnor changes an order. `support_email` is the operator contact for manual cases\n(e.g. an order on aml_hold or a late/mismatched payment).",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "NetworkConfig": {
+                "properties": {
+                  "allowed_amounts": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "asset": {
+                    "description": "token to send: USDT or USDC",
+                    "type": "string"
+                  },
+                  "confirmations": {
+                    "description": "blocks before a payment counts",
+                    "type": "integer"
+                  },
+                  "deposit_address": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  },
+                  "network": {
+                    "description": "value for buy_emc `network`: tron | base | ethereum | ethereum_usdt",
+                    "type": "string"
+                  },
+                  "token_contract": {
+                    "description": "token contract on that chain",
+                    "type": "string"
+                  }
+                },
+                "required": ["allowed_amounts", "asset", "confirmations", "deposit_address", "label", "network", "token_contract"],
+                "title": "NetworkConfig",
+                "type": "object"
+              },
+              "X402Config": {
+                "properties": {
+                  "allowed_amounts": {
+                    "description": "USDC denominations accepted",
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  "asset": {
+                    "description": "USDC token contract on that chain",
+                    "type": "string"
+                  },
+                  "network": {
+                    "description": "CAIP-2 chain id, e.g. eip155:8453 (Base)",
+                    "type": "string"
+                  },
+                  "pay_to": {
+                    "description": "recipient address the payment authorizes",
+                    "type": "string"
+                  }
+                },
+                "required": ["allowed_amounts", "asset", "network", "pay_to"],
+                "title": "X402Config",
+                "type": "object"
+              }
+            },
+            "properties": {
+              "allowed_amounts": {
+                "description": "the fixed USDT denominations a buyer may pick",
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "emc_per_usdt": {
+                "type": "number"
+              },
+              "max_usdt": {
+                "type": "number"
+              },
+              "min_usdt": {
+                "type": "number"
+              },
+              "networks": {
+                "description": "networks buy_emc accepts (pass `network`), each with its token, deposit address and denominations; tron is the API default",
+                "items": {
+                  "$ref": "#/$defs/NetworkConfig"
+                },
+                "type": "array"
+              },
+              "support_email": {
+                "default": "",
+                "description": "operator contact for manual cases",
+                "type": "string"
+              },
+              "x402": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/X402Config"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "USDC-on-EVM payment via x402 (buy_emc_x402); null when disabled"
+              }
+            },
+            "required": ["emc_per_usdt", "max_usdt", "min_usdt"],
+            "title": "WebConfigResponse",
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:2ff3ba379f1f9329a849b220a90a7b4232d3df7a2aff0ef4add35f1cae41cb16"
+        }
+      ],
+      "digest": "sha256:9984556ae7f181632cb22f95b8aaa60f20e0e020c783ccef5f490b2652eeb370"
+    }
+  }
+}

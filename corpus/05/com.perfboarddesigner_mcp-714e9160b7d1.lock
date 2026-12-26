@@ -17,7 +17,7 @@
       },
       "serverInfo": {
         "name": "perfboard-designer",
-        "version": "0.6.0"
+        "version": "0.16.0"
       },
       "capabilities": {
         "resources": {
@@ -27,17 +27,140 @@
           "listChanged": true
         }
       },
-      "instructions": "Perfboard Designer (https://perfboarddesigner.com) is a browser editor for perfboard and stripboard layouts. You design a board here as a project file and give the user a link that opens it in the editor. The goal is a board that's right, looks neat and is easy to solder.\n\n1. list_parts with no query: every part. Then get_part with ids: every part you use, in one call.\n2. new_project (cols, rows, type) returns a projectId: pass it to every other tool.\n3. edit_project: place parts (add_part) and route wires (add_wire from/to, with via for bends; ends can be pins by name, \"U1.7\", \"D1.K\"), all ops or none. Its reply gives where pins landed, the board's problems and, once there are no errors, its nets. Give expectNets (your netlist, e.g. [[\"U1.8\", \"R1.1\"], ...]) once and every missing or extra connection is an error from then on. render_board draws the board as text to show free space, or with format \"png\" as a picture to look at.\n4. Fix every error; warnings are likely mistakes.\n5. Make it neat and solderable: look at render_board format \"png\". Parts in tidy rows near what they connect to, connectors at edges; straight wires, few bends and crossings, none over a part. Rework it, then check again.\n6. make_share_link: give the user the link (and with store: true, where offered, a short one too). show_board shows them the board in the chat, where the client shows MCP Apps.\n\nRules: holes are [column, row] from the top-left hole, from 0, 2.54 mm apart. A hole holds one part's pin or lead at most (two parts in one hole is an error) plus any number of wire ends, and everything in it is joined: to connect two parts, run a wire between their pins. A wire joins only the holes at its two ends, never a hole it passes or bends over; wires may cross (no short, but avoid it). On a stripboard each strip joins its holes up to a cut (add_cuts).\n\nThe full guide, with more on all this and on changing a board the user shares (read_share_link): the resource perfboard://docs/guide.",
+      "instructions": "Perfboard Designer (https://perfboarddesigner.com) edits schematics, breadboards, perfboards and stripboards. If a tool returns previewUrl, give the user that read-only link before continuing so they can watch live. Keep editing the same projectId.\n\n1. Find parts with list_parts, then get_part with ids for pins, dimensions and datasheet links. Check the link type before using it.\n2. Start a schematic with create_circuit, e.g. {\"components\":{\"R1\":\"resistor 1k\",\"D1\":\"red LED\",\"J1\":\"screw-terminal-2\"},\"nets\":{\"VCC\":[\"J1.1\",\"R1.1\"],\"OUT\":[\"R1.2\",\"D1.A\"],\"GND\":[\"D1.K\",\"J1.2\"]}}. For a board first, use new_project. Pass the returned projectId to other tools.\n3. Read get_schematic (format \"spec\" for reusable pins, \"drawing\" for geometry) and render_board view \"schematic\". Preserve manual work. Use edit_project with update_part, add_symbol, connect, disconnect, rename_net or auto_layout. set_schematic requires replace: true to replace a drawing.\n4. For a board, use edit_project with set_board, then autoplace (or add_part by ref: related parts together, connectors at edges). Then autoroute. Without a schematic or saved nets, supply expectNets (e.g. [[\"U1.8\",\"R1.1\"],...]). Inspect errors, warnings and render_board format \"png\". Move parts and autoroute fromScratch or edit wires with add_wire from/to and via for bends. Check again.\n5. Give the user the make_share_link result. For a public snapshot, use store: true where offered. show_board displays it in chat with MCP Apps.\n\nTo build it on breadboards, autoplace with layout \"breadboard\" (adds up to 4 boards as needed), then autoroute. Their holes go by printed names: \"a12\", \"top +3\", with several \"B:a12\".\n\nHoles are [column,row] from 0 at top left, 2.54 mm apart. Give each top wire end its own hole. Connect to pins with short solder bridges, uncut strips or solder-side wires. A jumper joins only its ends, even at bends or crossings. Solder paths join every hole they touch. A strip joins its holes up to a cut (add_cuts).\n\nSee perfboard://docs/guide for details and read_share_link for existing work.",
       "tools": [
         {
-          "name": "edit_project",
-          "title": "Edit project",
-          "description": "Changes a project kept here, by a list of ops applied in order: add_part, update_part (move, turn, change value or ref), remove_parts, add_wire (from/to, or a `path` of holes made into one wire per leg), update_wire, remove_wires, set_board, add_cuts / remove_cuts (stripboard), set_pad (a note on a hole), set_description (what the board is and how it works, for whoever opens it). If any op can't be done, none are. Returns what changed, where the pins of added or moved parts landed, and the board checked as validate_project does (with any expectNets remembered for it); when it has no errors, also its nets. get_project returns the whole file. The goal is a board that's right, looks neat and is easy to solder, not just the shortest wires: parts in tidy rows near what they connect to, connectors at the edges, straight wires with few corners and no crossing you can avoid, none over a part's body. Before giving the user the link, look at it (render_board with format \"png\"), rework what's messy and check it again.",
+          "name": "autoplace",
+          "title": "Auto-place",
+          "description": "Places the parts the project plans but hasn't placed yet (the schematic's symbols from create_circuit or set_schematic, an imported netlist's parts, the other build's) with the editor's own auto-placer (its Auto-place button), so you needn't work out holes: each near what it's wired to, chips first, connectors at the edges facing out, decoupling capacitors beside their chips, on a stripboard pins of one net along a strip (with the cuts that keep nets apart), on breadboards chips across the channel, a wide dev board across two of them, and each net sharing strips, adding breadboards where one won't do (`boards` says which parts go on which). It never moves a part already on the board, unless fromScratch, and checks what it places with the board's own checks. Then call autoroute to wire it, and render_board (format \"png\") to look. `refs` places just those parts; dryRun reports where they'd go without changing anything; to try other settings, call it again with fromScratch, or edit with add_part/update_part what you'd place differently.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
+              "boards": {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "description": "Which breadboards parts go on, e.g. {\"A\": [\"U1\", \"R1\"], \"B\": [\"U2\"]}. Use letters from the arrangement. New boards get the first unused letters starting at A. A dev board across two counts on either. Other parts go where they fit best.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "dryRun": {
+                "description": "Change nothing: only report where it would place them.",
+                "type": "boolean"
+              },
+              "fromScratch": {
+                "description": "Lay the whole build out again: every wire comes off, and the parts there are placed again with those still to place (parts the circuit doesn't have stay). Changes nothing if they don't all fit. The same settings give the same layout: change `settings`, `boards` or `seed`.",
+                "type": "boolean"
+              },
+              "layout": {
+                "description": "Which build: \"board\", the perfboard or stripboard it's soldered on, or \"breadboard\", the solderless breadboards it's tried out on: the same parts, checked against the same circuit. Left out, the one with something on it (\"board\" with both, or neither).",
+                "enum": ["board", "breadboard"],
+                "type": "string"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {},
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "description": "A whole project file to start from instead of a projectId: it's kept here and the reply gives its new projectId."
+              },
+              "projectId": {
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "type": "string"
+              },
+              "refs": {
+                "description": "Place only these planned parts, by ref, e.g. [\"R5\", \"C3\"]; the rest stay to place. Left out: every part still to place.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "seed": {
+                "description": "Another number usually gives another layout. Default 1.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "settings": {
+                "description": "How it lays the parts out: the editor's Auto-place settings. Each one left out is its default; the reply gives them all as used.",
+                "properties": {
+                  "addBreadboards": {
+                    "description": "Breadboards: one that's too small for the circuit, or that a wide dev board covers, gets others below it, as few as do (4 at most in all), far enough apart for the dev board to go across two. Several with nothing on them yet may be moved for it instead. Default true.",
+                    "type": "boolean"
+                  },
+                  "connectorsAtEdges": {
+                    "description": "Parts whose front has to face out (screw terminals, jacks, USB sockets: get_part's front) go at the board's edge facing out; other connectors and battery holders near an edge. Default true.",
+                    "type": "boolean"
+                  },
+                  "decouplingNearChips": {
+                    "description": "A capacitor between a chip's supply and ground goes right beside that chip's supply pins. Default true.",
+                    "type": "boolean"
+                  },
+                  "effort": {
+                    "description": "\"thorough\": several layouts, the best kept (a few seconds); \"fast\": a quick one. Default \"fast\".",
+                    "enum": ["fast", "thorough"],
+                    "type": "string"
+                  },
+                  "icMounting": {
+                    "description": "How to mount new DIP chips on a perfboard or stripboard. Modules and existing parts keep their mounting. Default \"socket\".",
+                    "enum": ["socket", "direct"],
+                    "type": "string"
+                  },
+                  "spacing": {
+                    "description": "Room between parts: \"compact\" (as close as they fit: the smallest board, hardest to wire), \"normal\" (a free hole round each chip and module), \"roomy\" (a free hole round every part: easiest to wire and solder), or \"auto\" (lays it out all three ways, has the autorouter try each, and keeps the one it wires best, the most compact of equals). Default \"auto\".",
+                    "enum": ["auto", "compact", "normal", "roomy"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5de41ed25bd4bcf9ccd878d2e2fb6d949a01d5cc4b71830a4347afc47b57aa23"
+        },
+        {
+          "name": "autoroute",
+          "title": "Autoroute",
+          "description": "Wires the board for you with the editor's own autorouter (its Autoroute button). It wires the nets in expectNets (given here, or remembered for the projectId), which it saves in the project as its required connections, so the editor shows the user them, ticks each off once it's wired and can autoroute them again; else the project's saved required connections. It adds the jumpers, solder paths, leads to parts off the board and, on a stripboard, the strip cuts they take; on breadboards, jumpers from strip to strip (and from one breadboard to another), each in an empty hole, and the supply along the rails. Place every part first: it never moves one. It keeps the wires already there and wires only the connections still missing, never joins a net to another or to a pin no net lists, never runs a wire over a pin or another wire's end, and checks what it lays with the board's own checks, leaving a net unwired rather than wiring it wrong. The reply says what it added, each net it couldn't wire and why, and checks the board as edit_project does. To try other settings: fromScratch takes every wire off first (on a stripboard, its cuts too) and wires every net again; dryRun only reports what it would do, so you can compare settings first; `only` wires just the nets holding some pins, to retry one. Then look at it (render_board with format \"png\") and tidy with edit_project what you'd lay differently.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "dryRun": {
+                "description": "Change nothing: only report what it would add and which nets it couldn't wire, to compare settings before choosing one.",
+                "type": "boolean"
+              },
               "expectNets": {
-                "description": "The nets the board should make: each a list of pins written REF.pin, e.g. [[\"U1.8\", \"U1.4\", \"R1.1\", \"J1.1\"], [\"U1.2\", \"U1.6\", \"C1.+\"]]. A pin can also be named by its label (\"U1.VCC\", \"D1.K\") or as get_nets writes it (\"U1.8 VCC\"). List every net of two or more pins: a pin in none of them should connect to nothing. With a projectId it's remembered for that project, so later checks use it too; [] forgets it.",
+                "description": "The nets the board should make: each a list of pins written REF.pin, e.g. [[\"U1.8\", \"U1.4\", \"R1.1\", \"J1.1\"], [\"U1.2\", \"U1.6\", \"C1.+\"]]. A pin can also be named by its label (\"U1.VCC\", \"D1.K\") or as get_nets writes it (\"U1.8 VCC\"). List every net of two or more pins: a pin in none of them should connect to nothing. With a projectId it's remembered for that project, so later checks use it too, and saved in it as its required connections, which the editor shows the user (replacing any saved before; not in a project with a schematic, whose connections are its required ones); [] forgets it and takes them out.",
                 "items": {
                   "items": {
                     "type": "string"
@@ -46,21 +169,451 @@
                 },
                 "type": "array"
               },
+              "fromScratch": {
+                "description": "Take every wire off the board first, yours too (and on a stripboard every cut, unless settings.cuts is false), then wire every net: to start over, or to try other settings on the whole board.",
+                "type": "boolean"
+              },
+              "layout": {
+                "description": "Which build: \"board\", the perfboard or stripboard it's soldered on, or \"breadboard\", the solderless breadboards it's tried out on: the same parts, checked against the same circuit. Left out, the one with something on it (\"board\" with both, or neither).",
+                "enum": ["board", "breadboard"],
+                "type": "string"
+              },
+              "only": {
+                "description": "Wire only the nets holding these pins, e.g. [\"U1.2\", \"D1.K\"]: to retry a net with other settings after making room for it. Left out: every net. Not with fromScratch.",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {},
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "description": "A whole project file to start from instead of a projectId: it's kept here and the reply gives its new projectId."
+              },
+              "projectId": {
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "type": "string"
+              },
+              "settings": {
+                "description": "How it wires: the editor's Autoroute settings. Each one left out is its default; the reply gives them all as used.",
+                "properties": {
+                  "bottomJumpers": {
+                    "description": "Perfboard: jumpers may also run on the solder side (side \"bottom\"), where they never cross the top ones. Default false.",
+                    "type": "boolean"
+                  },
+                  "color": {
+                    "description": "With colors \"single\", the jumpers' colour, \"#rrggbb\". Default \"#3b82f6\".",
+                    "pattern": "^#([0-9a-f]{3}|[0-9a-f]{6})$",
+                    "type": "string"
+                  },
+                  "colors": {
+                    "description": "\"by-net\": supplies red, ground black, every other net a colour of its own; \"single\": every jumper in `color`. Default \"by-net\".",
+                    "enum": ["by-net", "single"],
+                    "type": "string"
+                  },
+                  "crossings": {
+                    "description": "\"avoid\": a jumper crosses another only where there's no other way; \"never\": not at all, even if a net then can't be wired. Default \"avoid\".",
+                    "enum": ["avoid", "never"],
+                    "type": "string"
+                  },
+                  "cuts": {
+                    "description": "Stripboard: strips may be cut to keep nets apart. false: only the board's own cuts, which fromScratch then keeps. Default true.",
+                    "type": "boolean"
+                  },
+                  "diagonals": {
+                    "description": "Wires may also run at 45° from hole to hole. Default false.",
+                    "type": "boolean"
+                  },
+                  "effort": {
+                    "description": "\"thorough\": tries the nets in several orders and keeps the neatest layout; \"fast\": one try, for a quick look. Default \"thorough\".",
+                    "enum": ["fast", "thorough"],
+                    "type": "string"
+                  },
+                  "look": {
+                    "description": "What it prefers: \"straight\" (few bends and square corners, even where a wire gets longer), \"balanced\" (short wires with few bends and crossings) or \"short\" (the shortest wires, bending wherever that saves length). Default \"balanced\".",
+                    "enum": ["straight", "balanced", "short"],
+                    "type": "string"
+                  },
+                  "separateHoles": {
+                    "description": "Give top jumpers their own holes. False permits sharing with exposed thin leads. Never share with headers or sockets. Default true.",
+                    "type": "boolean"
+                  },
+                  "underParts": {
+                    "description": "Top jumpers may pass under other parts, such as resistors. On perfboard and stripboard they never run under DIP chips or sockets, even on their own net. On breadboards false still lets one where there's no other way. Default false.",
+                    "type": "boolean"
+                  },
+                  "width": {
+                    "description": "Drawing width in px, as for add_wire. Defaults to 5 (22 AWG) on breadboards and 4 (24 AWG) elsewhere.",
+                    "maximum": 12,
+                    "minimum": 1,
+                    "type": "number"
+                  },
+                  "wires": {
+                    "description": "Perfboard: \"jumpers\" (insulated wires with short endpoint bridges to pins), \"solder\" (solder paths on the copper side: bare, joining every hole they cover) or \"both\" (solder paths where they fit, jumpers to get across them). A stripboard is wired along its strips with links between them, whatever this says. Default \"both\".",
+                    "enum": ["jumpers", "solder", "both"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b9cb62f3b7c8ab73d91e1ec08b5146c2635f6a0e4102a06be895c4422fcb142b"
+        },
+        {
+          "name": "create_circuit",
+          "title": "Create a circuit and draw its schematic",
+          "description": "Start a project from a circuit in one call. Give components or parts, and the nets between them. No coordinates required. Example {\"components\":{\"R1\":\"resistor 1k\",\"D1\":\"red LED\",\"J1\":\"screw-terminal-2\"},\"nets\":{\"VCC\":[\"J1.1\",\"R1.1\"],\"OUT\":[\"R1.2\",\"D1.A\"],\"GND\":[\"D1.K\",\"J1.2\"]}}. Returns a projectId. When previewUrl is present, give it to the user before editing so they can follow live. Use edit_project for incremental changes and render_board with view \"schematic\" for a PNG.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "appearance": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "color": {
+                        "anyOf": [
+                          {
+                            "enum": ["green", "brown", "black", "blue", "red", "white", "purple"],
+                            "type": "string"
+                          },
+                          {
+                            "pattern": "^#[0-9a-fA-F]{6}$",
+                            "type": "string"
+                          }
+                        ],
+                        "description": "Board color by name or #RRGGBB."
+                      },
+                      "edgePads": {
+                        "description": "Perfboard only. Visual undrilled pads along the short edges. The outline grows as needed. No wiring points.",
+                        "type": "boolean"
+                      },
+                      "finish": {
+                        "enum": ["tin", "copper", "gold"],
+                        "type": "string"
+                      },
+                      "mounting": {
+                        "description": "3 mm corner mounting holes on any perfboard or stripboard. The outline grows without changing the grid.",
+                        "type": "boolean"
+                      },
+                      "pads": {
+                        "description": "Perfboard only. Locator marks every fifth row and column intersection with a square pad.",
+                        "enum": ["round", "square", "locator"],
+                        "type": "string"
+                      },
+                      "preset": {
+                        "description": "Perfboard: Green FR-4, Phenolic, Black & gold, Blue FR-4, Red FR-4, White FR-4. Stripboard: Phenolic, Tinned, Green FR-4.",
+                        "enum": ["Green FR-4", "Phenolic", "Black & gold", "Blue FR-4", "Red FR-4", "White FR-4", "Tinned"],
+                        "type": "string"
+                      },
+                      "rounded": {
+                        "description": "Round the board corners.",
+                        "type": "boolean"
+                      },
+                      "sides": {
+                        "description": "Stripboard is single-sided.",
+                        "enum": ["single", "double"],
+                        "type": "string"
+                      },
+                      "silk": {
+                        "description": "Printed hole labels.",
+                        "enum": ["auto", "white", "black", "none"],
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Board appearance only. Override individual settings or start with a preset. Use null to restore the default for this board type."
+              },
+              "components": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Shorthand instead of parts. Refs map to catalog IDs with optional values, e.g. {\"U1\":\"ne555\",\"R1\":\"resistor 10k\",\"D1\":\"red LED\",\"J1\":\"header-pins 1x4\"}.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "layout": {
+                "properties": {
+                  "connections": {
+                    "enum": ["auto", "prefer-wires", "labels"],
+                    "type": "string"
+                  },
+                  "direction": {
+                    "enum": ["left-to-right", "top-to-bottom"],
+                    "type": "string"
+                  },
+                  "groups": {
+                    "additionalProperties": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "type": "array"
+                    },
+                    "description": "Related symbols by ref, e.g. {\"Timer\":[\"U1\",\"R1\",\"C1\"],\"Output\":[\"D1\",\"R2\"]}.",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  "preservePositions": {
+                    "description": "Keep existing symbols in place and redraw connections only.",
+                    "type": "boolean"
+                  }
+                },
+                "type": "object"
+              },
+              "name": {
+                "type": "string"
+              },
+              "nets": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "items": {
+                            "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        {
+                          "properties": {
+                            "name": {
+                              "maxLength": 40,
+                              "minLength": 1,
+                              "type": "string"
+                            },
+                            "pins": {
+                              "items": {
+                                "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                                "type": "string"
+                              },
+                              "type": "array"
+                            }
+                          },
+                          "required": ["pins"],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": {
+                      "items": {
+                        "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  }
+                ],
+                "description": "Give {\"GND\":[\"U1.GND\",\"D1.K\"]} or a list of pin arrays or {name,pins} objects. List each net once. A named single pin gets a label only."
+              },
+              "parts": {
+                "description": "Parts to draw. Parts already on the board are included automatically. add_part with a ref places it later.",
+                "items": {
+                  "properties": {
+                    "at": {
+                      "description": "Schematic grid [x, y], x right and y down.",
+                      "items": {
+                        "maximum": 100000,
+                        "minimum": -100000,
+                        "type": "integer"
+                      },
+                      "maxItems": 2,
+                      "minItems": 2,
+                      "type": "array"
+                    },
+                    "color": {
+                      "description": "Two-lead parts, e.g. an LED's \"#ef4444\".",
+                      "type": "string"
+                    },
+                    "cols": {
+                      "description": "Pin blocks (header-pins): pins per row.",
+                      "maximum": 100,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "locked": {
+                      "description": "Keep the symbol in place during automatic layout.",
+                      "type": "boolean"
+                    },
+                    "mirror": {
+                      "type": "boolean"
+                    },
+                    "part": {
+                      "description": "The part's id from list_parts (\"resistor\", \"led\", \"ne555\"), or the name of a custom part or chip the project has. Leave out for a part on the board.",
+                      "type": "string"
+                    },
+                    "pinNames": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "A fixed-pin part's own pin names, by pin number, as update_part takes them: {\"1\": \"C\", \"2\": \"B\", \"3\": \"E\"} for a transistor whose legs are C, B, E (else its symbol takes them as E, B, C). Nets may then name its pins so, and it's placed with them. A part on the board is renamed with update_part.",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "ref": {
+                      "description": "Its reference designator, e.g. \"R1\". A part already on the board is in the schematic anyway, by its ref.",
+                      "type": "string"
+                    },
+                    "rotation": {
+                      "anyOf": [
+                        {
+                          "const": 0,
+                          "type": "number"
+                        },
+                        {
+                          "const": 90,
+                          "type": "number"
+                        },
+                        {
+                          "const": 180,
+                          "type": "number"
+                        },
+                        {
+                          "const": 270,
+                          "type": "number"
+                        }
+                      ]
+                    },
+                    "rows": {
+                      "description": "Pin blocks (header-pins): rows of pins.",
+                      "maximum": 100,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "value": {
+                      "description": "In get_part's valueUnit, e.g. \"10k\", \"100n\"; free text for a part without one.",
+                      "type": "string"
+                    },
+                    "variant": {
+                      "description": "Which symbol a transistor gets: \"npn\" (default) or \"pnp\" for a \"transistor\", \"nmos\" (default) or \"pmos\" for a \"mosfet\". Also for one on the board.",
+                      "enum": ["npn", "pnp", "nmos", "pmos"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["ref"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "unused": {
+                "description": "Pins to mark intentionally unused.",
+                "items": {
+                  "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ac877da1bfefcaa34596035fa02e1066e6a747d162436aa6170a7fd847e560aa"
+        },
+        {
+          "name": "edit_project",
+          "title": "Edit project",
+          "description": "Apply ops in order, all or none. update_part edits refs and values even before placement. Edit the schematic incrementally with add_symbol, update_symbol (position, rotation, mirror, lock), remove_symbols, connect, disconnect, rename_net, set_unused, set_schematic_text or auto_layout. set_schematic draws a complete circuit or derives one from the board or requirements. Replacing a drawing requires replace: true. remove_schematic keeps the required connections. Board ops include add_part (place a symbol by ref), update_part, remove_parts, add_wire, update_wire, remove_wires, set_board, add_cuts, remove_cuts, set_pad, set_description and set_build_order. With layout \"breadboard\" (or set_breadboard among the ops) the board ops build it on the project's breadboards instead: set_breadboard sizes and arranges them; holes go by the names printed on them (\"A:e5\", \"A:top +12\"); no solder paths, cuts or build order; a hole takes one lead or wire end, and a wire to a pin by name goes in an empty hole of its strip. Returns changes and the board check as validate_project does. A board with parts still to place can report errors even after the edit succeeds. Use get_project for the file and render_board to see the result.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "expectNets": {
+                "description": "The nets the board should make: each a list of pins written REF.pin, e.g. [[\"U1.8\", \"U1.4\", \"R1.1\", \"J1.1\"], [\"U1.2\", \"U1.6\", \"C1.+\"]]. A pin can also be named by its label (\"U1.VCC\", \"D1.K\") or as get_nets writes it (\"U1.8 VCC\"). List every net of two or more pins: a pin in none of them should connect to nothing. With a projectId it's remembered for that project, so later checks use it too, and saved in it as its required connections, which the editor shows the user (replacing any saved before; not in a project with a schematic, whose connections are its required ones); [] forgets it and takes them out.",
+                "items": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "array"
+              },
+              "layout": {
+                "description": "Which build: \"board\", the perfboard or stripboard it's soldered on, or \"breadboard\", the solderless breadboards it's tried out on: the same parts, checked against the same circuit. Left out, the one with something on it (\"board\" with both, or neither).",
+                "enum": ["board", "breadboard"],
+                "type": "string"
+              },
               "ops": {
                 "items": {
                   "oneOf": [
                     {
                       "properties": {
                         "at": {
-                          "description": "Other parts: pin 1's hole (a chip's or pin block's top-left pin).",
-                          "items": {
-                            "maximum": 9007199254740991,
-                            "minimum": -9007199254740991,
-                            "type": "integer"
-                          },
-                          "maxItems": 2,
-                          "minItems": 2,
-                          "type": "array"
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "maxItems": 2,
+                              "minItems": 2,
+                              "type": "array"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "description": "Other parts: pin 1's hole (a chip's or pin block's top-left pin). On a breadboard a chip lies across the channel, by pin 1's hole in row e, \"A:e5\"; a wide dev board across two breadboards, by its top-left pin's in row a of the upper one, \"A:a5\"."
                         },
                         "chip": {
                           "description": "Instead of `part`, a new dual-row chip or dev board of your own, placed by `at` (its top-left pin) and `rotation`.",
@@ -105,6 +658,10 @@
                           "maximum": 9007199254740991,
                           "minimum": 1,
                           "type": "integer"
+                        },
+                        "cornerMount": {
+                          "description": "M3 spacers only. Set true with at identifying a grid corner to use its separate mounting drill, e.g. [17,23] for bottom right on 18×24. On a single row or column use 1 for the far end of that axis.",
+                          "type": "boolean"
                         },
                         "custom": {
                           "description": "Instead of `part`, a new part of your own for one the catalog doesn't have, placed by `at` and `rotation`.",
@@ -166,26 +723,38 @@
                           "type": "object"
                         },
                         "from": {
-                          "description": "Two-lead parts: the hole of lead 1. On a polarized part get_part's leadLabels say which that is: K for a diode or LED, - for an electrolytic.",
-                          "items": {
-                            "maximum": 9007199254740991,
-                            "minimum": -9007199254740991,
-                            "type": "integer"
-                          },
-                          "maxItems": 2,
-                          "minItems": 2,
-                          "type": "array"
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "maxItems": 2,
+                              "minItems": 2,
+                              "type": "array"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "description": "Two-lead parts: the hole of lead 1. On a polarized part get_part's leadLabels say which that is: K for a diode or LED, - for an electrolytic. On a breadboard also a pin to join, \"U1.3\": it goes in the nearest empty hole of that pin's strip."
+                        },
+                        "mounting": {
+                          "description": "On the board only. Header pins and female headers take top (component side, default) or bottom (solder side), keeping pin numbers in place. DIP chips take socket (default) or direct. Modules take headers (default), removable (male and female headers) or wire-legs.",
+                          "enum": ["socket", "direct", "headers", "removable", "wire-legs", "top", "bottom"],
+                          "type": "string"
                         },
                         "op": {
                           "const": "add_part",
                           "type": "string"
                         },
                         "part": {
-                          "description": "The part's id from list_parts (\"resistor\", \"ne555\", \"header-pins\"), or the name of a custom part or chip the project already has. Give this, `custom` or `chip`.",
+                          "description": "The part's id from list_parts (\"resistor\", \"ne555\", \"header-pins\"), or the name of a custom part or chip the project already has. Give this, `custom` or `chip`, but for a part of the schematic: then `ref` alone.",
                           "type": "string"
                         },
                         "ref": {
-                          "description": "Its reference designator. The next free one (R1, R2...) when left out.",
+                          "description": "Its reference designator. The next free one (R1, R2...) when left out. The ref of a part the schematic (or the required connections) has but the board hasn't yet places that part as planned: its part, value and pin names.",
                           "type": "string"
                         },
                         "rotation": {
@@ -207,7 +776,7 @@
                               "type": "number"
                             }
                           ],
-                          "description": "Other parts: 0 (default), 90, 180 or 270, clockwise."
+                          "description": "Other parts: 0 (default), 90, 180 or 270, clockwise. Leave it out on a breadboard: the part is turned to fit."
                         },
                         "rows": {
                           "description": "Pin blocks (header-pins): rows of pins.",
@@ -215,19 +784,31 @@
                           "minimum": 1,
                           "type": "integer"
                         },
+                        "side": {
+                          "description": "Alias for mounting on header-pins and female-header only. If both are given, they must match.",
+                          "enum": ["top", "bottom"],
+                          "type": "string"
+                        },
                         "to": {
-                          "description": "Two-lead parts: the hole of lead 2.",
-                          "items": {
-                            "maximum": 9007199254740991,
-                            "minimum": -9007199254740991,
-                            "type": "integer"
-                          },
-                          "maxItems": 2,
-                          "minItems": 2,
-                          "type": "array"
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "maxItems": 2,
+                              "minItems": 2,
+                              "type": "array"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "description": "Two-lead parts: the hole of lead 2."
                         },
                         "value": {
-                          "description": "E.g. \"10k\", \"100n\".",
+                          "description": "In get_part's valueUnit, e.g. \"10k\", \"100n\"; free text for a part without one, e.g. \"1N5822\".",
                           "type": "string"
                         }
                       },
@@ -237,15 +818,22 @@
                     {
                       "properties": {
                         "at": {
-                          "description": "A hole, [column, row].",
-                          "items": {
-                            "maximum": 9007199254740991,
-                            "minimum": -9007199254740991,
-                            "type": "integer"
-                          },
-                          "maxItems": 2,
-                          "minItems": 2,
-                          "type": "array"
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "maxItems": 2,
+                              "minItems": 2,
+                              "type": "array"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                         },
                         "by": {
                           "description": "Move it by [columns, rows].",
@@ -267,16 +855,32 @@
                           "minimum": 1,
                           "type": "integer"
                         },
+                        "cornerMount": {
+                          "description": "M3 spacers only. Set true with at identifying a grid corner to use its separate mounting drill, e.g. [17,23] for bottom right on 18×24. On a single row or column use 1 for the far end of that axis.",
+                          "type": "boolean"
+                        },
                         "from": {
-                          "description": "A hole, [column, row].",
-                          "items": {
-                            "maximum": 9007199254740991,
-                            "minimum": -9007199254740991,
-                            "type": "integer"
-                          },
-                          "maxItems": 2,
-                          "minItems": 2,
-                          "type": "array"
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "maxItems": 2,
+                              "minItems": 2,
+                              "type": "array"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
+                        },
+                        "mounting": {
+                          "description": "On the board only. Header pins and female headers take top (component side, default) or bottom (solder side), keeping pin numbers in place. DIP chips take socket (default) or direct. Modules take headers (default), removable (male and female headers) or wire-legs.",
+                          "enum": ["socket", "direct", "headers", "removable", "wire-legs", "top", "bottom"],
+                          "type": "string"
                         },
                         "newRef": {
                           "type": "string"
@@ -324,16 +928,28 @@
                           "minimum": 1,
                           "type": "integer"
                         },
+                        "side": {
+                          "description": "Alias for mounting on header-pins and female-header only. If both are given, they must match.",
+                          "enum": ["top", "bottom"],
+                          "type": "string"
+                        },
                         "to": {
-                          "description": "A hole, [column, row].",
-                          "items": {
-                            "maximum": 9007199254740991,
-                            "minimum": -9007199254740991,
-                            "type": "integer"
-                          },
-                          "maxItems": 2,
-                          "minItems": 2,
-                          "type": "array"
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "maxItems": 2,
+                              "minItems": 2,
+                              "type": "array"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                         },
                         "value": {
                           "description": "\"\" removes it.",
@@ -381,7 +997,7 @@
                               "type": "string"
                             }
                           ],
-                          "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in)."
+                          "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in; on a breadboard, the nearest empty hole of its strip). A breadboard's hole also by name, \"A:e5\", or a whole rail, \"A:top +\", for its empty hole nearest the other end."
                         },
                         "op": {
                           "const": "add_wire",
@@ -405,13 +1021,13 @@
                                 "type": "string"
                               }
                             ],
-                            "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in)."
+                            "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in; on a breadboard, the nearest empty hole of its strip). A breadboard's hole also by name, \"A:e5\", or a whole rail, \"A:top +\", for its empty hole nearest the other end."
                           },
                           "minItems": 2,
                           "type": "array"
                         },
                         "side": {
-                          "description": "Which face a jumper lies on: \"top\" (default) or \"bottom\", the solder side (format version 9). A bottom wire joins its end holes like any jumper but never crosses a top wire, so use it to take a long wire out of the way; it is shown faded in the top view. Not for solder paths.",
+                          "description": "Which face a jumper lies on: \"top\" (default) or \"bottom\", the solder side (format version 9). Use a free hole and a short solder bridge for a top wire at a pin. A bottom wire can solder directly to the pin and is shown faded in the top view. Not for solder paths.",
                           "enum": ["top", "bottom"],
                           "type": "string"
                         },
@@ -435,24 +1051,32 @@
                               "type": "string"
                             }
                           ],
-                          "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in)."
+                          "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in; on a breadboard, the nearest empty hole of its strip). A breadboard's hole also by name, \"A:e5\", or a whole rail, \"A:top +\", for its empty hole nearest the other end."
                         },
                         "via": {
                           "description": "With from/to: the holes the wire bends at on its way, in order, to route it around things as one wire. A bend joins nothing, like a hole the wire passes over, so it's soldered only at its two ends.",
                           "items": {
-                            "description": "A hole, [column, row].",
-                            "items": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
-                            "maxItems": 2,
-                            "minItems": 2,
-                            "type": "array"
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": -9007199254740991,
+                                  "type": "integer"
+                                },
+                                "maxItems": 2,
+                                "minItems": 2,
+                                "type": "array"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ],
+                            "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                           },
                           "type": "array"
                         },
                         "width": {
+                          "description": "Drawing width in px. Presets: 2 for 30 AWG, 2.5 for 28 AWG, 3.2 for 26 AWG, 4 for 24 AWG, 5 for 22 AWG, 7 for 20 AWG.",
                           "exclusiveMinimum": 0,
                           "type": "number"
                         }
@@ -481,14 +1105,14 @@
                               "type": "string"
                             }
                           ],
-                          "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in)."
+                          "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in; on a breadboard, the nearest empty hole of its strip). A breadboard's hole also by name, \"A:e5\", or a whole rail, \"A:top +\", for its empty hole nearest the other end."
                         },
                         "op": {
                           "const": "update_wire",
                           "type": "string"
                         },
                         "side": {
-                          "description": "Which face a jumper lies on: \"top\" (default) or \"bottom\", the solder side (format version 9). A bottom wire joins its end holes like any jumper but never crosses a top wire, so use it to take a long wire out of the way; it is shown faded in the top view. Not for solder paths.",
+                          "description": "Which face a jumper lies on: \"top\" (default) or \"bottom\", the solder side (format version 9). Use a free hole and a short solder bridge for a top wire at a pin. A bottom wire can solder directly to the pin and is shown faded in the top view. Not for solder paths.",
                           "enum": ["top", "bottom"],
                           "type": "string"
                         },
@@ -508,24 +1132,32 @@
                               "type": "string"
                             }
                           ],
-                          "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in)."
+                          "description": "A hole [column, row], or a pin by name: \"U1.7\", \"U1.DISCH\", \"D1.K\", \"R2.1\" (the hole that pin is in; on a breadboard, the nearest empty hole of its strip). A breadboard's hole also by name, \"A:e5\", or a whole rail, \"A:top +\", for its empty hole nearest the other end."
                         },
                         "via": {
                           "description": "Its bends, replacing the ones it has; [] makes it straight. Left out, its bends stay.",
                           "items": {
-                            "description": "A hole, [column, row].",
-                            "items": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
-                            "maxItems": 2,
-                            "minItems": 2,
-                            "type": "array"
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": -9007199254740991,
+                                  "type": "integer"
+                                },
+                                "maxItems": 2,
+                                "minItems": 2,
+                                "type": "array"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ],
+                            "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                           },
                           "type": "array"
                         },
                         "width": {
+                          "description": "Drawing width in px. Presets: 2 for 30 AWG, 2.5 for 28 AWG, 3.2 for 26 AWG, 4 for 24 AWG, 5 for 22 AWG, 7 for 20 AWG.",
                           "exclusiveMinimum": 0,
                           "type": "number"
                         },
@@ -538,22 +1170,29 @@
                             },
                             {
                               "items": {
-                                "description": "A hole, [column, row].",
-                                "items": {
-                                  "maximum": 9007199254740991,
-                                  "minimum": -9007199254740991,
-                                  "type": "integer"
-                                },
-                                "maxItems": 2,
-                                "minItems": 2,
-                                "type": "array"
+                                "anyOf": [
+                                  {
+                                    "items": {
+                                      "maximum": 9007199254740991,
+                                      "minimum": -9007199254740991,
+                                      "type": "integer"
+                                    },
+                                    "maxItems": 2,
+                                    "minItems": 2,
+                                    "type": "array"
+                                  },
+                                  {
+                                    "type": "string"
+                                  }
+                                ],
+                                "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                               },
                               "maxItems": 2,
                               "minItems": 2,
                               "type": "array"
                             }
                           ],
-                          "description": "A wire by its index in wires, or by its two end holes [[c, r], [c, r]] (either way round)."
+                          "description": "A wire by its index in wires, or by its two end holes [hole, hole] (either way round)."
                         }
                       },
                       "required": ["op", "wire"],
@@ -576,22 +1215,29 @@
                               },
                               {
                                 "items": {
-                                  "description": "A hole, [column, row].",
-                                  "items": {
-                                    "maximum": 9007199254740991,
-                                    "minimum": -9007199254740991,
-                                    "type": "integer"
-                                  },
-                                  "maxItems": 2,
-                                  "minItems": 2,
-                                  "type": "array"
+                                  "anyOf": [
+                                    {
+                                      "items": {
+                                        "maximum": 9007199254740991,
+                                        "minimum": -9007199254740991,
+                                        "type": "integer"
+                                      },
+                                      "maxItems": 2,
+                                      "minItems": 2,
+                                      "type": "array"
+                                    },
+                                    {
+                                      "type": "string"
+                                    }
+                                  ],
+                                  "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                                 },
                                 "maxItems": 2,
                                 "minItems": 2,
                                 "type": "array"
                               }
                             ],
-                            "description": "A wire by its index in wires, or by its two end holes [[c, r], [c, r]] (either way round)."
+                            "description": "A wire by its index in wires, or by its two end holes [hole, hole] (either way round)."
                           },
                           "minItems": 1,
                           "type": "array"
@@ -602,9 +1248,78 @@
                     },
                     {
                       "properties": {
+                        "appearance": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "color": {
+                                  "anyOf": [
+                                    {
+                                      "enum": ["green", "brown", "black", "blue", "red", "white", "purple"],
+                                      "type": "string"
+                                    },
+                                    {
+                                      "pattern": "^#[0-9a-fA-F]{6}$",
+                                      "type": "string"
+                                    }
+                                  ],
+                                  "description": "Board color by name or #RRGGBB."
+                                },
+                                "edgePads": {
+                                  "description": "Perfboard only. Visual undrilled pads along the short edges. The outline grows as needed. No wiring points.",
+                                  "type": "boolean"
+                                },
+                                "finish": {
+                                  "enum": ["tin", "copper", "gold"],
+                                  "type": "string"
+                                },
+                                "mounting": {
+                                  "description": "3 mm corner mounting holes on any perfboard or stripboard. The outline grows without changing the grid.",
+                                  "type": "boolean"
+                                },
+                                "pads": {
+                                  "description": "Perfboard only. Locator marks every fifth row and column intersection with a square pad.",
+                                  "enum": ["round", "square", "locator"],
+                                  "type": "string"
+                                },
+                                "preset": {
+                                  "description": "Perfboard: Green FR-4, Phenolic, Black & gold, Blue FR-4, Red FR-4, White FR-4. Stripboard: Phenolic, Tinned, Green FR-4.",
+                                  "enum": ["Green FR-4", "Phenolic", "Black & gold", "Blue FR-4", "Red FR-4", "White FR-4", "Tinned"],
+                                  "type": "string"
+                                },
+                                "rounded": {
+                                  "description": "Round the board corners.",
+                                  "type": "boolean"
+                                },
+                                "sides": {
+                                  "description": "Stripboard is single-sided.",
+                                  "enum": ["single", "double"],
+                                  "type": "string"
+                                },
+                                "silk": {
+                                  "description": "Printed hole labels.",
+                                  "enum": ["auto", "white", "black", "none"],
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Board appearance only. Override individual settings or start with a preset. Use null to restore the default for this board type."
+                        },
                         "cols": {
                           "maximum": 9007199254740991,
                           "minimum": 1,
+                          "type": "integer"
+                        },
+                        "offBoardSpace": {
+                          "description": "Holes of space kept round the board, on every side, for parts that aren't on it (pots, jacks, switches, LEDs on the case, a battery holder), wired to it with jumper wires: places with columns from -offBoardSpace to cols+offBoardSpace-1 (rows likewise) outside the board. A part there goes all off the board; off it there are no holes or copper, so a wire end joins only the pin it's on. 0 for none (the default).",
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
                           "type": "integer"
                         },
                         "op": {
@@ -631,18 +1346,61 @@
                     },
                     {
                       "properties": {
+                        "arrangement": {
+                          "description": "Several breadboards of that size, up to 4, drawn as they stand seen from above: a string for each row of them, a capital letter for each one, a space where there's none. [\"AB\"] has B to the right of A, [\"A\",\"B\"] has it below, [\"AB\",\"CD\"] is two by two. A letter is a board's name: one there now (a breadboard on its own is A) keeps everything on it wherever you put it, a new one adds an empty board, and one left out takes that board away. Each has strips and power rails of its own: only jumper wires join them. [\"A\"] for one on its own, the default.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "maxItems": 4,
+                          "minItems": 1,
+                          "type": "array"
+                        },
+                        "gap": {
+                          "description": "Empty grid rows between a breadboard and the one below it. Leave it out: it's set for the project's widest dev board to go across the two, a row of its pins in each, so every pin keeps four free holes (on half and full ones 2 rows for a 0.9\" wide one, 3 for 1.0\", 4 for 1.1\"). The reply says which rows its pins then go in.",
+                          "maximum": 12,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "offBoardSpace": {
+                          "description": "Holes of space round the breadboard for parts off it (a battery holder, a pot on its leads), wired to it, as set_board's. 0 for none.",
+                          "maximum": 9007199254740991,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "op": {
+                          "const": "set_breadboard",
+                          "type": "string"
+                        },
+                        "size": {
+                          "description": "\"half\" (400 holes, 30 columns, the default), \"full\" (830 holes, 63 columns) or \"mini\" (170 holes, 17 columns, no power rails). Everything keeps the hole of the same name, or the change is refused.",
+                          "enum": ["half", "full", "mini"],
+                          "type": "string"
+                        }
+                      },
+                      "required": ["op"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
                         "at": {
                           "description": "Stripboard holes to cut the strip at.",
                           "items": {
-                            "description": "A hole, [column, row].",
-                            "items": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
-                            "maxItems": 2,
-                            "minItems": 2,
-                            "type": "array"
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": -9007199254740991,
+                                  "type": "integer"
+                                },
+                                "maxItems": 2,
+                                "minItems": 2,
+                                "type": "array"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ],
+                            "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                           },
                           "minItems": 1,
                           "type": "array"
@@ -659,15 +1417,22 @@
                       "properties": {
                         "at": {
                           "items": {
-                            "description": "A hole, [column, row].",
-                            "items": {
-                              "maximum": 9007199254740991,
-                              "minimum": -9007199254740991,
-                              "type": "integer"
-                            },
-                            "maxItems": 2,
-                            "minItems": 2,
-                            "type": "array"
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "maximum": 9007199254740991,
+                                  "minimum": -9007199254740991,
+                                  "type": "integer"
+                                },
+                                "maxItems": 2,
+                                "minItems": 2,
+                                "type": "array"
+                              },
+                              {
+                                "type": "string"
+                              }
+                            ],
+                            "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                           },
                           "minItems": 1,
                           "type": "array"
@@ -683,15 +1448,22 @@
                     {
                       "properties": {
                         "at": {
-                          "description": "A hole, [column, row].",
-                          "items": {
-                            "maximum": 9007199254740991,
-                            "minimum": -9007199254740991,
-                            "type": "integer"
-                          },
-                          "maxItems": 2,
-                          "minItems": 2,
-                          "type": "array"
+                          "anyOf": [
+                            {
+                              "items": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "maxItems": 2,
+                              "minItems": 2,
+                              "type": "array"
+                            },
+                            {
+                              "type": "string"
+                            }
+                          ],
+                          "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
                         },
                         "note": {
                           "description": "A label on the hole, such as \"+9V\", \"GND\" or \"to battery\". Left out (or \"\") removes it.",
@@ -703,6 +1475,648 @@
                         }
                       },
                       "required": ["at", "op"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "op": {
+                          "const": "set_build_order",
+                          "type": "string"
+                        },
+                        "steps": {
+                          "description": "The board's own build order (format version 12): the steps the editor's build mode, the shared board's page and the project PDF walk the builder through, in order. Anything on the board the steps don't name goes where the automatic order puts it (get_build_steps shows it: the lowest parts first). [] goes back to the automatic order.",
+                          "items": {
+                            "properties": {
+                              "items": {
+                                "description": "What goes on the board in this step, in order.",
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "description": "A part by its ref, e.g. \"R1\" (for a chip, putting its socket in; for a part plugged into female headers, plugging it in), or \"test\": looking the board over and testing it before the chips go in.",
+                                      "type": "string"
+                                    },
+                                    {
+                                      "properties": {
+                                        "chip": {
+                                          "description": "A chip by its ref, e.g. \"U1\": plugging it into its socket. Or a part plugged into female headers: plugging it in.",
+                                          "type": "string"
+                                        }
+                                      },
+                                      "required": ["chip"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "properties": {
+                                        "wire": {
+                                          "description": "A wire or solder path, by its two end holes (either way round).",
+                                          "items": {
+                                            "anyOf": [
+                                              {
+                                                "items": {
+                                                  "maximum": 9007199254740991,
+                                                  "minimum": -9007199254740991,
+                                                  "type": "integer"
+                                                },
+                                                "maxItems": 2,
+                                                "minItems": 2,
+                                                "type": "array"
+                                              },
+                                              {
+                                                "type": "string"
+                                              }
+                                            ],
+                                            "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
+                                          },
+                                          "maxItems": 2,
+                                          "minItems": 2,
+                                          "type": "array"
+                                        }
+                                      },
+                                      "required": ["wire"],
+                                      "type": "object"
+                                    },
+                                    {
+                                      "properties": {
+                                        "cut": {
+                                          "anyOf": [
+                                            {
+                                              "items": {
+                                                "maximum": 9007199254740991,
+                                                "minimum": -9007199254740991,
+                                                "type": "integer"
+                                              },
+                                              "maxItems": 2,
+                                              "minItems": 2,
+                                              "type": "array"
+                                            },
+                                            {
+                                              "type": "string"
+                                            }
+                                          ],
+                                          "description": "A stripboard's cut, by its hole."
+                                        }
+                                      },
+                                      "required": ["cut"],
+                                      "type": "object"
+                                    }
+                                  ]
+                                },
+                                "type": "array"
+                              },
+                              "note": {
+                                "description": "What to mind while doing it, for whoever builds the board, e.g. \"Bend R3's leads first\".",
+                                "type": "string"
+                              },
+                              "title": {
+                                "description": "The step's name, e.g. \"Power supply\". Left out, it's named after what's in it.",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["items"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": ["op", "steps"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "components": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "Shorthand instead of parts. Refs map to catalog IDs with optional values, e.g. {\"U1\":\"ne555\",\"R1\":\"resistor 10k\",\"D1\":\"red LED\",\"J1\":\"header-pins 1x4\"}.",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "fromBoard": {
+                          "description": "true: drawn from the board as it's wired, every part on it with the nets its wiring makes. Give this or parts and nets.",
+                          "type": "boolean"
+                        },
+                        "fromRequirements": {
+                          "description": "Draw the intended circuit from the project's saved requirements.",
+                          "type": "boolean"
+                        },
+                        "layout": {
+                          "properties": {
+                            "connections": {
+                              "enum": ["auto", "prefer-wires", "labels"],
+                              "type": "string"
+                            },
+                            "direction": {
+                              "enum": ["left-to-right", "top-to-bottom"],
+                              "type": "string"
+                            },
+                            "groups": {
+                              "additionalProperties": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "minItems": 1,
+                                "type": "array"
+                              },
+                              "description": "Related symbols by ref, e.g. {\"Timer\":[\"U1\",\"R1\",\"C1\"],\"Output\":[\"D1\",\"R2\"]}.",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "type": "object"
+                            },
+                            "preservePositions": {
+                              "description": "Keep existing symbols in place and redraw connections only.",
+                              "type": "boolean"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "nets": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "items": {
+                                      "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
+                                  {
+                                    "properties": {
+                                      "name": {
+                                        "maxLength": 40,
+                                        "minLength": 1,
+                                        "type": "string"
+                                      },
+                                      "pins": {
+                                        "items": {
+                                          "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                                          "type": "string"
+                                        },
+                                        "type": "array"
+                                      }
+                                    },
+                                    "required": ["pins"],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "additionalProperties": {
+                                "items": {
+                                  "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "type": "object"
+                            }
+                          ],
+                          "description": "Give {\"GND\":[\"U1.GND\",\"D1.K\"]} or a list of pin arrays or {name,pins} objects. List each net once. A named single pin gets a label only."
+                        },
+                        "op": {
+                          "const": "set_schematic",
+                          "type": "string"
+                        },
+                        "parts": {
+                          "description": "Parts to draw. Parts already on the board are included automatically. add_part with a ref places it later.",
+                          "items": {
+                            "properties": {
+                              "at": {
+                                "description": "Schematic grid [x, y], x right and y down.",
+                                "items": {
+                                  "maximum": 100000,
+                                  "minimum": -100000,
+                                  "type": "integer"
+                                },
+                                "maxItems": 2,
+                                "minItems": 2,
+                                "type": "array"
+                              },
+                              "color": {
+                                "description": "Two-lead parts, e.g. an LED's \"#ef4444\".",
+                                "type": "string"
+                              },
+                              "cols": {
+                                "description": "Pin blocks (header-pins): pins per row.",
+                                "maximum": 100,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "locked": {
+                                "description": "Keep the symbol in place during automatic layout.",
+                                "type": "boolean"
+                              },
+                              "mirror": {
+                                "type": "boolean"
+                              },
+                              "part": {
+                                "description": "The part's id from list_parts (\"resistor\", \"led\", \"ne555\"), or the name of a custom part or chip the project has. Leave out for a part on the board.",
+                                "type": "string"
+                              },
+                              "pinNames": {
+                                "additionalProperties": {
+                                  "type": "string"
+                                },
+                                "description": "A fixed-pin part's own pin names, by pin number, as update_part takes them: {\"1\": \"C\", \"2\": \"B\", \"3\": \"E\"} for a transistor whose legs are C, B, E (else its symbol takes them as E, B, C). Nets may then name its pins so, and it's placed with them. A part on the board is renamed with update_part.",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "type": "object"
+                              },
+                              "ref": {
+                                "description": "Its reference designator, e.g. \"R1\". A part already on the board is in the schematic anyway, by its ref.",
+                                "type": "string"
+                              },
+                              "rotation": {
+                                "anyOf": [
+                                  {
+                                    "const": 0,
+                                    "type": "number"
+                                  },
+                                  {
+                                    "const": 90,
+                                    "type": "number"
+                                  },
+                                  {
+                                    "const": 180,
+                                    "type": "number"
+                                  },
+                                  {
+                                    "const": 270,
+                                    "type": "number"
+                                  }
+                                ]
+                              },
+                              "rows": {
+                                "description": "Pin blocks (header-pins): rows of pins.",
+                                "maximum": 100,
+                                "minimum": 1,
+                                "type": "integer"
+                              },
+                              "value": {
+                                "description": "In get_part's valueUnit, e.g. \"10k\", \"100n\"; free text for a part without one.",
+                                "type": "string"
+                              },
+                              "variant": {
+                                "description": "Which symbol a transistor gets: \"npn\" (default) or \"pnp\" for a \"transistor\", \"nmos\" (default) or \"pmos\" for a \"mosfet\". Also for one on the board.",
+                                "enum": ["npn", "pnp", "nmos", "pmos"],
+                                "type": "string"
+                              }
+                            },
+                            "required": ["ref"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "replace": {
+                          "description": "Explicitly replace an existing drawing or a different set of required connections. Use incremental ops to keep manual edits.",
+                          "type": "boolean"
+                        },
+                        "unused": {
+                          "description": "Pins to mark intentionally unused.",
+                          "items": {
+                            "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                            "type": "string"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": ["op"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "at": {
+                          "description": "Schematic grid [x, y], x right and y down.",
+                          "items": {
+                            "maximum": 100000,
+                            "minimum": -100000,
+                            "type": "integer"
+                          },
+                          "maxItems": 2,
+                          "minItems": 2,
+                          "type": "array"
+                        },
+                        "color": {
+                          "description": "Two-lead parts, e.g. an LED's \"#ef4444\".",
+                          "type": "string"
+                        },
+                        "cols": {
+                          "description": "Pin blocks (header-pins): pins per row.",
+                          "maximum": 100,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "locked": {
+                          "description": "Keep the symbol in place during automatic layout.",
+                          "type": "boolean"
+                        },
+                        "mirror": {
+                          "type": "boolean"
+                        },
+                        "op": {
+                          "const": "add_symbol",
+                          "type": "string"
+                        },
+                        "part": {
+                          "description": "The part's id from list_parts (\"resistor\", \"led\", \"ne555\"), or the name of a custom part or chip the project has. Leave out for a part on the board.",
+                          "type": "string"
+                        },
+                        "pinNames": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "description": "A fixed-pin part's own pin names, by pin number, as update_part takes them: {\"1\": \"C\", \"2\": \"B\", \"3\": \"E\"} for a transistor whose legs are C, B, E (else its symbol takes them as E, B, C). Nets may then name its pins so, and it's placed with them. A part on the board is renamed with update_part.",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "type": "object"
+                        },
+                        "ref": {
+                          "description": "Its reference designator, e.g. \"R1\". A part already on the board is in the schematic anyway, by its ref.",
+                          "type": "string"
+                        },
+                        "rotation": {
+                          "anyOf": [
+                            {
+                              "const": 0,
+                              "type": "number"
+                            },
+                            {
+                              "const": 90,
+                              "type": "number"
+                            },
+                            {
+                              "const": 180,
+                              "type": "number"
+                            },
+                            {
+                              "const": 270,
+                              "type": "number"
+                            }
+                          ]
+                        },
+                        "rows": {
+                          "description": "Pin blocks (header-pins): rows of pins.",
+                          "maximum": 100,
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        "value": {
+                          "description": "In get_part's valueUnit, e.g. \"10k\", \"100n\"; free text for a part without one.",
+                          "type": "string"
+                        },
+                        "variant": {
+                          "description": "Which symbol a transistor gets: \"npn\" (default) or \"pnp\" for a \"transistor\", \"nmos\" (default) or \"pmos\" for a \"mosfet\". Also for one on the board.",
+                          "enum": ["npn", "pnp", "nmos", "pmos"],
+                          "type": "string"
+                        }
+                      },
+                      "required": ["op", "ref"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "at": {
+                          "description": "Schematic grid [x, y], x right and y down.",
+                          "items": {
+                            "maximum": 100000,
+                            "minimum": -100000,
+                            "type": "integer"
+                          },
+                          "maxItems": 2,
+                          "minItems": 2,
+                          "type": "array"
+                        },
+                        "locked": {
+                          "description": "Keep the symbol in place during automatic layout.",
+                          "type": "boolean"
+                        },
+                        "mirror": {
+                          "type": "boolean"
+                        },
+                        "op": {
+                          "const": "update_symbol",
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "rotation": {
+                          "anyOf": [
+                            {
+                              "const": 0,
+                              "type": "number"
+                            },
+                            {
+                              "const": 90,
+                              "type": "number"
+                            },
+                            {
+                              "const": 180,
+                              "type": "number"
+                            },
+                            {
+                              "const": 270,
+                              "type": "number"
+                            }
+                          ]
+                        }
+                      },
+                      "required": ["op", "ref"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "op": {
+                          "const": "remove_symbols",
+                          "type": "string"
+                        },
+                        "refs": {
+                          "description": "Remove from the schematic only. Board parts remain.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      },
+                      "required": ["op", "refs"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "name": {
+                          "maxLength": 40,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "op": {
+                          "const": "connect",
+                          "type": "string"
+                        },
+                        "pins": {
+                          "description": "Join pins to a new net, or extend an existing net by including a pin in it or giving its name.",
+                          "items": {
+                            "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      },
+                      "required": ["op", "pins"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "op": {
+                          "const": "disconnect",
+                          "type": "string"
+                        },
+                        "pins": {
+                          "description": "Detach just these pins, redrawing affected nets only.",
+                          "items": {
+                            "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        }
+                      },
+                      "required": ["op", "pins"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "name": {
+                          "maxLength": 40,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "newName": {
+                          "maxLength": 40,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "op": {
+                          "const": "rename_net",
+                          "type": "string"
+                        },
+                        "pin": {
+                          "description": "Identify a net by any pin, or put a new label on a free pin.",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["newName", "op"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "op": {
+                          "const": "set_unused",
+                          "type": "string"
+                        },
+                        "pins": {
+                          "items": {
+                            "description": "A pin written REF.pin: \"U1.8\", \"U1.VCC\", \"D1.K\", \"C1.+\", \"R1.1\".",
+                            "type": "string"
+                          },
+                          "minItems": 1,
+                          "type": "array"
+                        },
+                        "unused": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["op", "pins", "unused"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "layout": {
+                          "description": "Arrange the schematic. Locked symbols stay in place.",
+                          "properties": {
+                            "connections": {
+                              "enum": ["auto", "prefer-wires", "labels"],
+                              "type": "string"
+                            },
+                            "direction": {
+                              "enum": ["left-to-right", "top-to-bottom"],
+                              "type": "string"
+                            },
+                            "groups": {
+                              "additionalProperties": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "minItems": 1,
+                                "type": "array"
+                              },
+                              "description": "Related symbols by ref, e.g. {\"Timer\":[\"U1\",\"R1\",\"C1\"],\"Output\":[\"D1\",\"R2\"]}.",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "type": "object"
+                            },
+                            "preservePositions": {
+                              "description": "Keep existing symbols in place and redraw connections only.",
+                              "type": "boolean"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "op": {
+                          "const": "auto_layout",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["op"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "at": {
+                          "description": "Schematic grid [x, y], x right and y down.",
+                          "items": {
+                            "maximum": 100000,
+                            "minimum": -100000,
+                            "type": "integer"
+                          },
+                          "maxItems": 2,
+                          "minItems": 2,
+                          "type": "array"
+                        },
+                        "op": {
+                          "const": "set_schematic_text",
+                          "type": "string"
+                        },
+                        "text": {
+                          "description": "Add or update a note at this position. \"\" removes it.",
+                          "maxLength": 500,
+                          "type": "string"
+                        }
+                      },
+                      "required": ["at", "op", "text"],
+                      "type": "object"
+                    },
+                    {
+                      "properties": {
+                        "op": {
+                          "const": "remove_schematic",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["op"],
                       "type": "object"
                     },
                     {
@@ -740,7 +2154,7 @@
                 "description": "A whole project file to start from instead of a projectId: it's kept here and the reply gives its new projectId."
               },
               "projectId": {
-                "description": "The id of a project kept here (from new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
                 "type": "string"
               }
             },
@@ -762,12 +2176,12 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:554506df93cade367f8a464e4194ffe9c36ac5a6bb2cf66be093c698f67be633"
+          "digest": "sha256:09285fe6742aa2294de0e9960fca78309570ca29438bfeecb27fe9a895b0c757"
         },
         {
-          "name": "get_nets",
-          "title": "Get nets",
-          "description": "Which pins the board connects: every net with its name (from its pins, e.g. GND), its pins (\"U1.8 VCC\" for a chip's pin, \"D1.K\" or \"C1.+\" for a polarized lead, \"R1.1\" otherwise) and the wires on it (indexes into wires). Also pins connected to nothing, wires that connect no pins, junctions (holes where three or more things are joined) and crossings (where a wire goes over another wire or over a hole without joining it). Wires are insulated jumpers: a wire joins only the holes at its two ends, so crossings are information, not connections or shorts. On a stripboard the strips connect too.",
+          "name": "get_build_steps",
+          "title": "Get build steps",
+          "description": "The order to build the board in, a step at a time, as the editor's build mode, the shared board's page and the project PDF walk the builder through it: the board's own build order (edit_project's set_build_order), else the automatic one: strip cuts; the parts, lowest first so the board rests on them when it's turned over to solder (resistors and diodes, sockets and headers, small capacitors and transistors, LEDs, electrolytics and regulators, connectors and tall parts, modules); then the wire links and the copper side's solder bridges and wiring; and last a test before the chips go into their sockets and the parts plugged into female headers into theirs (soldered in with the sockets). A link on the component side that shares a hole with a part's pin goes in with that part, as the two go through the hole together and are soldered as one joint, and one a part sits over goes in just before that part; `tip` says how. Each thing comes with what it is, where it goes and `as`, how set_build_order names it; each wire to cut (not a solder bridge) with `length`: the piece to cut and the insulation to strip off each end, in mm (its run along the board, hole to hole, a little more where a link rises over what it crosses, and what each end takes: through the board to solder below, onto a joint on the copper side, into a terminal or a plug). A lead to a part off the board is measured as drawn, to be cut longer.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
@@ -784,16 +2198,17 @@
                     "type": "string"
                   }
                 ],
-                "description": "The whole project file (through version 8), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
               },
               "projectId": {
-                "description": "The id of a project kept here (from new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
                 "type": "string"
               }
             },
             "type": "object"
           },
           "annotations": {
+            "destructiveHint": false,
             "openWorldHint": false,
             "readOnlyHint": true
           },
@@ -806,12 +2221,62 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:3cfd7444cefacaa9a6c8704fb093f2b805fdf4c9a3b587611ab49cb4523a0ffb"
+          "digest": "sha256:6d1e3fbda58cb12e7ced8bfa5f3d7633d79376c064ca374e9253179ba9e5a9ba"
+        },
+        {
+          "name": "get_nets",
+          "title": "Get nets",
+          "description": "Which pins the board connects: every net with its name (from its pins, e.g. GND), its pins (\"U1.8 VCC\" for a chip's pin, \"D1.K\" or \"C1.+\" for a polarized lead, \"R1.1\" otherwise) and the wires on it (indexes into wires). Also pins connected to nothing, wires that connect no pins, junctions (holes where three or more things are joined) and crossings (where a wire goes over another wire or over a hole without joining it). Wires are insulated jumpers: a wire joins only the holes at its two ends, so crossings are information, not connections or shorts. On a stripboard the strips connect too.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "layout": {
+                "description": "Which build: \"board\", the perfboard or stripboard it's soldered on, or \"breadboard\", the solderless breadboards it's tried out on: the same parts, checked against the same circuit. Left out, the one with something on it (\"board\" with both, or neither).",
+                "enum": ["board", "breadboard"],
+                "type": "string"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {},
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+              },
+              "projectId": {
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:6b7b08235833ba4dad0a59ff979adce8b28102afe8a3ed66fecdf9ddbaefb8e4"
         },
         {
           "name": "get_part",
           "title": "Get parts",
-          "description": "Everything needed to place parts: for each, which project file list it goes in, its pins (offsets from pin 1 at rotation 0) and pin labels, polarity, value unit, holes its body covers, and an example entry. Ask for every part you use in one call with `ids`.",
+          "description": "Everything needed to place parts: for each, which project file list it goes in, its pins (offsets from pin 1 at rotation 0) and pin labels, polarity, value unit, holes its body covers, the box its body takes (`body`, often past its pins: keep other parts' bodies out of it), on a part with a side that has to face out of the board (a socket's or jack's opening, a screw terminal's wire openings, a shaft) which way it faces at each rotation (`front`), and an example entry. Ask for every part you use in one call with `ids`. Includes a datasheet URL when available. For approximateFootprint, verify dimensions and pin order against the physical part. Type exact covers the named part or its stated chip (about), example is illustrative only, footprint gives dimensions only, custom is an unverified user link. For a project ref, returns its part plan and available documentation instead.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
@@ -825,32 +2290,7 @@
                   "type": "string"
                 },
                 "type": "array"
-              }
-            },
-            "type": "object"
-          },
-          "annotations": {
-            "openWorldHint": false,
-            "readOnlyHint": true
-          },
-          "behavior": {
-            "destructive": false,
-            "idempotent": true,
-            "openWorld": false,
-            "readOnly": true
-          },
-          "execution": {
-            "taskSupport": "forbidden"
-          },
-          "digest": "sha256:4c2b23f9c0d3f8db5f2d1a74e4a8e07fcf0ae8d4c73e6e7c4b4bb84a6717c689"
-        },
-        {
-          "name": "get_pin_positions",
-          "title": "Get pin positions",
-          "description": "Where every placed part's pins land, as [column, row] holes, with pin numbers and labels (e.g. U1 pin 8 VCC), after rotation, plus holes a part's body covers. Use it to route wires to the right holes. The project file doesn't store these: they follow from each part's anchor, rotation and footprint.",
-          "inputSchema": {
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "properties": {
+              },
               "project": {
                 "anyOf": [
                   {
@@ -864,10 +2304,69 @@
                     "type": "string"
                   }
                 ],
-                "description": "The whole project file (through version 8), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
               },
               "projectId": {
-                "description": "The id of a project kept here (from new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "type": "string"
+              },
+              "ref": {
+                "description": "Instead of catalog ids, give a project and a placed or planned part ref, e.g. \"Q1\".",
+                "minLength": 1,
+                "type": "string"
+              },
+              "value": {
+                "description": "With a single id, look up documentation for its value, e.g. id \"transistor\", value \"BC547B\". Placement still describes the catalog package.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:8f2c1d02be68641da15d991ca686791e9015b87548c45e0546f7071ea47d0c2b"
+        },
+        {
+          "name": "get_pin_positions",
+          "title": "Get pin positions",
+          "description": "Where every placed part's pins land, as [column, row] holes (on a breadboard with the `hole`'s printed name too, \"A:e5\"), with pin numbers and labels (e.g. U1 pin 8 VCC), after rotation, plus holes a part's body covers. Use it to route wires to the right holes. The project file doesn't store these: they follow from each part's anchor, rotation and footprint.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "layout": {
+                "description": "Which build: \"board\", the perfboard or stripboard it's soldered on, or \"breadboard\", the solderless breadboards it's tried out on: the same parts, checked against the same circuit. Left out, the one with something on it (\"board\" with both, or neither).",
+                "enum": ["board", "breadboard"],
+                "type": "string"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {},
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+              },
+              "projectId": {
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
                 "type": "string"
               },
               "refs": {
@@ -881,6 +2380,7 @@
             "type": "object"
           },
           "annotations": {
+            "destructiveHint": false,
             "openWorldHint": false,
             "readOnlyHint": true
           },
@@ -893,12 +2393,12 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:d6543d35bfd38e7c5b3078f205744aaa6b4c96ce4ef16844be867553f3305094"
+          "digest": "sha256:194023017758a95b3ce151d75b3aa18302f8d099c7c5895e4a766c38c4530bb0"
         },
         {
           "name": "get_project",
           "title": "Get project",
-          "description": "The whole project file of a project kept here, as the editor would save it (through version 8, preserving component identities and optional requirements), one entry per line.",
+          "description": "The whole project file of a project kept here, as the editor would save it (preserving component identities, optional requirements and the schematic), one entry per line. The hosted MCP also returns previewUrl to watch future edits.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
@@ -910,6 +2410,7 @@
             "type": "object"
           },
           "annotations": {
+            "destructiveHint": false,
             "openWorldHint": false,
             "readOnlyHint": true
           },
@@ -922,7 +2423,57 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:bff4557b16874fcbc554b365cfcce9c6a32ea67ad9ed103299470b2e4387d0e5"
+          "digest": "sha256:c8e4e9ed9fffbafb2d7cf1dc545bfbe44e38a43f8faddf0f07adee5da7ece470"
+        },
+        {
+          "name": "get_schematic",
+          "title": "Get schematic",
+          "description": "Read the schematic. The default summary includes parts, nets, unused and open pins, problems, and board progress. Use format \"spec\" for a reusable list of parts and connections, or \"drawing\" for exact symbol positions, locks, pin ends, wires, labels and notes. Edit incrementally with edit_project. For a picture use render_board with view \"schematic\".",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "format": {
+                "description": "spec uses REF.number pins for create_circuit. drawing coordinates are in schematic grid units.",
+                "enum": ["summary", "spec", "drawing"],
+                "type": "string"
+              },
+              "project": {
+                "anyOf": [
+                  {
+                    "additionalProperties": {},
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ],
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+              },
+              "projectId": {
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:3f9c30aa9a7bbfceea498df0f319e0a654a1a9658b948dba9dc813fd015508cb"
         },
         {
           "name": "list_parts",
@@ -944,6 +2495,7 @@
             "type": "object"
           },
           "annotations": {
+            "destructiveHint": false,
             "openWorldHint": false,
             "readOnlyHint": true
           },
@@ -956,12 +2508,12 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:2d59fc869d5d7562b3460bf687e64f1a25c8cddde2b7b128472f5e173e691970"
+          "digest": "sha256:374837316063bc357e15732a6b65e0be6285fd2af93b09d02173978fc319b87d"
         },
         {
           "name": "make_share_link",
           "title": "Make share link",
-          "description": "Turns a project into a link that opens it in Perfboard Designer: the project travels inside the link, so it works without any server. Give the link to the user. A project with a description (edit_project's set_description) also gets `page`: the same link opening a page to read, with the board, its description, parts and nets, for the user to send to others. Also returns `image`, the address of an SVG picture of the board (as the editor draws it), for showing it where images from links display, e.g. in Markdown (not in Claude or ChatGPT, which don't load them: show_board shows the board there). With store, the project is also stored on the Perfboard Designer server under a short id, and `stored` gives a short link to it, its file and its pictures (SVG and PNG): give the user both links. The project is validated first (against enabled saved requirements and expectNets too, given or remembered for its projectId); a project with errors gets the list of problems instead of a link, unless allowErrors is set.",
+          "description": "Turns a project into a link that opens it in Perfboard Designer: the project travels inside the link, so it works without any server. Give the link to the user. A project with a description (edit_project's set_description) also gets `page`: the same link opening a page to read, with the board, its description, parts and nets, for the user to send to others. Also returns `image`, the address of an SVG picture of the board (as the editor draws it), for showing it where images from links display, e.g. in Markdown (not in Claude or ChatGPT, which don't load them: show_board shows the board there). With store or storeAs, also publish a snapshot without signing in. The stored result includes the snapshot link, file, SVG and PNG. For a live link, open the board in the editor and sign in. The project is validated first (against expectNets too, given or remembered for its projectId, else its enabled saved requirements); a project with errors gets the list of problems instead of a link, unless allowErrors is set. The link carries expectNets as the project's required connections, which the editor shows the user.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
@@ -974,7 +2526,7 @@
                 "type": "string"
               },
               "expectNets": {
-                "description": "The nets the board should make: each a list of pins written REF.pin, e.g. [[\"U1.8\", \"U1.4\", \"R1.1\", \"J1.1\"], [\"U1.2\", \"U1.6\", \"C1.+\"]]. A pin can also be named by its label (\"U1.VCC\", \"D1.K\") or as get_nets writes it (\"U1.8 VCC\"). List every net of two or more pins: a pin in none of them should connect to nothing. With a projectId it's remembered for that project, so later checks use it too; [] forgets it.",
+                "description": "The nets the board should make: each a list of pins written REF.pin, e.g. [[\"U1.8\", \"U1.4\", \"R1.1\", \"J1.1\"], [\"U1.2\", \"U1.6\", \"C1.+\"]]. A pin can also be named by its label (\"U1.VCC\", \"D1.K\") or as get_nets writes it (\"U1.8 VCC\"). List every net of two or more pins: a pin in none of them should connect to nothing. With a projectId it's remembered for that project, so later checks use it too, and saved in it as its required connections, which the editor shows the user (replacing any saved before; not in a project with a schematic, whose connections are its required ones); [] forgets it and takes them out.",
                 "items": {
                   "items": {
                     "type": "string"
@@ -1000,18 +2552,18 @@
                     "type": "string"
                   }
                 ],
-                "description": "The whole project file (through version 8), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
               },
               "projectId": {
-                "description": "The id of a project kept here (from new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
                 "type": "string"
               },
               "store": {
-                "description": "Also store the project at https://projects.perfboarddesigner.com, for a short link. A stored project never changes (store again for a new id) and is deleted after a year unopened.",
+                "description": "Also publish a fixed, publicly listed snapshot at https://projects.perfboarddesigner.com. It expires after a year unopened.",
                 "type": "boolean"
               },
               "storeAs": {
-                "description": "The id you'd like it stored under, e.g. \"led-blinker\" (made lowercase letters, digits and dashes); if another board has it, a few characters of this board's hash are added. Implies store. Defaults to the project's name.",
+                "description": "Requested snapshot id, e.g. \"led-blinker\". Implies store. Defaults to the project name. A suffix is added if the id is taken.",
                 "type": "string"
               }
             },
@@ -1031,35 +2583,118 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:c047459d48532d6d43fb6e1239a93c70cba0a864a19160122df08062836a066e"
+          "digest": "sha256:c5b3925a16b19e4cc99a2d22b015c6c7527e700d3e0dbd17358d2ede6599ed92"
         },
         {
           "name": "new_project",
           "title": "New project",
-          "description": "Starts a project kept here under a projectId: a blank board, or one of the example projects (perfboard://examples/...) to copy from. Returns the projectId and the project file. Then add parts and wires with edit_project, and pass the projectId to every other tool instead of the whole file.",
+          "description": "Start a blank board or copy an example project. Returns the projectId and project file. When previewUrl is present, give it to the user before editing so they can follow live. For a schematic from parts and nets, use create_circuit instead.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
+              "appearance": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "color": {
+                        "anyOf": [
+                          {
+                            "enum": ["green", "brown", "black", "blue", "red", "white", "purple"],
+                            "type": "string"
+                          },
+                          {
+                            "pattern": "^#[0-9a-fA-F]{6}$",
+                            "type": "string"
+                          }
+                        ],
+                        "description": "Board color by name or #RRGGBB."
+                      },
+                      "edgePads": {
+                        "description": "Perfboard only. Visual undrilled pads along the short edges. The outline grows as needed. No wiring points.",
+                        "type": "boolean"
+                      },
+                      "finish": {
+                        "enum": ["tin", "copper", "gold"],
+                        "type": "string"
+                      },
+                      "mounting": {
+                        "description": "3 mm corner mounting holes on any perfboard or stripboard. The outline grows without changing the grid.",
+                        "type": "boolean"
+                      },
+                      "pads": {
+                        "description": "Perfboard only. Locator marks every fifth row and column intersection with a square pad.",
+                        "enum": ["round", "square", "locator"],
+                        "type": "string"
+                      },
+                      "preset": {
+                        "description": "Perfboard: Green FR-4, Phenolic, Black & gold, Blue FR-4, Red FR-4, White FR-4. Stripboard: Phenolic, Tinned, Green FR-4.",
+                        "enum": ["Green FR-4", "Phenolic", "Black & gold", "Blue FR-4", "Red FR-4", "White FR-4", "Tinned"],
+                        "type": "string"
+                      },
+                      "rounded": {
+                        "description": "Round the board corners.",
+                        "type": "boolean"
+                      },
+                      "sides": {
+                        "description": "Stripboard is single-sided.",
+                        "enum": ["single", "double"],
+                        "type": "string"
+                      },
+                      "silk": {
+                        "description": "Printed hole labels.",
+                        "enum": ["auto", "white", "black", "none"],
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Board appearance only. Override individual settings or start with a preset. Use null to restore the default for this board type."
+              },
+              "arrangement": {
+                "description": "Several breadboards, a string per row of them: [\"AB\"] has B to the right of A, [\"A\",\"B\"] below it. As edit_project's set_breadboard takes it.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 4,
+                "minItems": 1,
+                "type": "array"
+              },
               "cols": {
-                "description": "Holes across. 30 when left out.",
+                "description": "Holes across. Defaults to 24 for perfboard or 30 for stripboard.",
                 "maximum": 500,
                 "minimum": 1,
                 "type": "integer"
               },
               "example": {
-                "description": "Start from an example instead of a blank board: \"555-led-blinker\" (555 LED blinker (perfboard)), \"555-led-blinker-stripboard\" (555 LED blinker (stripboard)).",
+                "description": "Start from an example instead of a blank board: \"555-led-blinker\" (555 LED blinker (perfboard and breadboard)), \"555-led-blinker-stripboard\" (555 LED blinker (stripboard)).",
                 "enum": ["555-led-blinker", "555-led-blinker-stripboard"],
                 "type": "string"
+              },
+              "gap": {
+                "description": "Empty rows between a breadboard and the one below it: 2 (default) for a 0.9\" wide dev board to go across the two, 3 for a 1.0\" one.",
+                "maximum": 12,
+                "minimum": 0,
+                "type": "integer"
               },
               "name": {
                 "description": "The project's name, used by make_share_link.",
                 "type": "string"
               },
               "rows": {
-                "description": "Holes down. 20 when left out.",
+                "description": "Holes down. Defaults to 18 for perfboard or 20 for stripboard.",
                 "maximum": 500,
                 "minimum": 1,
                 "type": "integer"
+              },
+              "size": {
+                "description": "Breadboards: \"half\" (400 holes, 30 columns, default), \"full\" (830 holes, 63 columns) or \"mini\" (170 holes, 17 columns, no power rails).",
+                "enum": ["half", "full", "mini"],
+                "type": "string"
               },
               "strips": {
                 "description": "A stripboard's strips: along rows (horizontal, default) or columns.",
@@ -1067,8 +2702,8 @@
                 "type": "string"
               },
               "type": {
-                "description": "perfboard (default): a separate pad per hole. stripboard: copper strips joining every hole along each row (or column).",
-                "enum": ["perfboard", "stripboard"],
+                "description": "perfboard (default): a separate pad per hole. stripboard: copper strips joining every hole along each row (or column). breadboard: solderless breadboards to plug parts into, one or several (the project's own board stays a blank perfboard, to solder it on later).",
+                "enum": ["perfboard", "stripboard", "breadboard"],
                 "type": "string"
               }
             },
@@ -1089,12 +2724,12 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:2d5f8ed7d465fc7c48cca3d0b388f10c81991d33d228507dc714ad2b6d0d7f5a"
+          "digest": "sha256:02c321fa2ce28cc812ea92bea16e3f9a12e3e571acfc4618235fa9d84b5b7064"
         },
         {
           "name": "read_share_link",
           "title": "Read share link",
-          "description": "Reads the project out of a Perfboard Designer share link (z=, json=, downloaded src=, or a stored short link). Returns a project file through version 8, preserving component identities and optional requirements, kept under the returned projectId: change it with edit_project.",
+          "description": "Reads the project out of a Perfboard Designer share link (z=, json=, downloaded src=, a snapshot link p=, or a live link live=). Returns its project file, preserving component identities, optional requirements and the schematic, kept under the returned projectId: change it with edit_project. When previewUrl is present, give it to the user before editing so they can follow live.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
@@ -1120,47 +2755,73 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:82555c295f0f9e8f340db33ab6f2f8feb6a3048fc392d4b7fc81a59b0292a37e"
+          "digest": "sha256:c594f9d407185383899063923f2f689e3f2e96db07472d3cee82864fbf0ece50"
         },
         {
           "name": "render_board",
           "title": "Render board",
-          "description": "Draws the board as text, one cell per hole with column and row numbers: each part's pins by a key letter and pin number (a1, a2...), holes under a part's body, wire ends, the holes a wire runs over without joining them, strip cuts and holes with notes. Below it, which part each key is and every wire with its ends and net. Use it to see where there's free space and how wires run before placing parts or routing more. With format \"png\", a picture of the board as the editor draws it instead, to see how it looks: parts' bodies and where they reach, labels, wire colours. To show the user the board, use show_board.",
+          "description": "Draws the board as text, one cell per hole with column and row numbers (a breadboard's as they're printed on it): each part's pins by a key letter and pin number (a1, a2...), holes under a part's body, wire ends, the holes a wire runs over without joining them, strip cuts and holes with notes. Below it, which part each key is and every wire with its ends and net. Use it to see where there's free space and how wires run before placing parts or routing more. With format \"png\", a picture of the board as the editor draws it instead, to see how it looks: parts' bodies and where they reach, labels, wire colours. With view \"schematic\", a picture of the project's schematic (set_schematic draws one). To show the user the board, use show_board.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
               "area": {
-                "description": "Only this part of the board: two opposite corner holes. The whole board when left out.",
-                "properties": {
-                  "from": {
-                    "description": "A hole, [column, row].",
-                    "items": {
-                      "maximum": 9007199254740991,
-                      "minimum": -9007199254740991,
-                      "type": "integer"
+                "anyOf": [
+                  {
+                    "properties": {
+                      "from": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            },
+                            "maxItems": 2,
+                            "minItems": 2,
+                            "type": "array"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "items": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            },
+                            "maxItems": 2,
+                            "minItems": 2,
+                            "type": "array"
+                          },
+                          {
+                            "type": "string"
+                          }
+                        ],
+                        "description": "A hole: [column, row], or a breadboard's by name, \"A:e5\"."
+                      }
                     },
-                    "maxItems": 2,
-                    "minItems": 2,
-                    "type": "array"
+                    "required": ["from", "to"],
+                    "type": "object"
                   },
-                  "to": {
-                    "description": "A hole, [column, row].",
-                    "items": {
-                      "maximum": 9007199254740991,
-                      "minimum": -9007199254740991,
-                      "type": "integer"
-                    },
-                    "maxItems": 2,
-                    "minItems": 2,
-                    "type": "array"
+                  {
+                    "type": "string"
                   }
-                },
-                "required": ["from", "to"],
-                "type": "object"
+                ],
+                "description": "Only this part of the board: two opposite corner holes, or one of several breadboards by its letter, \"B\". The whole board when left out."
               },
               "format": {
                 "description": "\"text\" (default): the board as text. \"png\": a picture of it, 50 px per hole, scaled down to fit 1000 px.",
                 "enum": ["text", "png"],
+                "type": "string"
+              },
+              "layout": {
+                "description": "Which build: \"board\", the perfboard or stripboard it's soldered on, or \"breadboard\", the solderless breadboards it's tried out on: the same parts, checked against the same circuit. Left out, the one with something on it (\"board\" with both, or neither).",
+                "enum": ["board", "breadboard"],
                 "type": "string"
               },
               "project": {
@@ -1176,16 +2837,22 @@
                     "type": "string"
                   }
                 ],
-                "description": "The whole project file (through version 8), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
               },
               "projectId": {
-                "description": "The id of a project kept here (from new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "type": "string"
+              },
+              "view": {
+                "description": "What to draw: \"board\" or \"breadboard\", as `layout` says too, or \"schematic\": the project's schematic as a PNG picture, as the editor draws it on paper (`area` and `format` don't apply).",
+                "enum": ["board", "schematic", "breadboard"],
                 "type": "string"
               }
             },
             "type": "object"
           },
           "annotations": {
+            "destructiveHint": false,
             "openWorldHint": false,
             "readOnlyHint": true
           },
@@ -1198,7 +2865,7 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:f2ccd9b7374f287a758691c9469115e46aaf02f1ff0e0f75aa757715b8f53c0a"
+          "digest": "sha256:8dbd93c3e69935eada5b36e82c9bb8f70fa38157bd5af15f88469f2adc9c691d"
         },
         {
           "name": "show_board",
@@ -1207,6 +2874,11 @@
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
+              "layout": {
+                "description": "Which build: \"board\", the perfboard or stripboard it's soldered on, or \"breadboard\", the solderless breadboards it's tried out on: the same parts, checked against the same circuit. Left out, the one with something on it (\"board\" with both, or neither).",
+                "enum": ["board", "breadboard"],
+                "type": "string"
+              },
               "name": {
                 "description": "The project's name, shown under the picture and in the editor. Defaults to the name it was given in new_project or came with from read_share_link.",
                 "type": "string"
@@ -1224,16 +2896,22 @@
                     "type": "string"
                   }
                 ],
-                "description": "The whole project file (through version 8), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
               },
               "projectId": {
-                "description": "The id of a project kept here (from new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "type": "string"
+              },
+              "view": {
+                "description": "What to show: \"board\" or \"breadboard\", as `layout` says too, or \"schematic\": the project's schematic, as the editor draws it on paper.",
+                "enum": ["board", "schematic", "breadboard"],
                 "type": "string"
               }
             },
             "type": "object"
           },
           "annotations": {
+            "destructiveHint": false,
             "openWorldHint": false,
             "readOnlyHint": true
           },
@@ -1253,17 +2931,17 @@
             },
             "ui/resourceUri": "ui://perfboard/board-view.html"
           },
-          "digest": "sha256:8e9010e60db9b180920fbcde68caa5caa72dbed8172267c7b6ef9618f138e9f8"
+          "digest": "sha256:8ba6ec98b08c8abcf01d9b46e60a547bf36ae8fbd3bd9915911ea31bce954410"
         },
         {
           "name": "validate_project",
           "title": "Validate project",
-          "description": "Checks a project file and lists every problem with where it is: entries the editor would leave out, unknown parts, pins off the board, two parts' pins or leads in one hole, overlapping parts, wires that connect nothing (a loose end, or no pins on their net), duplicate wires, a two-lead part with both leads on one net (shorted out), a wire passing over a pin or lead without ending there (so not joined to it), IC pins and two-lead parts' leads connected to nothing, supply rails shorted together (a positive supply and ground, two different voltages, a battery's two terminals; VCC with 5V or GND with AGND is one rail), polarized parts in backwards (an LED, an electrolytic capacitor or + and − pins the wrong way round on the supply rails, or a diode conducting straight across the supply), and on a stripboard, pins shorted by a strip or sitting in a cut hole. The rails are pins named like VCC, GND or 5V, battery holders' terminals, and holes noted with a rail's name (\"+9V\"). With expectNets, every connection missing from the board or extra on it is an error. Enabled saved requirements also check intended connections, missing components/pins and unused pins; unspecified pins produce an incomplete-coverage warning, not a full match. Wires crossing each other are fine (insulated jumpers) and only listed in notes. Fix all errors before making a link. A project sent whole is kept here: the reply's projectId stands for it in every other tool.",
+          "description": "Checks a project file and lists every problem with where it is: entries the editor would leave out, unknown parts, pins off the board, two parts' pins in one hole (an error, but for a part plugged into female headers, every pin in a female-header's socket; two parts' leads, a warning), overlapping parts, wires that connect nothing (a loose end, or no pins on their net), duplicate wires, a two-lead part with both leads on one net or strip (shorted out), IC pins and two-lead parts' leads connected to nothing, supply rails shorted together (a positive supply and ground, two different voltages, a battery's two terminals; VCC with 5V or GND with AGND is one rail), polarized parts in backwards (an LED, an electrolytic capacitor or + and − pins the wrong way round on the supply rails, or a diode conducting straight across the supply), and on a stripboard, pins or wire ends in a cut hole. The rails are pins named like VCC, GND or 5V, battery holders' terminals, and holes noted with a rail's name (\"+9V\"). With expectNets, every connection missing from the board or extra on it is an error (and a kept project saves them as its required connections). Without them, enabled saved requirements check intended connections, missing components/pins and unused pins; unspecified pins produce an incomplete-coverage warning, not a full match. Notes list what's worth a look but often meant: a wire passing over a pin or lead without ending there (so not joined to it), a strip joining a chip's own pins, and wires crossing each other (fine: insulated jumpers). The editor shows people the same problems at the same levels. Fix all errors before making a link. A project sent whole is kept here: the reply's projectId stands for it in every other tool.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {
               "expectNets": {
-                "description": "The nets the board should make: each a list of pins written REF.pin, e.g. [[\"U1.8\", \"U1.4\", \"R1.1\", \"J1.1\"], [\"U1.2\", \"U1.6\", \"C1.+\"]]. A pin can also be named by its label (\"U1.VCC\", \"D1.K\") or as get_nets writes it (\"U1.8 VCC\"). List every net of two or more pins: a pin in none of them should connect to nothing. With a projectId it's remembered for that project, so later checks use it too; [] forgets it.",
+                "description": "The nets the board should make: each a list of pins written REF.pin, e.g. [[\"U1.8\", \"U1.4\", \"R1.1\", \"J1.1\"], [\"U1.2\", \"U1.6\", \"C1.+\"]]. A pin can also be named by its label (\"U1.VCC\", \"D1.K\") or as get_nets writes it (\"U1.8 VCC\"). List every net of two or more pins: a pin in none of them should connect to nothing. With a projectId it's remembered for that project, so later checks use it too, and saved in it as its required connections, which the editor shows the user (replacing any saved before; not in a project with a schematic, whose connections are its required ones); [] forgets it and takes them out.",
                 "items": {
                   "items": {
                     "type": "string"
@@ -1271,6 +2949,11 @@
                   "type": "array"
                 },
                 "type": "array"
+              },
+              "layout": {
+                "description": "Which build: \"board\", the perfboard or stripboard it's soldered on, or \"breadboard\", the solderless breadboards it's tried out on: the same parts, checked against the same circuit. Left out, the one with something on it (\"board\" with both, or neither).",
+                "enum": ["board", "breadboard"],
+                "type": "string"
               },
               "project": {
                 "anyOf": [
@@ -1285,10 +2968,10 @@
                     "type": "string"
                   }
                 ],
-                "description": "The whole project file (through version 8), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
+                "description": "The whole project file (any version), or its JSON text (see perfboard://docs/project-file). Give this or projectId. Preserve instanceId and optional requirements fields."
               },
               "projectId": {
-                "description": "The id of a project kept here (from new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
+                "description": "The id of a project kept here (from create_circuit, new_project, validate_project, edit_project or read_share_link), instead of sending the whole project.",
                 "type": "string"
               }
             },
@@ -1308,7 +2991,7 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:5647ee288e2392321af152d767628af1d3d92a626981ec7fa7a337242b9d0143"
+          "digest": "sha256:b3bedc89746259029aece38d6a8a2d45424824e4c9175dafc82c077336c3970e"
         }
       ],
       "resources": [
@@ -1328,10 +3011,10 @@
         {
           "uri": "perfboard://examples/555-led-blinker",
           "name": "example-555-led-blinker",
-          "title": "555 LED blinker (perfboard)",
-          "description": "An NE555 astable flashing an LED about once a second from a 9 V battery, on a perfboard laid out as a model board: a screw terminal with a reverse-polarity diode and a bulk capacitor, bare-wire supply rails (solder paths) along the top and bottom, a decoupling capacitor right across the chip's supply pins, the timing parts in a column, a red jumper for reset and a link under the chip on the solder side. new_project with example \"555-led-blinker\" starts a project from it.",
+          "title": "555 LED blinker (perfboard and breadboard)",
+          "description": "An NE555 astable flashing an LED about once a second from a 9 V battery, on a perfboard laid out as a model board: a screw terminal with a reverse-polarity diode and a bulk capacitor, bare-wire supply rails (solder paths) along the top and bottom, a decoupling capacitor right across the chip's supply pins, the timing parts in a column, a red jumper for reset and a link under the chip on the solder side. The same project includes the schematic and a wired 400-hole breadboard. new_project with example \"555-led-blinker\" starts a project from it.",
           "mimeType": "application/json",
-          "digest": "sha256:331771356ef451e194f3dca2d067a67c9bb63c005cde51fc1e9be48dd6507597"
+          "digest": "sha256:8a968c085b569cc893646770b9473587d999433440a9814a6703687259475bb7"
         },
         {
           "uri": "perfboard://examples/555-led-blinker-stripboard",
@@ -1345,9 +3028,9 @@
           "uri": "perfboard://docs/guide",
           "name": "guide",
           "title": "Guide",
-          "description": "How to design a board with these tools, step by step, and the rules: what can share a hole, how wires and strips connect.",
+          "description": "Create and edit a schematic, lay out the board and learn what can share a hole and how wires and strips connect.",
           "mimeType": "text/markdown",
-          "digest": "sha256:cac1949bbcf06906fbd8ddb0b52b910fc9ae53857ece972308d96ffb374c0c4e"
+          "digest": "sha256:db2caf8bb7cbdbf4117b18c117bd1e61709a77b9bf48f28a1b842b23e26f868f"
         },
         {
           "uri": "perfboard://parts",
@@ -1361,9 +3044,9 @@
           "uri": "perfboard://docs/project-file",
           "name": "project-file-format",
           "title": "Project file format",
-          "description": "The project file format (version 8), including component identities and optional circuit requirements, as TypeScript types.",
+          "description": "Project files through version 15, including component identities, circuit requirements and schematics, as TypeScript types.",
           "mimeType": "text/plain",
-          "digest": "sha256:39ae3d2c0acb395ebc7c48a3656ed5401cfe7e39727c2c276781b3cf15be190c"
+          "digest": "sha256:516be60f138e869454166b09bffeec455cbc102a7a85479b863ee2cd31606004"
         },
         {
           "uri": "perfboard://docs/share-links",
@@ -1374,7 +3057,7 @@
           "digest": "sha256:4eda48ea17def976d5fd87a62e605bd46e2d0e17716ac2fcca6893c26d6e3e23"
         }
       ],
-      "digest": "sha256:c9fe85c6f2fb758d3088d2539c183ffd645c31cf2561c48e125993775c1cb172"
+      "digest": "sha256:5c8cfc3b1e663ee01513f401cd1414163ea41c6c51edeb7044b29b56646c59ec"
     }
   }
 }

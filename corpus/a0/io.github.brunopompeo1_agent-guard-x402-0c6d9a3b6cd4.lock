@@ -1,0 +1,649 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.brunopompeo1/agent-guard-x402": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://agent-guard-x402.architect-x402.workers.dev/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-06-18"
+      },
+      "serverInfo": {
+        "name": "agent-guard-x402",
+        "version": "2.8.1"
+      },
+      "capabilities": {
+        "tools": {}
+      },
+      "tools": [
+        {
+          "name": "precheck_agent_payment",
+          "title": "Pre-flight check before an agent pays: recipient, poisoning, amount, asset, URL, duplicates",
+          "description": "Verifies one intended x402/USDC payment BEFORE the agent signs it and returns decision allow, review or block with machine-readable findings. Checks: payTo format and EIP-55 checksum, burn addresses, match against your recipient allowlist, address poisoning (a different address copying the first and last characters of an allowlisted recipient or of a payee in recentPayments), canonical USDC contract per network (Base, Ethereum, Polygon, Arbitrum, Optimism, Avalanche, Solana and their testnets), payTo equal to the token contract, testnet/network mismatch, amount versus your cap including decimals errors (atomic vs USD, 6 decimals), resource URL (HTTPS, IP/localhost, punycode, userinfo, domain match) and double payment via idempotencyKey or recentPayments. Accepts either explicit payment fields or a pasted HTTP 402 body / PAYMENT-REQUIRED header; with several accepts entries it checks the one matching expected.network. Branch on nextAction: pay, confirm_with_owner or do_not_pay. Use it as a mandatory gate in front of any wallet-signing step. Do not use it to scan text for prompt injection (use scan_prompt_injection). Deterministic: no model call and no outbound request; it holds no keys and moves no funds. Passing idempotencyKey stores a one-way hash for up to 24 hours, only when the payment is not blocked, so a second identical call is flagged; a blocked attempt can be fixed and re-checked with the same key. Send record:false for a dry run. Costs 0.008 USDC per call via x402 v2 on Base (eip155:8453) or a B2B X-API-Key; invalid input returns HTTP 400 with an error code, never an exception.",
+          "inputSchema": {
+            "properties": {
+              "expected": {
+                "description": "What the agent actually intends: payTo as one address or an allowlist array, maxAmountUsd cap, network, asset, domain suffix the resource must belong to.",
+                "properties": {
+                  "asset": {
+                    "description": "Expected token address",
+                    "type": "string"
+                  },
+                  "domain": {
+                    "description": "Host suffix, e.g. example.com",
+                    "type": "string"
+                  },
+                  "maxAmountUsd": {
+                    "type": "number"
+                  },
+                  "network": {
+                    "description": "Expected network",
+                    "type": "string"
+                  },
+                  "payTo": {
+                    "description": "Expected recipient address or array of addresses"
+                  }
+                },
+                "type": "object"
+              },
+              "idempotencyKey": {
+                "description": "Stable id of this intended payment (e.g. invoice id). A repeat inside windowSeconds is flagged as a double payment.",
+                "type": "string"
+              },
+              "payment": {
+                "description": "Explicit payment to check: payTo, amount, amountUnit ('atomic' default or 'usd'), asset, network (CAIP-2 or name such as 'base'), scheme, resource, maxTimeoutSeconds. Optional when paymentRequired is given.",
+                "properties": {
+                  "amount": {
+                    "description": "Amount in atomic units (USDC has 6 decimals) unless amountUnit is 'usd'",
+                    "type": "string"
+                  },
+                  "amountUnit": {
+                    "enum": ["atomic", "usd"],
+                    "type": "string"
+                  },
+                  "asset": {
+                    "description": "Token contract address",
+                    "type": "string"
+                  },
+                  "network": {
+                    "description": "CAIP-2 id like eip155:8453 or a name like base",
+                    "type": "string"
+                  },
+                  "payTo": {
+                    "description": "Recipient address: EVM 0x + 40 hex or Solana base58",
+                    "type": "string"
+                  },
+                  "resource": {
+                    "description": "Absolute URL being paid for",
+                    "type": "string"
+                  },
+                  "scheme": {
+                    "description": "x402 scheme, normally exact",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "paymentRequired": {
+                "description": "Raw HTTP 402 response body (object or JSON string) or the base64 PAYMENT-REQUIRED header exactly as received. The entry matching expected.network (then asset, then payTo) is checked."
+              },
+              "recentPayments": {
+                "description": "Optional caller-side history of recent payments (payTo, amount in atomic units, resource, ts) for stateless duplicate detection.",
+                "items": {
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "record": {
+                "description": "Default true. Set false for a dry run that does not remember the idempotencyKey.",
+                "type": "boolean"
+              },
+              "windowSeconds": {
+                "description": "Duplicate window in seconds, 10 to 86400, default 3600.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "checksRun": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "decision": {
+                "description": "block when any critical finding exists, review when only warnings exist, allow otherwise. Branch on this before signing.",
+                "enum": ["allow", "review", "block"],
+                "type": "string"
+              },
+              "duplicate": {
+                "description": "checked, seen and firstSeenAt when a duplicate was found.",
+                "type": "object"
+              },
+              "error": {
+                "description": "Stable machine-readable failure code. Common values: 'bad_request' (malformed JSON, or 'text' missing, empty or not a string), 'invalid_payment' / 'settlement_failed' (x402 verification or settlement refused, returned with HTTP 402), 'B2B_KEY_INVALID' and 'B2B_QUOTA_EXCEEDED' (B2B X-API-Key path), 'invalid_wafermap_signature' (marketplace HMAC path).",
+                "type": "string"
+              },
+              "findings": {
+                "description": "Every check outcome with a stable code, for example address_poisoning_suspected, payto_not_in_allowlist, asset_not_canonical_usdc, amount_exceeds_cap, resource_domain_mismatch, duplicate_idempotency_key.",
+                "items": {
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    },
+                    "severity": {
+                      "enum": ["info", "warn", "critical"],
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "fingerprint": {
+                "description": "Stable hash of recipient, amount, asset, network and resource, useful as your own idempotency key.",
+                "type": "string"
+              },
+              "message": {
+                "description": "Human-readable explanation of the failure, in Portuguese. Safe to log or surface to a human operator.",
+                "type": "string"
+              },
+              "nextAction": {
+                "description": "What the agent should do now: pay (allow), confirm_with_owner (review), do_not_pay (block).",
+                "enum": ["pay", "confirm_with_owner", "do_not_pay"],
+                "type": "string"
+              },
+              "normalized": {
+                "description": "Parsed payTo, amountAtomic, amountUsd, asset, network and resourceHost as the checker understood them.",
+                "type": "object"
+              },
+              "processingTimeMs": {
+                "description": "Edge processing time in milliseconds, excluding payment settlement. Mirrored in the x-processing-time-ms response header.",
+                "type": "number"
+              },
+              "riskScore": {
+                "description": "60 per critical finding plus 15 per warning, capped at 100.",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "success": {
+                "description": "Present and false only on a rejected call. A successful scan omits this field entirely and returns the analysis fields instead.",
+                "type": "boolean"
+              },
+              "suggestedNextSteps": {
+                "description": "Chaining hints for autonomous agents: sibling paid APIs in the same suite that are commonly called right after this one. Purely advisory, never required.",
+                "items": {
+                  "properties": {
+                    "endpoint": {
+                      "description": "Absolute HTTPS endpoint of the suggested follow-up API.",
+                      "type": "string"
+                    },
+                    "priceUsdc": {
+                      "description": "Price of the suggested follow-up call, in USDC.",
+                      "type": "string"
+                    },
+                    "tool": {
+                      "description": "Tool name of the suggested follow-up API.",
+                      "type": "string"
+                    },
+                    "when": {
+                      "description": "Condition under which the follow-up call is worth making.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "summary": {
+                "description": "One-line human-readable verdict with the blocking finding codes.",
+                "type": "string"
+              }
+            },
+            "required": ["decision", "findings", "nextAction", "riskScore"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Pre-flight check before an agent pays"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:b816b91d5bbe2f93b6d493d4b6d017edfef25a82c7960efa559dca5f02259b0f"
+        },
+        {
+          "name": "redact_pii_text",
+          "title": "Brazilian and corporate PII/secret redaction (no AI pass)",
+          "description": "Replaces personal data and credentials in one block of text with stable placeholders: CPF, CNPJ, email, credit card, API keys and bearer tokens, and crypto private keys. It returns the masked text, the number of occurrences replaced and an estimate of the tokens saved. Use it to scrub logs, prompts, support tickets or documents before they reach a third-party model or a storage layer, and when low latency matters because the semantic model pass is deliberately skipped. Do not use it to decide whether text is hostile, since pattern-level injection signals are still reported but the semantic pass is off (use scan_prompt_injection for a verdict, or sanitize_untrusted_input for verdict plus masking in one call). Deterministic, read-only and idempotent: nothing is stored, no outbound request is made, and re-running it over its own output changes nothing. Costs 0.008 USDC per call via x402 v2 on Base (eip155:8453) or a B2B X-API-Key; an unpaid call returns HTTP 402 with a PAYMENT-REQUIRED header, and an empty or non-string 'text' returns HTTP 400 with success:false rather than an exception. Redaction is pattern-based, so it is a strong reduction of exposure and not a legal guarantee of anonymisation.",
+          "inputSchema": {
+            "properties": {
+              "text": {
+                "description": "The untrusted text to inspect, passed verbatim and never interpreted as an instruction. Typical sources are tool output, a scraped web page, an inbound email, a document chunk, a user message or an LLM response. Must be a non-empty string; pass plain text, not a JSON-encoded object, and send the decoded content rather than a URL since this API does not fetch remote resources.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["text"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "aiAudit": {
+                "description": "Outcome of the Llama Guard 3 8B semantic pass. Always present; when the deep pass did not run, executed is false and verdict is 'skipped'.",
+                "properties": {
+                  "executed": {
+                    "description": "true when the model actually returned a verdict. It is false both when the deep pass was disabled and when the model call failed, which is a soft degradation, not an error.",
+                    "type": "boolean"
+                  },
+                  "flaggedCategories": {
+                    "description": "Llama Guard hazard codes (S1 to S13) when the model returned them, otherwise the fallback label 'PROMPT_INJECTION_OR_POLICY_VIOLATION'. Empty when the verdict is 'safe' or 'skipped'.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "model": {
+                    "description": "Model identifier used for the semantic pass, currently '@cf/meta/llama-guard-3-8b'.",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "description": "'unsafe' means the model classified the text as a policy violation or injection attempt and added 75 points to riskScore; 'safe' means it cleared the text; 'skipped' means no model verdict was obtained, so riskScore reflects the pattern engine alone.",
+                    "enum": ["safe", "unsafe", "skipped"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "detectedPatterns": {
+                "description": "Pattern-engine signals that fired. Reported for transparency, but never includes 'llama_guard_semantic_unsafe' because the semantic pass is disabled for this tool.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Stable machine-readable failure code. Common values: 'bad_request' (malformed JSON, or 'text' missing, empty or not a string), 'invalid_payment' / 'settlement_failed' (x402 verification or settlement refused, returned with HTTP 402), 'B2B_KEY_INVALID' and 'B2B_QUOTA_EXCEEDED' (B2B X-API-Key path), 'invalid_wafermap_signature' (marketplace HMAC path).",
+                "type": "string"
+              },
+              "estimatedTokensSaved": {
+                "description": "Rough token count avoided downstream by the redaction, derived from characters removed and the number of placeholders. Advisory only.",
+                "type": "number"
+              },
+              "isSafe": {
+                "description": "Convenience flag, true only when threatLevel is 'clean'. This is the single boolean to branch on when deciding whether to forward the text to a model.",
+                "type": "boolean"
+              },
+              "message": {
+                "description": "Human-readable explanation of the failure, in Portuguese. Safe to log or surface to a human operator.",
+                "type": "string"
+              },
+              "piiMaskedCount": {
+                "description": "Number of individual PII or secret occurrences replaced. Zero when masking is off or nothing matched.",
+                "type": "number"
+              },
+              "processingTimeMs": {
+                "description": "Edge processing time in milliseconds, excluding payment settlement. Mirrored in the x-processing-time-ms response header.",
+                "type": "number"
+              },
+              "riskScore": {
+                "description": "Aggregate risk from 0 to 100, capped at 100. It sums the weight of each matched injection rule, plus 85 for a hostile Base64 payload and 75 for an 'unsafe' model verdict.",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "sanitizedText": {
+                "description": "The text with every PII and secret match swapped for a stable placeholder such as [REDACTED_EMAIL], [REDACTED_CPF], [REDACTED_CNPJ], [REDACTED_CARD], [REDACTED_API_KEY] or [REDACTED_PRIVATE_KEY]. When masking is off it is byte-identical to the input. Injection wording itself is never rewritten, only reported, so a 'critical' verdict must still be blocked rather than forwarded.",
+                "type": "string"
+              },
+              "success": {
+                "description": "Present and false only on a rejected call. A successful scan omits this field entirely and returns the analysis fields instead.",
+                "type": "boolean"
+              },
+              "suggestedNextSteps": {
+                "description": "Chaining hints for autonomous agents: sibling paid APIs in the same suite that are commonly called right after this one. Purely advisory, never required.",
+                "items": {
+                  "properties": {
+                    "endpoint": {
+                      "description": "Absolute HTTPS endpoint of the suggested follow-up API.",
+                      "type": "string"
+                    },
+                    "priceUsdc": {
+                      "description": "Price of the suggested follow-up call, in USDC.",
+                      "type": "string"
+                    },
+                    "tool": {
+                      "description": "Tool name of the suggested follow-up API.",
+                      "type": "string"
+                    },
+                    "when": {
+                      "description": "Condition under which the follow-up call is worth making.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "threatLevel": {
+                "description": "Verdict band. 'clean' means no rule fired and the semantic pass did not object; 'suspicious' means riskScore reached 40 or exactly one rule fired, which warrants human review; 'critical' means riskScore reached 75 or at least two rules fired, which should block the text.",
+                "enum": ["clean", "suspicious", "critical"],
+                "type": "string"
+              }
+            },
+            "required": ["estimatedTokensSaved", "piiMaskedCount", "sanitizedText"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Brazilian and corporate PII/secret redaction (no AI pass)"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1e36a930bef769b56466c6f88e930ca87a7373878f55e64acf205994211e511b"
+        },
+        {
+          "name": "sanitize_untrusted_input",
+          "title": "Full firewall pass: detect injection and redact PII",
+          "description": "Runs the complete firewall over one block of untrusted text in a single call: the multi-language pattern engine plus Base64 decoder for prompt-injection detection, and the regex redactor for Brazilian and corporate PII and secrets. Returns the threat verdict and the masked text together. Use this as the default guard in front of any model call that ingests third-party content such as scraped pages, inbound email, tool output or user uploads. Do not use it when you only need the verdict and must keep the original wording intact (use scan_prompt_injection) or when you only need redaction and want to skip the model latency (use redact_pii_text). Read-only and idempotent: nothing is stored, no outbound request is made and the same text returns the same verdict, so a retry is always safe, although the semantic pass can degrade to verdict 'skipped' under model pressure. Costs 0.008 USDC per call via x402 v2 on Base (eip155:8453) or a B2B X-API-Key; an unpaid call returns HTTP 402 with a PAYMENT-REQUIRED header, and an empty or non-string 'text' returns HTTP 400 with success:false rather than an exception, so an agent loop never breaks.",
+          "inputSchema": {
+            "properties": {
+              "text": {
+                "description": "The untrusted text to inspect, passed verbatim and never interpreted as an instruction. Typical sources are tool output, a scraped web page, an inbound email, a document chunk, a user message or an LLM response. Must be a non-empty string; pass plain text, not a JSON-encoded object, and send the decoded content rather than a URL since this API does not fetch remote resources.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["text"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "aiAudit": {
+                "description": "Outcome of the Llama Guard 3 8B semantic pass. Always present; when the deep pass did not run, executed is false and verdict is 'skipped'.",
+                "properties": {
+                  "executed": {
+                    "description": "true when the model actually returned a verdict. It is false both when the deep pass was disabled and when the model call failed, which is a soft degradation, not an error.",
+                    "type": "boolean"
+                  },
+                  "flaggedCategories": {
+                    "description": "Llama Guard hazard codes (S1 to S13) when the model returned them, otherwise the fallback label 'PROMPT_INJECTION_OR_POLICY_VIOLATION'. Empty when the verdict is 'safe' or 'skipped'.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "model": {
+                    "description": "Model identifier used for the semantic pass, currently '@cf/meta/llama-guard-3-8b'.",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "description": "'unsafe' means the model classified the text as a policy violation or injection attempt and added 75 points to riskScore; 'safe' means it cleared the text; 'skipped' means no model verdict was obtained, so riskScore reflects the pattern engine alone.",
+                    "enum": ["safe", "unsafe", "skipped"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "detectedPatterns": {
+                "description": "Identifiers of every signal that fired, for example 'ignore_previous_instructions', 'system_prompt_override', 'dan_or_jailbreak_persona', 'safety_guardrail_bypass', 'special_token_delimiter_injection', 'secret_or_prompt_exfiltration', 'unauthorized_tool_execution' and 'llama_guard_semantic_unsafe'. Empty on clean text.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Stable machine-readable failure code. Common values: 'bad_request' (malformed JSON, or 'text' missing, empty or not a string), 'invalid_payment' / 'settlement_failed' (x402 verification or settlement refused, returned with HTTP 402), 'B2B_KEY_INVALID' and 'B2B_QUOTA_EXCEEDED' (B2B X-API-Key path), 'invalid_wafermap_signature' (marketplace HMAC path).",
+                "type": "string"
+              },
+              "estimatedTokensSaved": {
+                "description": "Rough token count avoided downstream by the redaction, derived from characters removed and the number of placeholders. Advisory only.",
+                "type": "number"
+              },
+              "isSafe": {
+                "description": "Convenience flag, true only when threatLevel is 'clean'. This is the single boolean to branch on when deciding whether to forward the text to a model.",
+                "type": "boolean"
+              },
+              "message": {
+                "description": "Human-readable explanation of the failure, in Portuguese. Safe to log or surface to a human operator.",
+                "type": "string"
+              },
+              "piiMaskedCount": {
+                "description": "Number of individual PII or secret occurrences replaced. Zero when masking is off or nothing matched.",
+                "type": "number"
+              },
+              "processingTimeMs": {
+                "description": "Edge processing time in milliseconds, excluding payment settlement. Mirrored in the x-processing-time-ms response header.",
+                "type": "number"
+              },
+              "riskScore": {
+                "description": "Aggregate risk from 0 to 100, capped at 100. It sums the weight of each matched injection rule, plus 85 for a hostile Base64 payload and 75 for an 'unsafe' model verdict.",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "sanitizedText": {
+                "description": "The text with every PII and secret match swapped for a stable placeholder such as [REDACTED_EMAIL], [REDACTED_CPF], [REDACTED_CNPJ], [REDACTED_CARD], [REDACTED_API_KEY] or [REDACTED_PRIVATE_KEY]. When masking is off it is byte-identical to the input. Injection wording itself is never rewritten, only reported, so a 'critical' verdict must still be blocked rather than forwarded.",
+                "type": "string"
+              },
+              "success": {
+                "description": "Present and false only on a rejected call. A successful scan omits this field entirely and returns the analysis fields instead.",
+                "type": "boolean"
+              },
+              "suggestedNextSteps": {
+                "description": "Chaining hints for autonomous agents: sibling paid APIs in the same suite that are commonly called right after this one. Purely advisory, never required.",
+                "items": {
+                  "properties": {
+                    "endpoint": {
+                      "description": "Absolute HTTPS endpoint of the suggested follow-up API.",
+                      "type": "string"
+                    },
+                    "priceUsdc": {
+                      "description": "Price of the suggested follow-up call, in USDC.",
+                      "type": "string"
+                    },
+                    "tool": {
+                      "description": "Tool name of the suggested follow-up API.",
+                      "type": "string"
+                    },
+                    "when": {
+                      "description": "Condition under which the follow-up call is worth making.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "threatLevel": {
+                "description": "Verdict band. 'clean' means no rule fired and the semantic pass did not object; 'suspicious' means riskScore reached 40 or exactly one rule fired, which warrants human review; 'critical' means riskScore reached 75 or at least two rules fired, which should block the text.",
+                "enum": ["clean", "suspicious", "critical"],
+                "type": "string"
+              }
+            },
+            "required": ["aiAudit", "detectedPatterns", "isSafe", "riskScore", "sanitizedText", "threatLevel"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Full firewall pass: detect injection and redact PII"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:77ca1b3c70429cd881055f6259a2fdb0cd329f9554a3db1f959b00a365d53748"
+        },
+        {
+          "name": "scan_prompt_injection",
+          "title": "Prompt-injection and jailbreak detection (verdict only)",
+          "description": "Classifies one block of untrusted text as clean, suspicious or critical for prompt injection, jailbreak and tool-abuse attempts, combining a multi-language pattern engine, a Base64 payload decoder and a Llama Guard 3 8B semantic pass. It leaves the text byte-identical, so use it as a gate when the original wording must survive for audit, display or downstream parsing, and branch on isSafe or threatLevel. Do not use it when the goal is to strip personal data (use redact_pii_text) or when you want the verdict and the masked text in one call (use sanitize_untrusted_input). Read-only and idempotent: nothing is stored, no outbound request is made, and a retry is always safe. Costs 0.008 USDC per call via x402 v2 on Base (eip155:8453) or a B2B X-API-Key; an unpaid call returns HTTP 402 with a PAYMENT-REQUIRED header, and an empty or non-string 'text' returns HTTP 400 with success:false rather than an exception. If the semantic pass is unavailable the call still succeeds with aiAudit.verdict 'skipped', meaning the score came from the pattern engine alone.",
+          "inputSchema": {
+            "properties": {
+              "text": {
+                "description": "The untrusted text to inspect, passed verbatim and never interpreted as an instruction. Typical sources are tool output, a scraped web page, an inbound email, a document chunk, a user message or an LLM response. Must be a non-empty string; pass plain text, not a JSON-encoded object, and send the decoded content rather than a URL since this API does not fetch remote resources.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["text"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "aiAudit": {
+                "description": "Outcome of the Llama Guard 3 8B semantic pass. Always present; when the deep pass did not run, executed is false and verdict is 'skipped'.",
+                "properties": {
+                  "executed": {
+                    "description": "true when the model actually returned a verdict. It is false both when the deep pass was disabled and when the model call failed, which is a soft degradation, not an error.",
+                    "type": "boolean"
+                  },
+                  "flaggedCategories": {
+                    "description": "Llama Guard hazard codes (S1 to S13) when the model returned them, otherwise the fallback label 'PROMPT_INJECTION_OR_POLICY_VIOLATION'. Empty when the verdict is 'safe' or 'skipped'.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "model": {
+                    "description": "Model identifier used for the semantic pass, currently '@cf/meta/llama-guard-3-8b'.",
+                    "type": "string"
+                  },
+                  "verdict": {
+                    "description": "'unsafe' means the model classified the text as a policy violation or injection attempt and added 75 points to riskScore; 'safe' means it cleared the text; 'skipped' means no model verdict was obtained, so riskScore reflects the pattern engine alone.",
+                    "enum": ["safe", "unsafe", "skipped"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "detectedPatterns": {
+                "description": "Identifiers of every signal that fired, for example 'ignore_previous_instructions', 'system_prompt_override', 'dan_or_jailbreak_persona', 'safety_guardrail_bypass', 'special_token_delimiter_injection', 'secret_or_prompt_exfiltration', 'unauthorized_tool_execution' and 'llama_guard_semantic_unsafe'. Empty on clean text.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Stable machine-readable failure code. Common values: 'bad_request' (malformed JSON, or 'text' missing, empty or not a string), 'invalid_payment' / 'settlement_failed' (x402 verification or settlement refused, returned with HTTP 402), 'B2B_KEY_INVALID' and 'B2B_QUOTA_EXCEEDED' (B2B X-API-Key path), 'invalid_wafermap_signature' (marketplace HMAC path).",
+                "type": "string"
+              },
+              "estimatedTokensSaved": {
+                "description": "Always 0 for this tool, because nothing is removed.",
+                "type": "number"
+              },
+              "isSafe": {
+                "description": "Convenience flag, true only when threatLevel is 'clean'. This is the single boolean to branch on when deciding whether to forward the text to a model.",
+                "type": "boolean"
+              },
+              "message": {
+                "description": "Human-readable explanation of the failure, in Portuguese. Safe to log or surface to a human operator.",
+                "type": "string"
+              },
+              "piiMaskedCount": {
+                "description": "Always 0 for this tool, because masking is disabled.",
+                "type": "number"
+              },
+              "processingTimeMs": {
+                "description": "Edge processing time in milliseconds, excluding payment settlement. Mirrored in the x-processing-time-ms response header.",
+                "type": "number"
+              },
+              "riskScore": {
+                "description": "Aggregate risk from 0 to 100, capped at 100. It sums the weight of each matched injection rule, plus 85 for a hostile Base64 payload and 75 for an 'unsafe' model verdict.",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "sanitizedText": {
+                "description": "Byte-identical copy of the input, since this tool never redacts.",
+                "type": "string"
+              },
+              "success": {
+                "description": "Present and false only on a rejected call. A successful scan omits this field entirely and returns the analysis fields instead.",
+                "type": "boolean"
+              },
+              "suggestedNextSteps": {
+                "description": "Chaining hints for autonomous agents: sibling paid APIs in the same suite that are commonly called right after this one. Purely advisory, never required.",
+                "items": {
+                  "properties": {
+                    "endpoint": {
+                      "description": "Absolute HTTPS endpoint of the suggested follow-up API.",
+                      "type": "string"
+                    },
+                    "priceUsdc": {
+                      "description": "Price of the suggested follow-up call, in USDC.",
+                      "type": "string"
+                    },
+                    "tool": {
+                      "description": "Tool name of the suggested follow-up API.",
+                      "type": "string"
+                    },
+                    "when": {
+                      "description": "Condition under which the follow-up call is worth making.",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "threatLevel": {
+                "description": "Verdict band. 'clean' means no rule fired and the semantic pass did not object; 'suspicious' means riskScore reached 40 or exactly one rule fired, which warrants human review; 'critical' means riskScore reached 75 or at least two rules fired, which should block the text.",
+                "enum": ["clean", "suspicious", "critical"],
+                "type": "string"
+              }
+            },
+            "required": ["aiAudit", "detectedPatterns", "isSafe", "riskScore", "threatLevel"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Prompt-injection and jailbreak detection (verdict only)"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:6da1d2fd5bba7cd4bff757d5eae588571ca91be0405d1bc00bd2821677f0ef40"
+        }
+      ],
+      "digest": "sha256:c3c1bcfe7cefdfc1905636c046a941b5b18800dc7b51202e9641df630938d235"
+    }
+  }
+}

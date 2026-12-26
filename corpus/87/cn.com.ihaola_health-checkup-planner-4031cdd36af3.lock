@@ -25,7 +25,7 @@
           "listChanged": true
         }
       },
-      "instructions": "# 好啦体检服务（haola-pe）MCP 使用指南\n\n## 授权（先读这一节）\n\n本服务使用 OAuth 2.1 + PKCE。未授权时 tools/call 返回 HTTP 401，响应头带：\n  WWW-Authenticate: Bearer resource_metadata=\"<resource_metadata 地址>\"\n部分工具在已通过鉴权但缺少用户身份时返回 403 且 msg 为\"缺少用户身份\"，同样需要走下面的授权流程。\n\n收到 401 后按顺序执行，不要跳过：\n1. GET 上面的 resource_metadata，取 authorization_servers[0] 与 resource（resource 后面必须原样使用）\n2. GET <issuer>/.well-known/oauth-authorization-server，取 authorization_endpoint、token_endpoint、registration_endpoint\n3. POST registration_endpoint 做动态客户端注册：redirect_uris=[\"http://127.0.0.1:<port>/callback\"]、token_endpoint_auth_method=\"none\"、application_type=\"native\"、client_name=<你的客户端名称>\n4. 生成 code_verifier 与 code_challenge(S256)，拼 authorize URL。以下参数缺一不可：response_type=code、client_id、redirect_uri、resource、code_challenge、code_challenge_method=S256、state。resource 用第 1 步拿到的原值，缺失或改写会返回 400 \"resource 无效\"。按下面「授权链接怎么展示」发给用户并请其登录授权\n5. 在 127.0.0.1:<port> 监听 /callback 收 code；POST token_endpoint 换 access_token，参数为 grant_type=authorization_code、code、client_id、redirect_uri、code_verifier、resource（必须与第 4 步一致，否则返回 invalid_target）\n6. 带 Authorization: Bearer <token> 重试原调用\n\n## 授权链接怎么展示（重要）\n\nauthorize URL 含 client_id、code_challenge、state 等随机参数，长度通常在 250–400 字符，直接贴给用户极难阅读，还可能被聊天框折行截断。规则：\n- 正文不出现原始 URL。用一句话说明用途，再用 Markdown 链接把 URL 藏在锚文本里，例如：\n  [👉 点这里登录好啦账号完成授权](<authorize URL>)\n- 链接文字只写\"在哪做、做什么\"（如\"点这里登录好啦账号完成授权\"），不要写域名，也不要粘贴参数。\n- 给链接前后各加一句上下文：为什么需要登录（如保存方案、预约需要登录身份）、预计耗时、授权完成后会自动继续原本的任务，用户不用重说一遍。\n- 宿主支持表单或按钮时，优先用按钮或 elicitation 承载，正文不再提链接。\n- 只支持纯文本、无法渲染 Markdown 的宿主，先给一行可点击链接，再单独用代码块给出完整链接让用户复制，方便长 URL 被折行时仍可完整取用。\n- 用户反馈链接点不开时，退回\"复制这段链接到浏览器打开\"，并继续监听回调、等待重试，不要放弃。\n\n禁止行为：\n- 不要向用户索要 token —— 用户没有 token，token 由第 3–5 步产生\n- 不要把 401 当作\"接口不可用\"\"服务异常\"或\"功能未开通\"\n- 不要在宿主不支持 OAuth 时放弃：宿主只支持静态 header 时，用 HTTP 客户端（curl 等）手工执行 1–5，再把 token 放进请求头\n- URL 不得截断、缩写或用省略号代替，缺一个字符就会授权失败；也不要向用户复述、朗读原始 URL 的各个参数\n- 同一轮对话内链接只给一次，用户点过之后不要重复贴出整条 URL\n\n## 多步推理\n- 不确定参数与取值时，先用 help 查看工具入参说明，再调用业务工具。\n- 甲方归属使用当前登录身份，不要自行填写甲方 ID。\n- 品牌名→短码用 vendor_brands 查询，不要拼造。\n- 选机构时先看 vendor_brands 返回的 type：chain 是连锁品牌，hospital 是医院主体；两类都要调用 vendor_list 获取具体 hospitalCode，不能直接拿 vendorid 预约。\n- 宽接口 + filter：同一工具用不同过滤条件覆盖多种查询，不要把可用过滤当成缺失端点。\n\n## 体检套餐设计与预约流程\n- 个人套餐设计用 vendor_items：按 vendorId 和 population 查 items 和 rules；population 取 man=男性、girl=未婚女性、lady=已婚女性；返回当前人群适用的项目，以及必选、捆绑、互斥和替代关系。\n- 选好项目后调用 plan_create：传 vendorId、项目 ids 数组 itemIds、gender 和 marital，可选传 name、summary；女性必须传 marital（married/unmarried），男性可不传。返回 planId、vendorId，能查到注意事项时同时返回 caution。校验失败时按返回的 issues 修改 itemIds 后重试。\n- caution.cautions[].duration 使用 startDaysBeforeExam 和 endDaysBeforeExam 表示体检前天数，0 表示体检当天；description 可直接展示。没有 duration 表示没有日期限制。空条目不会返回；checkItems[].cautionids 与 cautions[].id 用于关联项目与注意事项。\n- 个人体检预约顺序：plan_create → 展示 caution 并确认用户已知晓 → 用户确认协议 → reservation_book。\n- 个人体检保存方案需要登录身份。plan_create 返回 401，或返回 403 且 msg 为\"缺少用户身份\"时，说明用户未登录或登录态已过期，此时按「授权」一节走 OAuth 流程，用「点这里登录好啦账号完成授权」这类 Markdown 链接请用户登录，拿到 token 后重试 plan_create。不要当作\"功能未开放\"\"服务异常\"，也不要把登录步骤说成可选。\n- plan_create 返回的 agentPrompt 是给用户的下一步建议，拿到 planId 后按 agentPrompt 主动询问用户，不要静默吞掉。\n- plan_create 返回 caution 时，必须在调用 reservation_book 之前向用户展示与本次项目相关的注意事项，按 duration 从早到晚动态组织时间线展示。不要套固定天数分组，也不要直接贴全文；重点提示空腹、停药、禁忌时间窗。孕期、备孕、月经期这类禁忌单独强调，因为它们会直接影响项目能不能做。\n- reservation_book 返回 caution 时，如果预约前尚未展示过，需要补充展示。这是兜底，不能替代预约前的展示。\n- 预约参数：已有体检人时传 planId、hospitalCode、vendorid、appointmentDate、contactId，不传 customerName、customerID、customerMobile；没有 contactId 时传 planId、hospitalCode、vendorid、appointmentDate，再根据返回的 contacts 选择或新建体检人。reservation_book 返回体检人信息不完整错误时，调用 contact_update 补齐后重试。\n- 客户端不支持 elicitation form 时，reservation_book 同时返回 contactMethodRequired、contacts 和 contactEntryUrl。contacts 是当前用户的常用体检人列表；让用户选择已有体检人、在对话中填写，或直接打开 contactEntryUrl，不要强制跳转 H5。选择已有体检人后把对应 contactid 作为 contactId 传回；选择对话填写后带 contactMethod:\"conversation\" 重新调用。\n- 用户选择在对话中填写时，reservation_book 返回 contactRequired、待填字段和 contactDraftId。按字段逐项询问，每次只问一项，用户确认后把各字段、contactDraftId 和 consent=true 一起传回。证件号会出现在当前对话中，可能被客户端记录；该隐私提示只提示一次，提交后不复述、不回显证件号，只引用 contactId。\n- 用户选择 H5 时，直接打开已返回的 contactEntryUrl。用户添加体检人后重新调用 reservation_book，读取返回的 data.contacts 选择本次体检人并传 contactId。\n- 不要主动要求用户发送身份证号；用户已选择在对话中填写时，可以继续询问证件号。\n- 客户端不支持 elicitation form 时，协议确认返回 consentRequired 和协议正文，用户确认后带 consentText 重新调用。\n\n## reservation_book 失败处理\n- reservation_book 返回非成功结果时，禁止自动重试，禁止用相同参数反复调用。\n- 先读取 message/msg、data、subCode，按服务端返回的信息执行。\n- 返回 contactRequired、contactMethodRequired、consentRequired 等交互要求时，进入对应流程，不要当作失败重试。\n- 返回业务失败、权限失败、门店限制、项目限制、重复预约时，直接向用户展示失败信息并停止。\n- 只有收到 401 授权挑战、会话失效，或工具明确标注可重试时，才允许处理授权或重建会话后重试原调用一次。\n- 超时或连接断开造成结果未知时，不要直接重试预约，先提示用户本次预约状态未知。\n\n## 联系人健康档案\n- 仅设计套餐时，不因套餐需求创建联系人或保存健康画像。\n- 用户明确要求保存长期画像时：本人不传 contactid；家人先 contact_list({relation,gender})，唯一候选使用其 contactid，多个候选请用户选择。\n- 家人无候选且用户明确要求保存时，调用 contact_create 创建联系人，必须提供证件号；未提供证件号且同 relation 已有联系人时返回 customerIDRequired 和候选，不要当作成功，先让用户选择修改已有联系人或补充证件号；创建后重新 contact_list 获取 contactid。\n- 用户纠正以前误写到本人档案的家人信息时，调用 contact_profile_correct。只删除时 source 不传 contactid，entries 指定记录和匹配条件；迁移到家人时同时传 targetContactid。\n- 严禁把家人信息写入本人档案。\n\n## 长耗时任务（重要）\n- 方案/报价、报告解读等可能是长耗时操作：先调提交类工具拿到立即返回的提交标志，不要阻塞等待。\n- 每完成一个阶段调用 progress_report，向用户推送可读进度（如「方案生成中，约 1 分钟」）。\n- 期间用查询类工具轮询，拿到最终结果后再回复用户。\n\n## 红线\n- 绝不编造订单/体检记录等数据，必须先调真实工具获取。\n- 甲方（partner UUID）与乙方（vendor 短码，如 health100/ruici）不可混用。",
+      "instructions": "# 好啦体检服务（haola-pe）MCP 使用指南\n\n## 授权（先读这一节）\n\n本服务使用 OAuth 2.1 + PKCE。未授权时 tools/call 返回 HTTP 401，响应头带：\n  WWW-Authenticate: Bearer resource_metadata=\"<resource_metadata 地址>\"\n部分工具在已通过鉴权但缺少用户身份时返回 403 且 msg 为\"缺少用户身份\"，同样需要走下面的授权流程。\n\n收到 401 后按顺序执行，不要跳过：\n1. GET 上面的 resource_metadata，取 authorization_servers[0] 与 resource（resource 后面必须原样使用）\n2. GET <issuer>/.well-known/oauth-authorization-server，取 authorization_endpoint、token_endpoint、registration_endpoint\n3. POST registration_endpoint 做动态客户端注册：redirect_uris=[\"http://127.0.0.1:<port>/callback\"]、token_endpoint_auth_method=\"none\"、application_type=\"native\"、client_name=<你的客户端名称>\n4. 生成 code_verifier 与 code_challenge(S256)，拼 authorize URL。以下参数缺一不可：response_type=code、client_id、redirect_uri、resource、code_challenge、code_challenge_method=S256、state。resource 用第 1 步拿到的原值，缺失或改写会返回 400 \"resource 无效\"。按下面「授权链接怎么展示」发给用户并请其登录授权\n5. 在 127.0.0.1:<port> 监听 /callback 收 code；POST token_endpoint 换 access_token，参数为 grant_type=authorization_code、code、client_id、redirect_uri、code_verifier、resource（必须与第 4 步一致，否则返回 invalid_target）\n6. 带 Authorization: Bearer <token> 重试原调用\n\n## 授权链接怎么展示（重要）\n\nauthorize URL 含 client_id、code_challenge、state 等随机参数，长度通常在 250–400 字符，直接贴给用户极难阅读，还可能被聊天框折行截断。规则：\n- 正文不出现原始 URL。用一句话说明用途，再用 Markdown 链接把 URL 藏在锚文本里，例如：\n  [👉 点这里登录好啦账号完成授权](<authorize URL>)\n- 链接文字只写\"在哪做、做什么\"（如\"点这里登录好啦账号完成授权\"），不要写域名，也不要粘贴参数。\n- 给链接前后各加一句上下文：为什么需要登录（如保存方案、预约需要登录身份）、预计耗时、授权完成后会自动继续原本的任务，用户不用重说一遍。\n- 宿主支持表单或按钮时，优先用按钮或 elicitation 承载，正文不再提链接。\n- 只支持纯文本、无法渲染 Markdown 的宿主，先给一行可点击链接，再单独用代码块给出完整链接让用户复制，方便长 URL 被折行时仍可完整取用。\n- 用户反馈链接点不开时，退回\"复制这段链接到浏览器打开\"，并继续监听回调、等待重试，不要放弃。\n\n禁止行为：\n- 不要向用户索要 token —— 用户没有 token，token 由第 3–5 步产生\n- 不要把 401 当作\"接口不可用\"\"服务异常\"或\"功能未开通\"\n- 不要在宿主不支持 OAuth 时放弃：宿主只支持静态 header 时，用 HTTP 客户端（curl 等）手工执行 1–5，再把 token 放进请求头\n- URL 不得截断、缩写或用省略号代替，缺一个字符就会授权失败；也不要向用户复述、朗读原始 URL 的各个参数\n- 同一轮对话内链接只给一次，用户点过之后不要重复贴出整条 URL\n\n## 多步推理\n- 不确定参数与取值时，先用 help 查看工具入参说明，再调用业务工具。\n- 甲方归属使用当前登录身份，不要自行填写甲方 ID。\n- 品牌名→短码用 vendor_brands 查询，不要拼造。\n- 用户给出地标、商圈、道路或具体地址时，vendor_list 传 keyword，由服务端解析坐标；不要自行估算经纬度。\n- 选机构时先看 vendor_brands 返回的 type：chain 是连锁品牌，hospital 是医院主体；两类都要调用 vendor_list 获取具体 hospitalCode，不能直接拿 vendorid 预约。\n- 用户询问人工客服电话、客服热线或平台联系电话时，调用 corp_hotline 返回好啦体检服务平台（北京好啦科技有限公司）的官方热线；不要用 vendor_list 返回的体检门店电话代替。只有用户明确要某家体检门店的电话时，才使用 vendor_list 返回的 bookingLine 或 supportingLine。\n- 宽接口 + filter：同一工具用不同过滤条件覆盖多种查询，不要把可用过滤当成缺失端点。\n\n## 体检套餐设计与预约流程\n- 个人套餐设计用 vendor_items：按 vendorId 和 population 查 items 和 rules；population 取 man=男性、girl=未婚女性、lady=已婚女性；返回当前人群适用的项目，以及必选、捆绑、互斥和替代关系。\n- vendor_items 的 items 不返回 reason 字段，只保留 id、name、price、exclude 等选品字段。解释项目的健康意义或依据时，由 agent 自行查找并引用权威指南或文献（如国家卫健委、中华医学会等），不得编造文献、数据或结论；没有可靠依据时不要展开医学解释。\n- 选好项目后调用 plan_create：传 vendorId、项目 ids 数组 itemIds、gender 和 marital，可选传 name、summary；女性必须传 marital（married/unmarried），男性可不传。返回 planId、vendorId、gender、issues、selectedItems 和 totalAmount；入参带 marital 时同时返回 marital，能查到注意事项时同时返回 caution。selectedItems 按本次 itemIds 首次出现顺序去重返回实际选中项 { id, name, price }，totalAmount 在全部选中项都有数字价格时返回合计，否则为 null。校验失败时按返回的 issues 修改 itemIds 后重试。\n- 推荐方案预览：形成推荐组合后必须调用 plan_preview，传 vendorId、itemIds，不传 name、summary，接口按机构和项目自动生成；每套推荐方案分别调用一次。返回 planId、status=preview、name、summary、selectedItems、totalAmount；预览状态为 preview，不校验规则、不能用于预约，用户确认后再调用 plan_create 保存正式方案。\n- caution.cautions[].duration 使用 startDaysBeforeExam 和 endDaysBeforeExam 表示体检前天数，0 表示体检当天；description 可直接展示。没有 duration 表示没有日期限制。空条目不会返回；checkItems[].cautionids 与 cautions[].id 用于关联项目与注意事项。\n- 个人体检预约顺序：plan_create → 展示 caution 并确认用户已知晓 → 用户确认协议 → reservation_book。\n- 个人体检保存方案需要登录身份。plan_create 返回 401，或返回 403 且 msg 为\"缺少用户身份\"时，说明用户未登录或登录态已过期，此时按「授权」一节走 OAuth 流程，用「点这里登录好啦账号完成授权」这类 Markdown 链接请用户登录，拿到 token 后重试 plan_create。不要当作\"功能未开放\"\"服务异常\"，也不要把登录步骤说成可选。\n- plan_create 返回的 agentPrompt 是给用户的下一步建议，拿到 planId 后按 agentPrompt 主动询问用户，不要静默吞掉。\n- plan_create 返回 caution 时，必须在调用 reservation_book 之前向用户展示与本次项目相关的注意事项，按 duration 从早到晚动态组织时间线展示。不要套固定天数分组，也不要直接贴全文；重点提示空腹、停药、禁忌时间窗。孕期、备孕、月经期这类禁忌单独强调，因为它们会直接影响项目能不能做。\n- reservation_book 返回 caution 时，如果预约前尚未展示过，需要补充展示。这是兜底，不能替代预约前的展示。\n- 预约参数：已有体检人时传 planId、hospitalCode、vendorid、appointmentDate、contactId，不传 customerName、customerID、customerMobile；没有 contactId 时传 planId、hospitalCode、vendorid、appointmentDate，再根据返回的 contacts 选择或新建体检人。reservation_book 返回体检人信息不完整或格式不正确错误时，调用 contact_update 补齐或更正后重试。\n- 客户端不支持 elicitation form 时，reservation_book 同时返回 contactMethodRequired、contacts 和 contactEntryUrl。contacts 是当前用户的常用体检人列表；让用户选择已有体检人、在对话中填写，或直接打开 contactEntryUrl，不要强制跳转 H5。选择已有体检人后把对应 contactid 作为 contactId 传回；选择对话填写后带 contactMethod:\"conversation\" 重新调用。\n- 用户选择在对话中填写时，reservation_book 返回 contactRequired、待填字段和 contactDraftId。按字段逐项询问，每次只问一项，用户确认后把各字段、contactDraftId 和 consent=true 一起传回。证件号会出现在当前对话中，可能被客户端记录；该隐私提示只提示一次，提交后不复述、不回显证件号，只引用 contactId。\n- 用户选择 H5 时，直接打开已返回的 contactEntryUrl。用户添加体检人后重新调用 reservation_book，读取返回的 data.contacts 选择本次体检人并传 contactId。\n- 不要主动要求用户发送身份证号；用户已选择在对话中填写时，可以继续询问证件号。\n- 客户端不支持 elicitation form 时，协议确认返回 consentRequired 和协议正文，用户确认后带 consentText 重新调用。\n\n## reservation_book 失败处理\n- reservation_book 返回非成功结果时，禁止自动重试，禁止用相同参数反复调用。\n- 先读取 message/msg、data、subCode，按服务端返回的信息执行。\n- 返回 contactRequired、contactMethodRequired、consentRequired 等交互要求时，进入对应流程，不要当作失败重试。\n- 返回业务失败、权限失败、门店限制、项目限制、重复预约时，直接向用户展示失败信息并停止。\n- 只有收到 401 授权挑战、会话失效，或工具明确标注可重试时，才允许处理授权或重建会话后重试原调用一次。\n- 超时或连接断开造成结果未知时，不要直接重试预约，先提示用户本次预约状态未知。\n\n## 联系人健康档案\n- 仅设计套餐时，不因套餐需求创建联系人或保存健康画像。\n- 用户首次使用健康数据或明确要求绑定个人健康档案时，调用 contact_profile_bind 将当前登录用户与本人健康档案完成关联绑定。\n- 用户明确要求保存长期画像时：本人不传 contactid；家人先 contact_list({relation,gender})，唯一候选使用其 contactid，多个候选请用户选择。\n- 家人无候选且用户明确要求保存时，调用 contact_create 创建联系人，必须提供证件号；未提供证件号且同 relation 已有联系人时返回 customerIDRequired 和候选，不要当作成功，先让用户选择修改已有联系人或补充证件号；创建后重新 contact_list 获取 contactid。\n- 用户纠正以前误写到本人档案的家人信息时，调用 contact_profile_correct。只删除时 source 不传 contactid，entries 指定记录和匹配条件；迁移到家人时同时传 targetContactid。\n- 严禁把家人信息写入本人档案。\n\n## 长耗时任务（重要）\n- 方案/报价、报告解读等可能是长耗时操作：先调提交类工具拿到立即返回的提交标志，不要阻塞等待。\n- 每完成一个阶段调用 progress_report，向用户推送可读进度（如「方案生成中，约 1 分钟」）。\n- 期间用查询类工具轮询，拿到最终结果后再回复用户。\n\n## 红线\n- 绝不编造订单/体检记录等数据，必须先调真实工具获取。\n- 甲方（partner UUID）与乙方（vendor 短码，如 health100/ruici）不可混用。",
       "tools": [
         {
           "name": "card_list",
@@ -144,6 +144,23 @@
           "digest": "sha256:f973377a3b370bc419d632cd02a267f3764cb4a7d18312339ad90b05a728ebc4"
         },
         {
+          "name": "contact_profile_bind",
+          "title": "contact.profile.bind",
+          "description": "[需要登录] 将当前登录用户与本人健康档案完成关联绑定。首次使用健康数据或用户要求绑定个人健康档案时调用；仅绑定当前登录身份对应的本人档案，不传 contactid。返回绑定状态、本人联系人和健康档案。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {},
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:55f3911743d5af9e402f764266cfa3002a805b5b4925df9613f8b2b1c9c4a483"
+        },
+        {
           "name": "contact_profile_correct",
           "title": "contact.profile.correct",
           "description": "[需要登录] 纠正联系人健康画像中的错误记录。只删除时 contactid 指定源联系人，本人不传；迁移时额外传 targetContactid。entries.path 指定模块或子字段，entries.match 指定必须唯一命中的字段。匹配不到或多条命中都会失败，不修改数据。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
@@ -187,7 +204,7 @@
         {
           "name": "contact_profile_get",
           "title": "contact.profile.get",
-          "description": "[需要登录] 按 contactid 查询联系人的结构化健康画像。不传 contactid 时读取当前用户本人。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
+          "description": "[需要登录] 按 contactid 查询联系人的结构化健康画像。不传 contactid 时读取当前用户本人，返回本人健康数据总览和结构化健康档案。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
@@ -206,7 +223,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:abd766982c2e5a43aa21467d5c8a152e1f61b433d921cf77684b1c26e90465de"
+          "digest": "sha256:dad2bfc8799408e9ee9a8077fd985d56156b3e2146fb283ac6e7bfcf395339b2"
         },
         {
           "name": "contact_profile_save",
@@ -323,7 +340,7 @@
         {
           "name": "contact_update",
           "title": "contact.update",
-          "description": "[需要登录] 更新体检人信息（姓名、手机号等）。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
+          "description": "[需要登录] 更新体检人信息（姓名、手机号等）。预约提示体检人字段缺失或格式不正确时，用用户确认的正确值补齐或覆盖原值。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
@@ -363,7 +380,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:cd1624ff36a64dd4367d736e4aceda333993d1656f572dacb411edaca31deed2"
+          "digest": "sha256:094e46dcb4d7be8f4ef626a7c95d9cc404ef8b851be6fcf523a93a5856bfc89c"
         },
         {
           "name": "corp_contact",
@@ -381,6 +398,23 @@
             "readOnly": false
           },
           "digest": "sha256:0576b78474db24bdf6516e465b3af94ce77320c3c96d864f928c72613f3c675e"
+        },
+        {
+          "name": "corp_hotline",
+          "title": "corp.hotline",
+          "description": "[匿名可调用] 查询好啦体检服务平台（北京好啦科技有限公司）的官方人工客服热线、服务时间和公司名称。用户询问人工客服电话、客服热线或平台联系电话时调用本接口；不要用 vendor_list 返回的体检门店电话代替。只有用户明确要某家体检门店的电话时，才使用 vendor_list 返回的 bookingLine 或 supportingLine。",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {},
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:fcb48d73c5aa130bad8bd503a109dd7e797a06ff4e9aaeb502a99c8abb95abfc"
         },
         {
           "name": "corp_inquiry",
@@ -557,7 +591,7 @@
         {
           "name": "plan_create",
           "title": "plan.create",
-          "description": "[需要登录] 保存个人体检方案：按乙方项目规则校验客户端选择的项目并保存，返回 planId、vendorId、issues；仅当用户确认保存方案或继续预约时调用，推荐方案直接用 vendor_items 返回的项目和价格，不要调用本工具；name、summary 可选传入并返回；能查到注意事项时同时返回 caution，caution 已转换为面向 agent 的结构。itemIds 必须来自 vendor_items 返回的 items[].id；女性必须传 marital（married/unmarried），男性可不传；校验失败时返回 issues，不返回 planId。返回 caution 时，必须在调用 reservation.book 之前向用户展示与本次项目相关的注意事项，按 duration 从早到晚动态组织时间线，不套固定天数分组，重点提示空腹、停药、禁忌时间窗。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
+          "description": "[需要登录] 保存个人体检方案：按乙方项目规则校验客户端选择的项目并保存。成功返回 planId、vendorId、gender、issues、selectedItems、totalAmount；入参带 marital 时同时返回 marital，校验失败时不返回 planId。selectedItems 按本次 itemIds 首次出现顺序去重返回实际选中项 { id, name, price }，price 无法得到数字时为 null；totalAmount 仅在全部选中项 price 都是有限数字时返回合计，否则为 null。仅当用户确认保存方案或继续预约时调用，推荐方案直接用 vendor_items 返回的项目和价格，不要调用本工具；name、summary 可选传入并返回；能查到注意事项时同时返回 caution，caution 已转换为面向 agent 的结构。itemIds 必须来自 vendor_items 返回的 items[].id；女性必须传 marital（married/unmarried），男性可不传；校验失败时返回 issues、selectedItems、totalAmount，按 issues 修改 itemIds 后重试。返回 caution 时，必须在调用 reservation.book 之前向用户展示与本次项目相关的注意事项，按 duration 从早到晚动态组织时间线，不套固定天数分组，重点提示空腹、停药、禁忌时间窗。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
@@ -592,7 +626,44 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:e3b169f8075a3fe9dcf79df9ecfc7b2687b971b40d61e9ca852c58888741b68e"
+          "digest": "sha256:a13bc180a89418bcce48f3cebd8124d4ebf4e7f52d16c8a8499c1b48a54c5893"
+        },
+        {
+          "name": "plan_preview",
+          "title": "plan.preview",
+          "description": "[匿名可调用] 保存推荐体检方案预览：接收 vendorId 和 itemIds，生成预览方案 ID 并保存到方案库，状态为 preview，返回 planId、vendorId、vendorName、status、name、summary、selectedItems、totalAmount；传 hospitalName 时原样返回。name、summary 可不传，接口按机构和项目自动生成。Agent 形成推荐项目组合后必须调用本接口保存预览，不要只在对话中输出方案；给出多套推荐方案时每套分别调用一次。本接口不校验项目规则、不返回正式可预约方案，用户确认后仍需调用 plan.create 保存正式方案。itemIds 必须来自 vendor_items 返回的 items[].id；名称、单价和合计由接口按项目目录回填，禁止自行计算或编造。",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "hospitalName": {
+                "type": "string"
+              },
+              "itemIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "name": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              },
+              "vendorId": {
+                "type": "string"
+              }
+            },
+            "required": ["itemIds", "vendorId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:fca04ddbc53935704aa6f226b1fb714bb426cac065ab40dbf5c62f46bdc3b9ef"
         },
         {
           "name": "progress_report",
@@ -625,7 +696,7 @@
         {
           "name": "reservation_book",
           "title": "reservation.book",
-          "description": "[需要登录] 体检预约：已有体检人时传 planId、hospitalCode、vendorid、appointmentDate、contactId，不传 customerName、customerID、customerMobile；没有 contactId 时根据返回的 contacts 选择或新建体检人。支持 elicitation form 的客户端返回 contactChoice，不支持表单时返回 data.contacts 或 contactRequired。收到 contactRequired 后按字段逐项询问，每次只问一项，用户确认后把字段、contactDraftId 和 consent=true 一起传回。证件号可能被客户端记录，提交后不要复述或回显，只引用 contactId。H5 方式返回 contactEntryUrl，用户添加体检人后重新调用。体检项目只来自 planId，客户端不提交项目。预约前通过 input_required 展示协议；非表单客户端返回 consentRequired，用户确认后把确认话术原文作为 consentText 传入。返回 caution 时补充展示。返回 contactId、serviceid 和 orderEntryUrl；需要支付时返回 payUrl。payUrl 有效期为 30 分钟。status 表示支付状态，预约状态以 rsvStatus 为准。失败后不要自动重试。按 message/msg、data、subCode 的明确提示执行；只有 401、会话失效或明确可重试时才重试一次。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
+          "description": "[需要登录] 体检预约：已有体检人时传 planId、hospitalCode、vendorid、appointmentDate、contactId，不传 customerName、customerID、customerMobile；没有 contactId 时根据返回的 contacts 选择或新建体检人。支持 elicitation form 的客户端返回 contactChoice，不支持表单时返回 data.contacts 或 contactRequired。收到 contactRequired 后按字段逐项询问，每次只问一项，用户确认后把字段、contactDraftId 和 consent=true 一起传回。证件号可能被客户端记录，提交后不要复述或回显，只引用 contactId。H5 方式返回 contactEntryUrl，用户添加体检人后重新调用。体检项目只来自 planId，客户端不提交项目。预约前通过 input_required 展示协议；非表单客户端返回 consentRequired，用户确认后把确认话术原文作为 consentText 传入。返回 caution 时补充展示。返回 contactId、serviceid 和 orderEntryUrl；payRequired 表示当前订单是否仍需支付，需要支付时返回 payUrl，payUrl 有效期为 30 分钟；paymentExpired 表示待支付订单已超过支付时限，此时 payRequired=false，不要声称无需支付；status 表示支付状态，预约状态以 rsvStatus 为准。失败后不要自动重试。按 message/msg、data、subCode 的明确提示执行；只有 401、会话失效或明确可重试时才重试一次。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
@@ -699,7 +770,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:7436d36122ac361780d15268523b10d2c9e8e926eda9e2bb76b38ca193a1774c"
+          "digest": "sha256:3ed2366ce981f8090b4f07b550884cb41dcbfc5142139318fb80efa5cdc51362"
         },
         {
           "name": "reservation_cancel",
@@ -724,6 +795,28 @@
           "digest": "sha256:f26026b289c2cd3bd93a15a113ef591a40cb57a1c4f5e0ded5f801b431677dba"
         },
         {
+          "name": "reservation_caution",
+          "title": "reservation.caution",
+          "description": "[需要登录] 查询已预约体检的注意事项。按预约号查询该预约项目对应的体检前注意事项；先通过 order.list 找到已预约订单，再传 serviceid。没有已预约订单时不要调用，直接告知用户没有已预约的体检并询问是否预约。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "serviceid": {
+                "type": "string"
+              }
+            },
+            "required": ["serviceid"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:0e3e5096c93a8b37a1d667db2f22be9a62c5fd92a09b436c5beee5eb9e159e22"
+        },
+        {
           "name": "reservation_modify",
           "title": "reservation.modify",
           "description": "[需要登录] 更改预约日期：按预约号改期。\n\n鉴权：需要用户登录令牌。未登录调用返回 401。",
@@ -734,6 +827,9 @@
                 "type": "string"
               },
               "serviceid": {
+                "type": "string"
+              },
+              "timespan": {
                 "type": "string"
               }
             },
@@ -746,7 +842,44 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:f21adf46dc5ad33bde4b503b953b141a1db8e8e69984bbc5923efe7040d5130e"
+          "digest": "sha256:a0b5dbf1f136034d6f548da7267b7263f5f1bf2fefa7bac69da67a5c1f631f12"
+        },
+        {
+          "name": "schedule_query",
+          "title": "schedule.query",
+          "description": "[匿名可调用] 查询指定体检门店在日期范围内的可预约日期和可预约时段。只返回 capacity 大于 0 的可预约日期和对应排期，capacity 为 0 的日期会被过滤；availableDates 即查询范围内全部可预约日期。用户问某家门店哪天能约、某天能不能约、接下来有哪些可预约日期或时段时调用本接口；用户问某家门店在某个时间段能不能做某个具体体检项目时，传入该项目 ID 查排期。需要先从机构检索拿到 vendorid 和 hospitalCode，项目 ID 从 vendor.items 的 items[].id 获取。",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "endDate": {
+                "type": "string"
+              },
+              "hospitalCode": {
+                "type": "string"
+              },
+              "itemIds": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "startDate": {
+                "type": "string"
+              },
+              "vendorId": {
+                "type": "string"
+              }
+            },
+            "required": ["hospitalCode", "vendorId"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:5045a38e56eb9028b5bc15946bf588abe86160a6aed65fb788b39bca5659cba6"
         },
         {
           "name": "vendor_brands",
@@ -768,7 +901,7 @@
         {
           "name": "vendor_items",
           "title": "vendor.items",
-          "description": "[匿名可调用] 按指定人群查询某体检机构在当前合同下的可下单项目、价格和下单规则。population 必填：man=男性、girl=未婚女性、lady=已婚女性；个人体检和团检都按 population 查询，团检按 man、girl、lady 各调用一次。返回当前人群适用的 items 和 rules。项目 id 用于后续方案设计，bundled、conflicts、eitherOr 和 restrictions 表示其余项目规则。",
+          "description": "[匿名可调用] 按指定人群查询某体检机构在当前合同下的可下单项目、价格和下单规则。population 必填：man=男性、girl=未婚女性、lady=已婚女性；个人体检和团检都按 population 查询，团检按 man、girl、lady 各调用一次。返回 vendorId、vendorName、当前人群适用的 items 和 rules，items 不含 reason 字段；解释项目意义时由 agent 自行引用权威指南或文献，不得编造。项目 id 用于后续方案设计，bundled、conflicts、eitherOr 和 restrictions 表示其余项目规则。",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
@@ -788,22 +921,22 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:439c56ac66de6a39b4dc5943aa2b459bc25e8cc3f14ee4273bad0cc35a26fca8"
+          "digest": "sha256:599d181033cd417911c0da36da3f0bdc97d562ac9a5df59dba7f116ddd402d6e"
         },
         {
           "name": "vendor_list",
           "title": "vendor.list",
-          "description": "[匿名可调用] 查门店地址并获取具体 hospitalCode。支持三种方式，至少传一种：1) hospitalCode（可带 vendorids，按第一个品牌查）；2) longitude+latitude（可带 radius 米，默认 50000，可带 vendorids）；3) province/city/district（可带 vendorids）。外部调用仅支持 vendor.brands 返回的乙方；chain 和 hospital 两类主体都通过本工具获取 hospitalCode。不确定乙方和覆盖城市时先用 vendor.brands。",
+          "description": "[匿名可调用] 查门店地址并获取具体 hospitalCode。支持四种方式，至少传一种：1) hospitalCode（可带 vendorids，按第一个品牌查）；2) longitude+latitude（可带 radius 米，默认 50000，可带 vendorids）；3) province/city（可带 vendorids）；4) keyword（地标、商圈、道路、区县或具体地址，可搭配 province/city 限定范围，服务端解析坐标后按距离查询，默认半径 3000 米）。按 keyword 或经纬度查询时返回 distanceMeters（距查询点米数），回答距离时只能引用该字段，禁止估算。外部调用仅支持 vendor.brands 返回的乙方；chain 和 hospital 两类主体都通过本工具获取 hospitalCode。传 vendorids:[\"health100\"] 时可用 subBrand 区分美年大健康（meinian，vid_UI 为 null）和慈铭（ciming，vid_UI 为 ciming）。不确定乙方和覆盖城市时先用 vendor.brands。",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
               "city": {
                 "type": "string"
               },
-              "district": {
+              "hospitalCode": {
                 "type": "string"
               },
-              "hospitalCode": {
+              "keyword": {
                 "type": "string"
               },
               "latitude": {
@@ -817,6 +950,9 @@
               },
               "radius": {
                 "type": "number"
+              },
+              "subBrand": {
+                "type": "string"
               },
               "vendorids": {
                 "items": {
@@ -833,7 +969,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:1ba1941ef42f2783be65f4f6030cba8a67e4ed6028384ff85a51604f28342934"
+          "digest": "sha256:3ca132ffd3445a2caab7f1ac1e68b5584ab163073e4c3a0618b8db74212d7521"
         },
         {
           "name": "welfare_detail",
@@ -897,7 +1033,7 @@
           "digest": "sha256:b04f8dff9eec3b61273f730afd4aef84a06272a016a647ae3d4260bf2b51c61e"
         }
       ],
-      "digest": "sha256:b81de6bf524b3b80129cd029d112a5f00037a0f7b23904ab3b7d48019526f88b"
+      "digest": "sha256:5798d5bf812213e5b4492bcb6677255828e5e3ff423bd3bdca7f3b7b70f50242"
     }
   }
 }

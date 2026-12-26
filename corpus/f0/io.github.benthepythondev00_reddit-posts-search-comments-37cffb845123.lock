@@ -1,0 +1,666 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.benthepythondev00/reddit-posts-search-comments": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://reddit-posts-search-comments.mcpize.run/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "Reddit: Posts, Search, Comments and History",
+        "version": "2.14.7"
+      },
+      "capabilities": {
+        "experimental": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": false
+        },
+        "tasks": {
+          "cancel": {},
+          "list": {},
+          "requests": {
+            "prompts": {
+              "get": {}
+            },
+            "resources": {
+              "read": {}
+            },
+            "tools": {
+              "call": {}
+            }
+          }
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Read-only Reddit tools without a Reddit login or API key. get_subreddit_posts reads live subreddit feeds (hot, new, top), search_reddit searches posts by keyword with an exact date range (a plain date or a period back from now), optional score and comment-count filters and each post's top comments in the same call (rows carry data_source naming the live read or the archive or snapshot that answered), get_post_comments reads whole comment threads of post links, get_user_posts reads a user's posts with content in markdown, html or text (output_format) and optional images (include_images), and get_reddit_archive goes back years by UTC date window (PullPush and Arctic Shift archives), past the ~1,000 newest posts Reddit's own lists show; search_archive_comments searches archived comment text in one subreddit and get_thread_archive reads one old thread by id. score_buying_intent_posts ranks live posts by a deterministic 0-100 buying-intent score with the phrases that matched, and get_domain_mentions finds posts that link to or mention one domain with a keyword sentiment label. Every row has `type` (post or comment). Calls take 5-90 s.",
+      "tools": [
+        {
+          "name": "get_domain_mentions",
+          "description": "Returns Reddit posts that link to or mention one domain (stripe.com, vercel.com), 5-60 s.\nFor brand monitoring and competitor mentions: what Reddit says about a site, with a keyword sentiment label.\nNo model and no second API: the label comes from fixed positive and negative word lists.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: 1 domain, 5 subreddits, 50 posts per call.\n\nInputs: domain without scheme or path (\"stripe.com\"; a link is accepted and reduced to its host); subreddits 1-5\nto look inside (optional: without it the search runs across Reddit, and Reddit's own site-wide search returns\nlittle, so pass the communities where the brand is discussed for a real pass); time_filter (default month);\nmax_posts 1-50 (default 25).\nHow: searches for the domain's name, then keeps the posts that link to the domain (`mention` \"link\"), name the\ndomain in the title or text (\"text\"), or name its brand word without the TLD (\"brand\", e.g. \"Stripe\" for\nstripe.com). Posts that share no form of the name are dropped.\nEach row: id, title, subreddit, author, score (upvotes), upvote_ratio, num_comments (comment count), created_utc,\npermalink, url, domain, selftext, `mention`, `sentiment` (positive, negative or neutral) and `sentiment_terms`\n(the words that decided it; empty for neutral). Link mentions sort first, then text, then brand, newest first in\neach group.\nOne Reddit search page per call, so coverage is what Reddit indexes, not every comment on the site; for the\nreplies under a post pass its permalink to get_post_comments.\nExample prompt: \"What is Reddit saying about stripe.com this month, and is it good or bad?\"",
+          "inputSchema": {
+            "properties": {
+              "domain": {
+                "type": "string"
+              },
+              "max_posts": {
+                "default": 25,
+                "type": "integer"
+              },
+              "subreddits": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "time_filter": {
+                "default": "month",
+                "enum": ["all", "year", "month", "week", "day", "hour"],
+                "type": "string"
+              }
+            },
+            "required": ["domain"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:146d9f1174e31c51b167b1f2b2a2e2d09b6351e2942b13e1bfac847a08b0e9c3"
+        },
+        {
+          "name": "get_post_comments",
+          "description": "Returns the full Reddit comments tree with parent_id and depth for 1-10 Reddit posts (links, redd.it short links or\nbare post ids), every reply as its own row in thread order, so each reply follows its parent. 5-90 s.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: max 10 posts and 200 comment rows per call.\n\nInputs: max_comments_per_post 1-200 rows per post (default 50), replies included; expand_more_comments (default on) follows\nReddit's \"load more comments\" and \"continue this thread\" links; commented_after as YYYY-MM-DD or a period back\nfrom now (\"7 days\", \"12 hours\"), older comments are left out; flat=true adds `path` (like 1.3.2) and\n`indented_body` to each row, so a CSV or Excel export reads like the thread.\nEach row: id, post_id, post_title, parent_id, depth (0 = top level), body, author, score, reply_count,\ncreated_utc, permalink and is_submitter. Upstream failures return ToolError with HTTP status.\nExample prompt: \"Pull the whole comment thread under this r/Python post and summarize where people disagree.\"",
+          "inputSchema": {
+            "properties": {
+              "commented_after": {
+                "default": "",
+                "type": "string"
+              },
+              "expand_more_comments": {
+                "default": true,
+                "type": "boolean"
+              },
+              "flat": {
+                "default": false,
+                "type": "boolean"
+              },
+              "max_comments_per_post": {
+                "default": 50,
+                "type": "integer"
+              },
+              "post_urls": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["post_urls"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:0be4e2b3e4e78b63103dbc046260117a4fa78308fd1cf379b3ea24b195c1a01f"
+        },
+        {
+          "name": "get_reddit_archive",
+          "description": "Returns years of Reddit history: posts (optionally with Reddit comments) of 1-5 subreddits inside a UTC date window,\nfrom the PullPush and Arctic Shift archives (back to 2008, not just Reddit's newest ~1,000), 5-60 s.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: max 5 subreddits; max_posts 1-100 (or 1-10 with include_comments, max 50 comments/post).\nArchived comments are flat lists with parent_id; for a live, fully nested thread use get_post_comments.\n\nInputs: keyword keeps only posts that contain it (a subreddit is required; the archives do not search all of\nReddit); after_date inclusive, before_date exclusive (YYYY-MM-DD, empty = open); sort_order newest or oldest;\nmin_score drops lower-scored posts and comments; include_comments adds up to max_comments_per_post (1-50)\narchived comments per post.\nRows with type \"post\": id, title, selftext, author, subreddit, score, upvote_ratio, num_comments, created_utc,\ncreated_iso, permalink, url, domain, link_flair_text and flags. Rows with type \"comment\": id, post_id,\nparent_id, body, author, score, created_utc, created_iso, permalink. To page further, call again with the window\nmoved past the last created_iso. Archive failures return ToolError with HTTP status instead of silent partial rows.\nExample prompt: \"Collect r/Python posts from January 2024 with their top comments for my RAG index.\"",
+          "inputSchema": {
+            "properties": {
+              "after_date": {
+                "default": "",
+                "type": "string"
+              },
+              "before_date": {
+                "default": "",
+                "type": "string"
+              },
+              "include_comments": {
+                "default": false,
+                "type": "boolean"
+              },
+              "keyword": {
+                "default": "",
+                "type": "string"
+              },
+              "max_comments_per_post": {
+                "default": 25,
+                "type": "integer"
+              },
+              "max_posts": {
+                "default": 25,
+                "type": "integer"
+              },
+              "min_score": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "sort_order": {
+                "default": "newest",
+                "enum": ["newest", "oldest"],
+                "type": "string"
+              },
+              "subreddits": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["subreddits"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:ad76999a5dc2509b24ad384e21ab9715ac5e7856689509ef5502d11705d3a5d0"
+        },
+        {
+          "name": "get_subreddit_posts",
+          "description": "Returns live posts of 1-5 subreddits (names or links: python, r/python) in hot, new, top, rising or\ncontroversial order, 5-60 s. For Reddit comments under a post, pass its permalink to get_post_comments.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: max 5 subreddits and 50 rows per call.\n\nInputs: sort; time_filter (top and controversial only); posted_after / posted_before as YYYY-MM-DD (UTC, before\nincluded), where the tool reads further lists until the range is covered, past the ~950 posts one Reddit list\nshows; max_posts_per_subreddit 1-50 (default 25).\nEach row: id, title, author, subreddit, score, upvote_ratio, num_comments, created_utc, url, permalink,\nselftext, link_flair_text, images, word_count and flags. Upstream failures return ToolError with HTTP status.\nExample prompt: \"Top r/Python posts this week, newest first.\"",
+          "inputSchema": {
+            "properties": {
+              "max_posts_per_subreddit": {
+                "default": 25,
+                "type": "integer"
+              },
+              "posted_after": {
+                "default": "",
+                "type": "string"
+              },
+              "posted_before": {
+                "default": "",
+                "type": "string"
+              },
+              "sort": {
+                "default": "hot",
+                "enum": ["hot", "new", "top", "rising", "controversial"],
+                "type": "string"
+              },
+              "subreddits": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "time_filter": {
+                "default": "all",
+                "enum": ["all", "year", "month", "week", "day", "hour"],
+                "type": "string"
+              }
+            },
+            "required": ["subreddits"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:13f2cdb731cd6eb4739a61c105b03c5f2a8cda7e2a6532958eae59b95f1d89cf"
+        },
+        {
+          "name": "get_thread_archive",
+          "description": "Returns one archived Reddit thread: the post and its Reddit comments in thread order with depth (0 = reply to the\npost), from the PullPush and Arctic Shift archives, 5-60 s. No Reddit login. Works for old and removed threads\nthat Reddit no longer lists; archived text can differ from what Reddit shows today.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: 1 thread and max 50 comments (51 rows total) per call.\n\nInputs: thread_id as a post id (1b9u2yn), t3_ id or a reddit.com/r/.../comments/<id>/ link; max_comments 1-50\n(the post row is extra).\nRows: one type \"post\" (id, title, selftext, author, subreddit, score, created_iso, permalink, url) followed by\ntype \"comment\" rows (id, post_id, parent_id, depth, body, author, score, created_iso, permalink).\nArchive failures return ToolError with HTTP status instead of silent partial rows.\nExample prompt: \"Get the archived thread 17wxmnr from r/Python and summarize the replies.\"",
+          "inputSchema": {
+            "properties": {
+              "max_comments": {
+                "default": 50,
+                "type": "integer"
+              },
+              "thread_id": {
+                "type": "string"
+              }
+            },
+            "required": ["thread_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:01d1cbe622f79fc38c7d411038a42626224e06cfa16c300f99bb61fbbbb364e6"
+        },
+        {
+          "name": "get_user_posts",
+          "description": "Returns the posts of one Reddit user (name with or without u/), 5-60 s.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: 1 user and max 50 posts per call via max_posts.\n\nInputs: max_posts 1-50 (default 25); output_format markdown (default), html or text fills each row's `content`\nfield with that representation and sets `content_format`; include_images (default true), false returns an\nempty `images` list and a null `thumbnail`. The Actor's only-new watch mode is not offered here because its\nmemory would sit in our account behind one shared token. Rows always come newest first (for the top posts of a\nsubreddit use get_subreddit_posts).\nEach row: type \"post\", id, title, author, subreddit, score, upvote_ratio, num_comments, created_utc, url,\npermalink, link and pubDate (feed-reader ready), link_flair_text, domain, selftext, selftext_markdown, content\nand content_format, word_count, token_count, images and data_source (empty for posts read from Reddit,\n\"arctic-shift-archive\" when Reddit blocked the read and the public archive answered instead; the archive can\nlag Reddit and keep posts deleted since). Posts only: no comments (use get_post_comments with the permalink\nfor those), no profile data, and no follower lists. Reads Reddit's public user listing, so a private, suspended\nor deleted account returns no rows, and a long history may end before the first post. Upstream failures return\nToolError with HTTP status. For years of one subreddit's history use get_reddit_archive instead.\nExample prompt: \"What has u/spez posted recently?\"",
+          "inputSchema": {
+            "properties": {
+              "include_images": {
+                "default": true,
+                "description": "Include image URLs and thumbnails (default true); false returns `images: []` and `thumbnail: null`.",
+                "type": "boolean"
+              },
+              "max_posts": {
+                "default": 25,
+                "description": "Maximum posts to return, 1-50 (default 25); rows come newest first.",
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "output_format": {
+                "default": "markdown",
+                "description": "Text stored in each row's `content` field: markdown (default), html or text.",
+                "enum": ["markdown", "html", "text"],
+                "type": "string"
+              },
+              "username": {
+                "description": "Reddit username to read, with or without the u/ prefix (for example \"spez\").",
+                "type": "string"
+              }
+            },
+            "required": ["username"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:b7b7d7bf30836258a86dd71bdf7b95cde16c791f0be5b36b01297bc0297efe90"
+        },
+        {
+          "name": "score_buying_intent_posts",
+          "description": "Returns live Reddit posts ranked by a deterministic 0-100 buying-intent score, highest first, 5-60 s.\nFor \"who wants to buy X\": a subreddit feed or a keyword search, scored on purchase phrases, each row carrying\nthe phrases that matched. No model and no second API; the same post always scores the same.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: max 5 subreddits and 50 posts per call.\n\nInputs: subreddits 1-5 and/or query (give at least one; a query with subreddits searches inside them);\ntime_filter (default month); max_posts 1-50 (default 25).\nScore: fixed phrase weights summed over title + text, capped at 100, a longer phrase winning over a shorter one it\ncontains. High: \"alternative to\" 26, \"switched from\" 24, \"looking for\" / \"alternative\" / \"recommend\" 20-22,\n\"pricing\" / \"anyone using\" / \"any suggestions\" / \"recommendation\" 16-18; then \"worth it\", \"cheaper\", \"migrate\",\n\"budget\", \"cancel\" 14-16, \"trial\", \"discount\" 12, \"cost\", \"quote\" 10, \"demo\" 8.\nEach row keeps the post fields (id, title, subreddit, author, score, upvote_ratio, num_comments, created_utc,\npermalink, url, selftext) and adds `buying_intent_score` (0-100) and `matched_phrases` (strongest first).\nThe score reads public post text only, not the replies; a post with 0 matched no phrase. For the discussion\nunder the best post, pass its permalink to get_post_comments.\nExample prompt: \"Which r/SaaS posts this month read like someone shopping for a tool, and why?\"",
+          "inputSchema": {
+            "properties": {
+              "max_posts": {
+                "default": 25,
+                "type": "integer"
+              },
+              "query": {
+                "default": "",
+                "type": "string"
+              },
+              "subreddits": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "time_filter": {
+                "default": "month",
+                "enum": ["all", "year", "month", "week", "day", "hour"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:1dccb9cd35ea7d6dd614e99149a291bf9988fce31c3225bda03c0e85ba8bcb68"
+        },
+        {
+          "name": "search_archive_comments",
+          "description": "Searches the text of archived Reddit comments inside one subreddit, optionally inside a UTC date window, 5-60 s.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: 1 subreddit and max 100 comments per call via max_results.\nNo Reddit login and no 1,000-item cap of Reddit's own lists. The archives cannot search all of Reddit, so the\nsubreddit is required; coverage varies by archive and subreddit (large subreddits go back to 2008, recent days\ncan lag), so start with a small sample.\n\nInputs: keyword (required); subreddit (required, name or r/name); after_date inclusive, before_date exclusive\n(YYYY-MM-DD, empty = open); min_score drops lower-scored comments; sort_order newest or oldest by date (sorting\nby score is not supported: set min_score instead); max_results 1-100 (default 25). To page further,\ncall again with the window moved past the last created_iso.\nEach row: type \"comment\", id, post_id, parent_id, body, author, subreddit, score, created_utc, created_iso,\npermalink. Rows are flat (no depth); for the whole thread pass post_id to get_thread_archive.\nArchive failures return ToolError with HTTP status instead of silent partial rows.\nExample prompt: \"Find r/Python comments from 2023 that mention 'poetry vs pip', score 5 or more.\"",
+          "inputSchema": {
+            "properties": {
+              "after_date": {
+                "default": "",
+                "type": "string"
+              },
+              "before_date": {
+                "default": "",
+                "type": "string"
+              },
+              "keyword": {
+                "type": "string"
+              },
+              "max_results": {
+                "default": 25,
+                "type": "integer"
+              },
+              "min_score": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "sort_order": {
+                "default": "newest",
+                "enum": ["newest", "oldest"],
+                "type": "string"
+              },
+              "subreddit": {
+                "type": "string"
+              }
+            },
+            "required": ["keyword", "subreddit"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:96a9ab32bcaf1f26434a1e5eebc141913fb57bdfac422b641b10b00571ea01e4"
+        },
+        {
+          "name": "search_reddit",
+          "description": "Returns posts matching 1-5 keyword queries, across all of Reddit or inside up to 5 subreddits, 5-90 s.\nPosts only, or each post with its top comments in the same call; for a whole comment tree call get_post_comments.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: max 5 queries, 5 subreddits, and 50 rows per call.\n\nInputs: strict_match keeps only posts that contain every word of the query (Reddit's own search also returns\nloosely related posts); posted_after as YYYY-MM-DD (UTC) or a period back from now (\"7 days\", \"12 hours\",\n\"2 months\"), posted_before as YYYY-MM-DD with that day included; min_score and\nmin_comments keep only posts at or above that score and comment count (a dropped post is not charged);\ninclude_comments adds each post's top comments as a `comments` array and max_comments_per_post sets how many\n(1-50, default 10); include_nsfw adds adult-marked posts; sort; max_results_per_query 1-50 per query and\nsubreddit (default 25).\nEach row: id, title, author, subreddit, score, num_comments, created_utc, url, permalink, selftext, the query\nthat found it, and `comments` when include_comments is on. A post found by several queries is returned once.\nRows carry `data_source`: empty for a live Reddit read, \"arctic-shift-archive\" or \"pullpush-archive\" when a\npublic archive answered instead, and \"bundled-snapshot\" for a snapshot of real public posts from 2026-12-08\nthat the Actor serves when both archives are down (the search still succeeds, the row says so).\nAn empty search returns an empty list. Upstream failures return ToolError with HTTP status.\nExample prompt: \"Find r/LocalLLaMA posts about vector databases since August with at least 5 comments, plus their top comments.\"",
+          "inputSchema": {
+            "properties": {
+              "include_comments": {
+                "default": false,
+                "type": "boolean"
+              },
+              "include_nsfw": {
+                "default": false,
+                "type": "boolean"
+              },
+              "max_comments_per_post": {
+                "default": 10,
+                "type": "integer"
+              },
+              "max_results_per_query": {
+                "default": 25,
+                "type": "integer"
+              },
+              "min_comments": {
+                "default": 0,
+                "type": "integer"
+              },
+              "min_score": {
+                "default": 0,
+                "type": "integer"
+              },
+              "posted_after": {
+                "default": "",
+                "type": "string"
+              },
+              "posted_before": {
+                "default": "",
+                "type": "string"
+              },
+              "queries": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sort": {
+                "default": "relevance",
+                "enum": ["relevance", "new", "top", "comments", "hot"],
+                "type": "string"
+              },
+              "strict_match": {
+                "default": false,
+                "type": "boolean"
+              },
+              "subreddits": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "time_filter": {
+                "default": "all",
+                "enum": ["all", "year", "month", "week", "day", "hour"],
+                "type": "string"
+              }
+            },
+            "required": ["queries"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "_fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:64fa590b8f1d2cb176c46591da7043d6edaecc9b2693f214b815d330c3b509e7"
+        }
+      ],
+      "digest": "sha256:ae66c33e98e53b29ef56d93202276dd51f20704ae44215a413a4afcb7a073f18"
+    }
+  }
+}

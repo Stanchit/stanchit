@@ -1,0 +1,966 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.profitphil/qmax": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://qmax.exchange/api/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "qmax-mcp-server",
+        "version": "1.0.0"
+      },
+      "capabilities": {
+        "prompts": {
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "QMax compares the QX order book with the QSwap pool for Qubic assets and splits an order across both for the best price. Everything here is free, needs no key and reads public data; no tool signs or sends anything (qmax_build_plan returns unsigned steps for the caller's own wallet). Prices are in QU, Qubic's coin; quantities are whole units. A quote is a snapshot: prices move. A quote includes openInQMax, a link that opens QMax with that order filled in; the person reviews and signs it in their own wallet. A sell quote from qmax_get_quote includes a summary field that states the result in words.",
+      "tools": [
+        {
+          "name": "qmax_backtest",
+          "title": "Backtest a simple strategy on real history",
+          "description": "Replays a strategy over real hourly trade data with the venues' real fees and reports what it would have done: final value, return, buy-and-hold comparison, max drawdown, fees paid, trades. Decisions are made on an hour's close and filled at the next hour's open; hours with no trades cannot be traded.\n\nStrategies: 'hold' (buy once, hold), 'dca' (spend amountQu every everyHours), 'bands' (buy fractionPct of the QU when the price is bandPct below its lookbackHours average, sell fractionPct of the holding when above, with a cooldown). The result's 'warnings' note that there is no order book depth in the history, so large amounts are optimistic, and QSwap's flat 100,100 QU fee can swallow small trades. Past results do not predict future ones.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "range": {
+                "default": "90d",
+                "description": "How much history to replay",
+                "enum": ["30d", "90d", "all"],
+                "type": "string"
+              },
+              "starting_qu": {
+                "description": "QU to start with, e.g. 10000000",
+                "maximum": 1000000000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "strategy": {
+                "additionalProperties": false,
+                "description": "The rule to replay: hold needs nothing more; dca needs amountQu and everyHours; bands needs lookbackHours, bandPct, fractionPct and cooldownHours.",
+                "properties": {
+                  "amountQu": {
+                    "description": "dca: QU per purchase, fees included",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "bandPct": {
+                    "description": "bands: how far from the average triggers a trade, in %",
+                    "type": "number"
+                  },
+                  "cooldownHours": {
+                    "description": "bands: minimum hours between trades",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "everyHours": {
+                    "description": "dca: hours between purchases (168 = weekly)",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "fractionPct": {
+                    "description": "bands: share of QU (to buy) or holding (to sell) per trade, in %",
+                    "type": "number"
+                  },
+                  "lookbackHours": {
+                    "description": "bands: moving-average window in hours",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "type": {
+                    "description": "hold: buy once and keep. dca: buy a fixed amount at intervals. bands: buy below and sell above a moving average.",
+                    "enum": ["hold", "dca", "bands"],
+                    "type": "string"
+                  }
+                },
+                "required": ["type"],
+                "type": "object"
+              },
+              "venue": {
+                "default": "auto",
+                "description": "Which market's prices: QX (order book), QSwap (pool), 'all' (treat both as one market), or 'auto' (the market the live price comes from).",
+                "enum": ["auto", "QX", "QSwap", "all"],
+                "type": "string"
+              }
+            },
+            "required": ["asset", "starting_qu", "strategy"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:3594ead3bfc706d8e80a18775ce2ea298fa549cc9ac24ab56092ce0e8d086483"
+        },
+        {
+          "name": "qmax_build_plan",
+          "title": "Build the unsigned transactions for a trade",
+          "description": "Quotes an order and returns the exact transactions a wallet must sign to carry it out, in order. QMax signs nothing and sends nothing: you (or the user) sign each step with your own wallet and broadcast it.\n\nSteps (in order): any share-management move needed first (selling shares that the other market manages), then one call per market. Each step: kind, description, destination (a smart contract by index), inputType (procedure number), amountQu to attach (QU that may leave the wallet; unused QU is refunded by the contracts) and payloadBase64 (the call's input bytes). 'maxOutlayQu' is the most QU that can leave the wallet across all steps, so it is the figure to compare with a spending limit before signing. Signing and sending a step moves real funds.\n\nFor a sell, pass how many shares the wallet holds under QX management and under QSwap management (holdings_qx, holdings_qswap) so the right moves are planned. Buys need no holdings.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "holdings_qswap": {
+                "default": 0,
+                "description": "Selling only: units of this asset the wallet holds that QSwap manages",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "holdings_qx": {
+                "default": 0,
+                "description": "Selling only: units of this asset the wallet holds that QX manages",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "qty": {
+                "description": "How many units of the asset",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "side": {
+                "description": "Whether the order buys or sells the asset (a buy spends QU, a sell receives QU)",
+                "enum": ["buy", "sell"],
+                "type": "string"
+              },
+              "slippage_bps": {
+                "default": 100,
+                "description": "Slippage tolerance in basis points (100 = 1%), applied to the limits in each step",
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["asset", "qty", "side"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4f3da07c53b5d54308ac1b01837dcc4587d4c6227770cbeed00e5b1e13f0c98b"
+        },
+        {
+          "name": "qmax_check_arbitrage",
+          "title": "Check an asset for QX/QSwap arbitrage",
+          "description": "Searches, live and at full depth, for a profitable buy-on-one-market, sell-on-the-other loop after every venue fee, and returns the most profitable size or null. It is two separate transactions, so the second leg can fill worse than shown; this is a snapshot, not a guarantee. Only assets on both markets can have one. Free on qmax.exchange; a QMax server run with metered billing can charge a small fee for a found result.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "max_cost_qu": {
+                "description": "Most QU to put in (a budget); the search returns the best loop that fits",
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_profit_pct": {
+                "description": "Only one with at least this profit as a percentage of the QU put in",
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_profit_qu": {
+                "description": "Only an opportunity with at least this profit (QU)",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["asset"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:c2cc9b7273e47e7111fbf4a675b98df65dbb3a9acdf06c4c014da939b742874e"
+        },
+        {
+          "name": "qmax_get_candles",
+          "title": "Candles and volume from real trades",
+          "description": "Open, high, low, close, QU volume, units and trade count per candle, built from every trade QX and QSwap logged (a minute wide at the finest; about six months back, which is all the Qubic archive has: its trade records begin in April 2026). A candle exists only where something traded, so a gap means no trades. The response also gives the last 24 hours of volume across both markets.\n\nReturns: { asset, range, interval, venue, candles: [{ t (ms), o, h, l, c, volumeQu, volumeQty, trades }], truncated?, available?, volume24hQu, trades24h }. Prices are QU per unit.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "interval": {
+                "description": "Candle width: a minute up to a day (default suits the range). One answer holds at most the latest 5,000 candles",
+                "enum": ["1m", "5m", "15m", "30m", "1h", "4h", "1d"],
+                "type": "string"
+              },
+              "range": {
+                "default": "7d",
+                "description": "How far back to look. 'all' is everything QMax has (about six months).",
+                "enum": ["1d", "7d", "30d", "90d", "all"],
+                "type": "string"
+              },
+              "venue": {
+                "default": "auto",
+                "description": "Which market's prices: QX (order book), QSwap (pool), 'all' (treat both as one market), or 'auto' (the market the live price comes from).",
+                "enum": ["auto", "QX", "QSwap", "all"],
+                "type": "string"
+              }
+            },
+            "required": ["asset"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:6ad524c3ac1b5810b761abdbf89051ccf7cf27380a4d1baa222e9dee3ae84737"
+        },
+        {
+          "name": "qmax_get_flow",
+          "title": "Buy versus sell pressure",
+          "description": "Buy and sell volume (QU and units), trade counts and net pressure (positive = more buying) over the last hour or 24 hours, for one asset or the whole market. Direction is the taker's side. 'partial' is true while the server is still loading the window.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "venue": {
+                "description": "Only this market (QX or QSwap); leave out for both",
+                "enum": ["QX", "QSwap"],
+                "type": "string"
+              },
+              "window": {
+                "default": "24h",
+                "description": "How far back to measure buy against sell volume",
+                "enum": ["1h", "24h"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:3f10d2b187f8bbcb68228bc25367cc89872f5aaaab734fc0a5d2bbfc39c3d87e"
+        },
+        {
+          "name": "qmax_get_health",
+          "title": "How safe an asset is to trade",
+          "description": "A 0 to 100 score and A to E grade for an asset, from its QX order book, its QSwap pool and six months of trades, with flags and plain-English reasons (most important first).\n\nFlags include thin-book, wide-spread, quiet, few-trades, new-listing, volume-spike, one-sided, pool-dominated and wash-suspected / bot-burst (a single wallet churning tiny same-size swaps against itself, which inflates trade counts but not volume). Many assets grade D or E because QX markets are thin: that is information, not an error. It is an automated estimate from public data and NOT advice; the absence of 'wash-suspected' is not proof of a clean market (large wash trades are not detectable from this data). Omit 'asset' to get every asset's grade in one call.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Leave out for all assets (grade, score, flags, top reason each)",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:3d4492a48a4815c16a8c838537317baa72f98d1ede17eb59f55e6e1ed217b963"
+        },
+        {
+          "name": "qmax_get_liquidity_pool",
+          "title": "One QSwap pool's live state",
+          "description": "A QSwap pool's reserves (QU and tokens), total liquidity units and price, read from the contract. It shows how deep a pool is. Adding or removing liquidity each cost a flat 100,000 QU on top of any deposit. Read-only.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["asset"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:c798a956b85ebe5dd80a5607e9a474280d13def84105bc72096de37c0aa81c10"
+        },
+        {
+          "name": "qmax_get_liquidity_positions",
+          "title": "A wallet's QSwap liquidity positions",
+          "description": "Every QSwap pool a wallet has liquidity in (public chain data, so any 60-letter identity works): its liquidity units, share of the pool, what removing it all would pay (QU and tokens, before QSwap's flat 100,000 QU fee) and its value in QU at the pool's own price, read live from the contract. Read-only. Adding or removing liquidity is done in the QMax app with a wallet; this tool never builds or signs one.\n\n'complete' is false when a pool could not be read and its positions are missing. 'earnedFeesQu' is already inside what removing pays, nothing pays it separately. Values are estimates at the pool's price, which can be far from what the tokens sell for on a thin market.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "identity": {
+                "description": "The wallet's 60-letter identity",
+                "pattern": "^[A-Z]{60}$",
+                "type": "string"
+              }
+            },
+            "required": ["identity"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:80dcf7c149d6bb29b7b2b0d8744722d388b695de695378f43151098e59a7146a"
+        },
+        {
+          "name": "qmax_get_order_book",
+          "title": "QX order book and QSwap pool",
+          "description": "What is resting on the QX order book (grouped by price, with cumulative size and cost from the best price outward, best bid/ask, spread) and the QSwap pool (reserves, price, and how far trades of 0.1% to 5% of the pool would move the price). It shows the depth available at each price.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "levels": {
+                "default": 15,
+                "description": "Price levels per side of the QX book",
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["asset"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:6f5cc1c7845b24eead8f763d896b5888bd30f7c63a82a977e8b16aaf04b672ec"
+        },
+        {
+          "name": "qmax_get_price_history",
+          "title": "Price over time (line)",
+          "description": "The asset's price over time as points (ms timestamp, price in QU, and for recently recorded points the best bid, ask and pool price). Points before 'recordedSince' were rebuilt from past trades as hourly volume-weighted averages (marked src 'trades'); after it QMax recorded the price about every 10 minutes. OHLC and volume are in qmax_get_candles.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "range": {
+                "default": "7d",
+                "description": "How far back to look. 'all' is everything QMax has (about six months).",
+                "enum": ["1d", "7d", "30d", "90d", "all"],
+                "type": "string"
+              }
+            },
+            "required": ["asset"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5810af6b201fbf1134a43178e59b615d6020c6c4ab0c188530f2674aff15c79f"
+        },
+        {
+          "name": "qmax_get_quote",
+          "title": "Quote a buy or sell across QX and QSwap",
+          "description": "Prices an order and finds the cheapest route across the QX order book and the QSwap pool, splitting the order across both when that is cheaper. Nothing is placed.\n\nReturns an openInQMax link (when the order can be filled) that opens QMax with this order filled in, for the person to review and sign in their own wallet. Also returns the total in QU, the average price, each leg (venue, quantity, price range, fees, price impact), what each single market alone would cost, a plain-English line saying what the routing saved, and warnings. All amounts are QU; quantities are whole units. The quote is a snapshot: prices move, so it can differ a moment later.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "qty": {
+                "description": "How many units of the asset",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "side": {
+                "description": "Whether the order buys or sells the asset (a buy spends QU, a sell receives QU)",
+                "enum": ["buy", "sell"],
+                "type": "string"
+              },
+              "slippage_bps": {
+                "default": 100,
+                "description": "Slippage tolerance in basis points (100 = 1%), applied to the limits in route[].execution",
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "split": {
+                "default": true,
+                "description": "false prices the best single market only",
+                "type": "boolean"
+              }
+            },
+            "required": ["asset", "qty", "side"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b98602ec27ec56547e2b6738bca6def9291f26d60b88a6a0c4dcd5e93000d3a1"
+        },
+        {
+          "name": "qmax_get_sellers",
+          "title": "Who has been selling an asset, and what they paid",
+          "description": "For the last 7 days: the wallets that sold the asset on QX or QSwap, how long each had held the units (each unit sold is matched, first in first out, to the purchase it came from), what they paid and whether they sold above or below that, with a plain-language reading (\"what the numbers say\"). Read from the public Qubic archive, so the first call for an asset starts the reading and answers status \"working\" with its progress and what is known so far; a reading takes a minute or two, after which the status is \"ready\" and the answer is kept for six hours. The chain shows who sold and what they paid, not why. Free.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["asset"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5bbd606401bebe1220eb19d0fb9cadbf6621d705abd01bc4e1d02e31a29dee65"
+        },
+        {
+          "name": "qmax_get_tape",
+          "title": "Latest trades on QX and QSwap",
+          "description": "The most recent trades on both markets in one feed, newest first: time, market, asset, quantity, QU, price and direction. The direction is the TAKER's side (the person who started the trade): 'buy' or 'sell'. Rows also carry the transaction hash. The answer includes 'flow24h', the last 24 hours of buy versus sell volume, and 'latestId', the id to give as 'since' to get only newer trades. Served from memory, so cheap to poll.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Only this asset (leave out for all)",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "limit": {
+                "default": 30,
+                "description": "Most trades to return, newest first",
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "since": {
+                "description": "Only trades newer than this id (the latestId from an earlier call)",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "venue": {
+                "description": "Only trades on this market (QX or QSwap); leave out for both",
+                "enum": ["QX", "QSwap"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:227c9074fde2f8f6f2429c55f34ea74eb7da9f335da78ec042d4e53e84e0cb30"
+        },
+        {
+          "name": "qmax_get_wallet_ledger",
+          "title": "A wallet's QX and QSwap trade ledger",
+          "description": "Every QX and QSwap buy and sell a wallet made (read from public on-chain transfers, so any 60-letter identity works): price, QU net of fees, estimated fees, running position, and average-cost realized profit, plus current positions with unrealized profit and loss.\n\nESTIMATED. The 'warnings' and 'truncated' fields say that the archive has no events for about 10 to 14 June 2026, units that arrived before the window or by transfer have no known cost (selling them is not counted as profit), and QSwap liquidity changes appear as transfers. Unrealized P&L uses the mid or pool price, which can mislead on thin markets. Takes a few seconds and many archive reads, so it is rate limited per address. Not tax advice.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "days": {
+                "default": 180,
+                "description": "How many days back to read (1 to 365)",
+                "maximum": 365,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "identity": {
+                "description": "The wallet's 60-letter identity",
+                "pattern": "^[A-Z]{60}$",
+                "type": "string"
+              }
+            },
+            "required": ["identity"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:230bbd178ffe8c355e2117a00de0f98360acabd66712e266b920ee70fa0266f1"
+        },
+        {
+          "name": "qmax_list_assets",
+          "title": "List or search tradable Qubic assets",
+          "description": "Lists assets that trade on QX and/or QSwap, most liquid first, or searches by symbol.\n\nGives each asset's symbol and which markets it trades on ('QX', 'QSwap' or both: only assets on both can be split for a better price).\n\nReturns: { count, assets: [{ id, symbol, category ('contract' shares or 'token'), venues, priceQu, liquidityQu, activity }] }. Prices are QU per unit.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "category": {
+                "description": "Only smart-contract shares or only tokens",
+                "enum": ["contract", "token"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Most assets to return",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "description": "Part of a symbol to search for, e.g. 'QD'",
+                "maxLength": 32,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:80a8fa74eb41e989328a84fb6e3001093eda812a192118d95369fe71c412c5d0"
+        },
+        {
+          "name": "qmax_list_pools",
+          "title": "QSwap pools ranked by real fee income",
+          "description": "Every QSwap liquidity pool with its TVL, trailing swap volume, estimated fee APR (from real swap volume; only 0.192% of each swap's volume reaches liquidity providers), price change and impermanent loss over the window. A trailing estimate: past fees do not predict future fees, and volume that looks inflated (wash trading) is flagged in each pool's notes.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "limit": {
+                "default": 20,
+                "description": "Most pools to return",
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "sort": {
+                "default": "apr",
+                "description": "What to rank by: apr (fee yield), tvl (size of the pool) or volume",
+                "enum": ["apr", "tvl", "volume"],
+                "type": "string"
+              },
+              "window": {
+                "default": "7d",
+                "description": "The period fee yield is measured over",
+                "enum": ["7d", "30d"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:76e4835571b423f82675e65f455db2010e8bedb30972a51e2e6b1cb754fe91cb"
+        },
+        {
+          "name": "qmax_pool_detail",
+          "title": "One QSwap pool in detail, with a deposit estimate",
+          "description": "One pool's numbers explained, and for a deposit size (position_qu, the QU value of both sides together) an estimate of fees per day, per 30 days and the impermanent loss for price moves of 10%, 25% and 50%. Adding and removing liquidity each cost a flat 100,000 QU.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "position_qu": {
+                "description": "A deposit size to estimate for: the QU value of both sides together",
+                "maximum": 1000000000000000,
+                "minimum": 1,
+                "type": "number"
+              },
+              "window": {
+                "default": "7d",
+                "description": "The period fee yield is measured over",
+                "enum": ["7d", "30d"],
+                "type": "string"
+              }
+            },
+            "required": ["asset"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:514361df3ec7a42c1e64492e6caee15908435f1efd6450319c03642dd3185899"
+        },
+        {
+          "name": "qmax_swap_quote",
+          "title": "Plan a token-to-token swap",
+          "description": "Plans swapping one token for another as two linked trades: sell 'from' for QU (leg 1), then buy 'to' with the QU (leg 2), each routed across QX and QSwap by the best route. Read-only: nothing is signed.\n\nReturns both quotes, 'upfrontQu' (QU the wallet must hold before leg 1 for its flat fees), 'expectedOutQty' (what the swap should return) and 'minOutQty' (guaranteed by the limits only if neither price moves past the slippage limit), plus warnings. Leg 2 can only be sized exactly after leg 1 settles, from the wallet's real balance, so a swap is never one atomic transaction: if leg 1 completes and leg 2 cannot proceed you are left holding QU. Both tokens must trade on QX or QSwap; QU itself is not a swap leg (qmax_get_quote prices a plain purchase or sale for QU).",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "compare": {
+                "default": false,
+                "description": "Also plan the same swap forced onto each single market (QX or QSwap per leg) and say what QMax's route is worth against them (bestDeal). Slower.",
+                "type": "boolean"
+              },
+              "from": {
+                "description": "Token to sell",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "qty": {
+                "description": "How many units of 'from' to sell",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "slippage_bps": {
+                "default": 100,
+                "description": "Slippage tolerance in basis points (100 = 1%), applied to the limits of both legs",
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "to": {
+                "description": "Token to buy",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["from", "qty", "to"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:9be7f571c6846fb0a7b3f58e029fb31bd485b4486c0601d95d523318ad725cef"
+        },
+        {
+          "name": "qmax_venue_premium",
+          "title": "How far apart QX and QSwap prices were",
+          "description": "Hour by hour, the gap between the asset's QX and QSwap prices (positive = QSwap dearer) and how often it was wider than the trading costs for a trade of 'reference_qu'. This is an UPPER BOUND on arbitrage, not a profit: it uses hourly average prices, so it leaves out the QX bid-ask spread (often wider than the costs) and the delay between the two transactions. Returns { bothVenues, breakEvenPct, points, summary, note }.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "asset": {
+                "description": "Asset symbol, for example CFB or QDOGE (case does not matter). qmax_list_assets lists the tradable symbols.",
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              "range": {
+                "default": "30d",
+                "description": "How far back to measure the price gap",
+                "enum": ["7d", "30d", "90d", "all"],
+                "type": "string"
+              },
+              "reference_qu": {
+                "description": "Trade size in QU used to work out the break-even gap (default 10,000,000)",
+                "maximum": 1000000000000,
+                "minimum": 100000,
+                "type": "number"
+              }
+            },
+            "required": ["asset"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b2b9dd12deffd07aeb41c401ff9d4985bad06b2fd9e4412c84c28010a179b305"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "qmax_build_trading_bot",
+          "title": "Build a trading bot for Qubic, safely",
+          "description": "A step-by-step plan for designing, testing and writing a trading bot on QX and QSwap with the QMax tools and SDK. The bot runs on your own computer with its own wallet; nothing here places an order.",
+          "arguments": [
+            {
+              "name": "strategy",
+              "description": "What the bot should try to do, in a sentence (for example: sell QDOGE in small pieces when the QSwap price is above the QX bid)",
+              "required": false
+            },
+            {
+              "name": "asset",
+              "description": "The asset to start with, for example QDOGE",
+              "required": false
+            }
+          ],
+          "digest": "sha256:40490ed96c8a97d1fb16b4b6f852dd26ca80fe07f4eef166b7edd94b9b83f051"
+        }
+      ],
+      "digest": "sha256:b9057dbcd59ffd9c3d57d0faf8eb3a92d570ca0a7c7ba77f1f7170a56b85d550"
+    }
+  }
+}

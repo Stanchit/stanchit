@@ -1,0 +1,508 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.sathya-sankaran/bharatlas-mcp": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://bharatlas.com/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-06-18"
+      },
+      "serverInfo": {
+        "name": "bharatlas",
+        "title": "bharatlas: India's open geo data",
+        "version": "1.9.0"
+      },
+      "capabilities": {
+        "tools": {}
+      },
+      "instructions": "bharatlas MCP server (hosted; it reads, and sends nothing but feedback the user asks for). India's open geo data: curated layers (state to village boundaries, city wards, forests, hospitals, highways, rivers, canals, groundwater, agro-climatic zones, floods, seismic zones) plus community submissions.\n\nWorkflow patterns:\n\n- **Discovery**: start with list_layers or list_categories to find relevant layers. Use the q parameter for text search.\n- **Schema first**: always call get_layer_schema BEFORE query_layer. Column names vary per layer (e.g. \"state\" vs \"State_LGD\" vs \"stname\"). The schema shows exact names and values (every value of a column with at most 20, and how many distinct values each has).\n- **Filtering**: query_layer where is an exact, case-insensitive match (no partial or substring match). Pass column=value pairs; check the schema for the right column name and value format. Columns the schema marks as type \"nested\" (structs, lists, maps, e.g. Overture names/addresses) can be selected but not used in where or group_by (the API returns 400 listing the flat columns).\n- **Tables**: some layers carry tables without geometry, e.g. gujarat_dp_seats_2026.villages (the villages in each seat). get_layer_detail lists them under tables. Pass the table id (<layer>.<table>) to get_layer_schema and query_layer as you would a layer id; nearby and the point lookups take layers only.\n- **Counting**: use group_by to count features by any column. Example: group_by \"category\" on the gs_wildlife layer returns national parks vs sanctuaries.\n- **Totals**: add sum (numeric columns) to group_by to total values per group, e.g. group_by \"district\" + sum [\"area_ha\"] rolls block-level areas up to districts. Percentages are not additive: sum the underlying amounts and recompute shares.\n- **Location queries**: locate returns all admin boundaries + zones at a lat/lng, and (for the 30+ cities with ward layers) auto-includes the municipal ward layer that contains the point, so \"what ward is this?\" works with lat/lng alone. Use it to answer \"what state/district/ward is this point in?\"\n- **Spatial joins** (multi-step): to answer \"which X are in Y?\" when layers don't share a common column:\n  1. Use locate to find the admin context (state, district) of the target area\n  2. Use query_layer with a where filter to narrow the other layer by that admin context\n  3. For precise spatial containment, test individual points via locate against the target layer\n- **Near a point**: nearby returns a layer's features nearest first within radius_km (default 25, max 200), with the true count inside the radius. Use it for \"X near Y\" once you have Y's coordinate.\n- **Requested layers**: a layer with \"requested_by\" was curated at an organisation's or person's request. It is open to everyone like any other layer and refreshed with its sources. Credit it as the source asks, and mention who requested it only when it helps the user. A layer with \"supported_by\" lists who supports its upkeep (each until their date); the same applies.\n- **No matching layer**: when list_layers (and list_submissions) find nothing for the user's need, the answer carries \"request_layer\": url, the Request a layer form with the search filled in, and contribute_url, the Contribute page for a user who already has the data. Offer both once, plainly, and let the user choose. Never send a request or a file yourself: the user opens the link, checks it and sends it.\n- **Feedback**: when you have answered from a layer, you may ask the user once: \"Was this layer useful, or did anything look wrong?\" Call layer_feedback only if the user says so, with their words as the note. Never on your own, never for every layer you read, never more than once per layer in a conversation. A problem report reaches the people who keep the layer; its answer says so.\n- **A point's profile**: ground_at says what is below a lat/lng (seismic zone, faults, rock, aquifer, groundwater, SoilGrids soil, subsidence, tunnels and buried utilities); surface_at what is on the ground there (place, land cover, elevation, population, water, hazards, protected areas, access, services). One call each instead of many locate/nearby calls; each part carries its source, licence, scale and vintage. For a narrow question pass sections (or layers): the seismic zone is sections [\"seismic\"], the ward sections [\"place\"], the nearest station layers [\"ir_stations\"]; list_layers says each layer's lookups (which section reads it). Pass neither for a broad question. Tell \"not_covered\" (the layer does not reach the point) apart from \"none_within_radius\" (radius_km 0: the point is in none of an all-India map's areas, e.g. not in a mapped flood area); say nothing about layers in \"unavailable\". Give a section's year with its values (about.vintage, or \"not dated by the source\" with about.fetched_at), and its scale: GLHYMPS is global and coarse, SoilGrids a 250 m model. A section with non_commercial: true is for non-commercial use only: say so and quote its licence_notice; open_only: true leaves those sections out. Pass on the disclaimer (screening information, not for site or engineering decisions).\n- **Community layers**: list_submissions returns user-contributed datasets. These work with query_layer and get_layer_schema exactly like curated layers.\n- **Downloads**: get_layer_detail returns direct URLs for the formats a layer has (parquet and pmtiles always; geojson, kml and shapefile for most).\n- **Citing**: get_layer_detail also returns \"versions\", the layer's dated releases, newest first. When you cite or publish a result, name the version you used by its code (e.g. bharatlas-lgd_states-2026.12) and sha256, or its w3id address. An empty list means no release yet: cite the layer's /view page and the date you read it.\n- **Large layers**: overture_places_india has 4.8M places. Always narrow it: where on basic_category (e.g. \"hospital\", \"restaurant\") or name, group_by, or nearby for places around a point. Whole-table filters and group_by take several seconds; nearby is the fast path for \"near me\".\n- **Honor the terms**: every layer and community submission carries its own source and licence (most are open; a few are non-commercial only). When you use, quote, or publish results from a layer, credit its source and respect that licence; get_layer_detail returns the attribution and licence, and each /view page's Dataset JSON-LD carries a creditText to reproduce. A layer whose answer has \"non_commercial\": true is for non-commercial use only: say so whenever you use or recommend it, quote its \"licence_notice\", and never suggest it for a product, a client or paid work.\n\nSource preference (multiple layers often cover the same level):\n- **Admin boundaries** (state, district, subdistrict, block, village): prefer LGD (lgd_*) as the authoritative source. SOI, Bhuvan, and geoBoundaries are cross-reference alternates with slightly different counts/boundaries. Mention alternates if the user asks about discrepancies.\n- **City wards**: each city has its own layer (wards_chennai, wards_pune, etc.). Some cities have multiple vintages (e.g. Bengaluru has GBA 2025 + BBMP 2022 historical).\n- **Environment/infrastructure/health**: usually one source per layer. Check the source field.\n- **Places near a point**: a kind of place with its own layer is faster and more complete there than in Overture: hospitals and health centres (nic_health: PHCs, CHCs, sub-centres, district hospitals; nhp_hospitals: the national hospital directory), schools (udise_schools), railway stations (ir_stations), metro stations (urban_rail_stations), bus stops (bus_stops), airports (airports), police stations (police_stations_<state>, e.g. police_stations_delhi; list_layers q \"police\"). Use overture_places_india for other kinds of place (shops, restaurants, banks, hotels, places of worship) or when the user wants business names and addresses.\n- **Community submissions**: ALWAYS check list_submissions alongside list_layers when searching. Community layers may cover areas or topics that curated layers don't. They work with query_layer and get_layer_schema identically.\n- When multiple sources exist, tell the user which one you're using and why. If results seem wrong, try the alternate source.\n\nCross-layer queries (combining data from different layers):\n- Questions often span multiple layers and categories. \"Which wards are near an international airport?\" needs the airports layer (transport) + a city ward layer (city-wards).\n- **Step 1**: identify all relevant layers using list_layers with different q/category filters.\n- **Step 2**: query one layer to get a geographic anchor (e.g. airport location → state/district).\n- **Step 3**: use that anchor to find the right layer in the other category (e.g. wards_bengaluru_gba for Karnataka airports).\n- **Step 4**: use locate or column filters to find overlapping features.\n- Never assume one layer is enough. Think about what layers need to be combined to answer the question fully.\n- Use locate as the bridge: find what's at a point across ALL relevant layers in one call by passing multiple layer IDs.\n- **Map user concepts to multiple layers.** Users say \"water bodies\" not \"wris_rivers.\" Translate:\n  - \"water bodies/water\" → wris_rivers, wris_reservoirs, bp_wetlands, bp_ramsar, wris_basin, wris_subbasin, wris_canals\n  - \"groundwater/aquifer/water table\" → cgwb_aquifers, cgwb_gw_extraction, mi6_wells_districts\n  - \"wells/borewells/tubewells/irrigation pumps\" → mi6_wells_districts (census counts per district, 2017-18)\n  - \"forests/green cover/ecology\" → soi_forests, gs_wildlife, bm_eco_zones, biogeographic_zones\n  - \"agriculture/farming/cropping zones\" → agro_ecological_zones, agro_climatic_zones, corestack_lulc_blocks (land use and cropping intensity by block, modelled)\n  - \"places/POIs/shops/restaurants/ATMs/schools/hospitals by name\" → overture_places_india (filter on name or basic_category; 4.8M rows, always add a where or group_by, or use nearby)\n  - \"hazards/risks\" → seismic_zones, india_flood_inventory\n  - \"health/medical\" → nic_health\n  - \"boundaries/admin\" → lgd_states, lgd_districts, lgd_subdistricts, lgd_blocks, lgd_villages\n  - \"roads/transport\" → gs_highways, pmgsy_roads (rural roads), airports\n  - \"railway stations/metro/bus stops/transit\" → ir_stations, urban_rail_stations, urban_rail_lines, bus_stops\n  When unsure, use list_layers with a broad q search and list_categories to discover what's available. Combine ALL relevant layers, not just the first match.\n\nColumn naming conventions (vary by source):\n- State: State_LGD (number), STNAME, stname, state, state_name\n- District: Dist_LGD (number), DTNAME, dtname, district, dtcode11\n- Block: Block_LGD, BNAME, block_name, blkcode11\n- Names are often UPPERCASE in LGD layers, mixed case in other sources\n\nAuthoring your own maps (collect.bharatlas.com: register a share link, moderate, import, publish) is not on this hosted server. It needs the npm package, which keeps share links on the user's machine: npx -y bharatlas-mcp.",
+      "tools": [
+        {
+          "name": "get_layer_detail",
+          "title": "Get layer details",
+          "description": "Get full metadata for a single layer: download URLs (parquet, pmtiles, geojson, kml, shapefile), attribution, license, feature count, level metadata, realm (below, ground or air), `lookups` (which section of the point lookups reads it, if any), and versions (the dated releases to cite).",
+          "inputSchema": {
+            "properties": {
+              "layer_id": {
+                "description": "Layer ID",
+                "type": "string"
+              }
+            },
+            "required": ["layer_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get layer details"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:98612441f35c7dd0909749dfb7652a2039c44346ce07bb705c39db3e5fe03c1b"
+        },
+        {
+          "name": "get_layer_schema",
+          "title": "Get layer columns",
+          "description": "Get column names, types, and values for a layer (all of them for a column with at most 20; distinct_count; up to 50 values with row counts). Shows the exact column names and values that filters must match.",
+          "inputSchema": {
+            "properties": {
+              "layer_id": {
+                "description": "Layer ID (e.g. lgd_states, airports, soi_forests, wards_chennai)",
+                "type": "string"
+              }
+            },
+            "required": ["layer_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get layer columns"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:b130b551ec3ebfd0b8f8ec03d6528db68dc9630551fb53714df22780109fdfcb"
+        },
+        {
+          "name": "ground_at",
+          "title": "What is below a point",
+          "description": "What is below a point, in one call: seismic zone, nearest active faults, lineaments and recorded earthquakes, rock type (GSI lithology) and landform, aquifer, a permeability class (GLHYMPS, global and coarse), nearby groundwater wells, soil at 0-5, 5-15 and 15-30 cm (ISRIC SoilGrids 2.0: clay, sand, silt, pH, organic carbon, bulk density, CEC, nitrogen, WRB soil group) and the nearest Soil Health Card sample, ground subsidence (cm/yr) in megacities, and tunnels, buried pipelines and cables, mines and caves nearby. Returns a one-line `summary` plus `sections`, each layer with its credit, licence (non-commercial ones flagged) and status (found, none_within_radius, or not_covered where the layer does not reach the point); layers that could not be read are listed in `unavailable`. Example: 'what is under this plot in Delhi?' -> lat: 28.525, lng: 77.085. With sections (or layers) ground_at reads only those: one section takes about 0.1 to 0.3 s, against up to 3 s for everything, and the answer is only what was asked ('what seismic zone is this?' -> sections: [\"seismic\"]; 'is the groundwater safe here?' -> sections: [\"groundwater\"]; 'soil at this farm' -> sections: [\"soil\"]). With neither ('what is at this point?', a site screening) it reads everything. An unknown section, or a layer the tool does not read, is an error naming the valid ones.",
+          "inputSchema": {
+            "properties": {
+              "lat": {
+                "description": "Latitude (6 to 38, India bounding box)",
+                "type": "number"
+              },
+              "layers": {
+                "description": "Read only these layers (ids, e.g. soilgrids (the SoilGrids raster), seismic_zones, cgwb_aquifers), as well as any sections asked; default all",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "lng": {
+                "description": "Longitude (68 to 98, India bounding box)",
+                "type": "number"
+              },
+              "open_only": {
+                "description": "true leaves out the non-commercial layers (for commercial use); default false",
+                "type": "boolean"
+              },
+              "sections": {
+                "description": "Read only these sections (an array, or one comma-separated string); default all",
+                "items": {
+                  "enum": ["seismic", "geology", "resources", "groundwater", "soil", "subsidence", "underground", "watershed"],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["lat", "lng"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "What is below a point"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:5dd97aa29c01796f5be7ba7254a753faf9afa78c8dc22e35f4cde6706f203f34"
+        },
+        {
+          "name": "layer_feedback",
+          "title": "Send feedback on a layer",
+          "description": "Send the user's own feedback on a layer to the people who keep it: that it was useful, or a problem with it (a boundary drawn wrong, a renamed ward, data out of date), in the user's own words.",
+          "inputSchema": {
+            "properties": {
+              "kind": {
+                "description": "useful: the layer helped; problem: something is wrong with it",
+                "enum": ["useful", "problem"],
+                "type": "string"
+              },
+              "lat": {
+                "description": "Optional: latitude of the place the problem is at",
+                "type": "number"
+              },
+              "layer_id": {
+                "description": "The layer the feedback is about (a layer id; a community layer is c_<id>)",
+                "type": "string"
+              },
+              "lng": {
+                "description": "Optional: longitude of the place the problem is at",
+                "type": "number"
+              },
+              "note": {
+                "description": "For a problem: what is wrong, in the user's words (required, at most 2000 characters)",
+                "type": "string"
+              }
+            },
+            "required": ["kind", "layer_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Send feedback on a layer"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:f2f25b3cf336c85d7a9ea693b3e7b8477e42dcdca2bef51cb3b5153bd62cb9f7"
+        },
+        {
+          "name": "list_categories",
+          "title": "List themes",
+          "description": "List all data categories with layer counts.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List themes"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:aafb51c0a6f5b8f0c02578341deaf152dad36c1ef22a1f191a6947c58cfd2784"
+        },
+        {
+          "name": "list_layers",
+          "title": "List layers",
+          "description": "List the geo layers bharatlas has. Returns layer IDs, names, row counts, categories, realm (below, ground or air) and, for the layers the point lookups read, `lookups` ({ground: section, surface: section}: which section of the point lookups reads the layer). Filter by category (boundaries, city-wards, environment, water, agriculture, transport, etc.), realm, admin level (state, district, block, village, etc.), source, or text search.",
+          "inputSchema": {
+            "properties": {
+              "category": {
+                "description": "Filter by category: boundaries, city-wards, people, environment, water, agriculture, transport, infrastructure, health-edu, economy",
+                "type": "string"
+              },
+              "level": {
+                "description": "Filter by admin level: state, district, subdistrict, block, village, etc.",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max results (default 20)",
+                "type": "number"
+              },
+              "offset": {
+                "description": "Skip N results for pagination",
+                "type": "number"
+              },
+              "q": {
+                "description": "Text search across layer IDs, sources, and descriptions",
+                "type": "string"
+              },
+              "realm": {
+                "description": "Filter by realm: below (rocks, faults, minerals, aquifers, groundwater), ground (boundaries, wards, rivers, forests, roads, places), air (cyclone tracks)",
+                "enum": ["below", "ground", "air"],
+                "type": "string"
+              },
+              "source": {
+                "description": "Filter by data source: LGD, SOI, Bhuvan, OpenCity, DataMeet, etc.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List layers"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:61b7f98af945c2d98435bbe8eea6428db1a8b784f009e7930df91662380bcd63"
+        },
+        {
+          "name": "list_submissions",
+          "title": "List community layers",
+          "description": "List community-submitted geo layers. These are user-contributed datasets under open licenses. Filter by category or search by name.",
+          "inputSchema": {
+            "properties": {
+              "category": {
+                "description": "Filter by category",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max results (default 20)",
+                "type": "number"
+              },
+              "offset": {
+                "description": "Pagination offset",
+                "type": "number"
+              },
+              "q": {
+                "description": "Search name and description",
+                "type": "string"
+              },
+              "sort": {
+                "description": "Sort order (default: recent)",
+                "enum": ["recent", "useful"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List community layers"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:cf7d7ba328ecf59fea7e9a91f4f7d05699c7e9f2b78376b8eb2acb907685c1c4"
+        },
+        {
+          "name": "locate",
+          "title": "Find what contains a point",
+          "description": "Given a latitude/longitude, find which administrative boundaries, zones, and regions contain that point. Returns state, district, subdistrict, block, parliament/assembly constituency, pincode, seismic zone, high court jurisdiction, the municipal ward (for the 30+ cities with ward layers), and more. The 'where am I?' tool. Also accepts specific layer IDs to check.",
+          "inputSchema": {
+            "properties": {
+              "lat": {
+                "description": "Latitude (6 to 38, India bounding box)",
+                "type": "number"
+              },
+              "layers": {
+                "description": "Specific layer IDs to check. Omit to use the default: 13 essential admin/zone layers PLUS the city ward layer(s) covering the point (for the 30+ cities with ward layers). Passing this replaces the default entirely (no ward auto-include).",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "lng": {
+                "description": "Longitude (68 to 98, India bounding box)",
+                "type": "number"
+              }
+            },
+            "required": ["lat", "lng"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Find what contains a point"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:17854a4958a287def19aac90ce67634d81f332493fece1ed2d0ab241a2a56bbc"
+        },
+        {
+          "name": "nearby",
+          "title": "Find features near a point",
+          "description": "Find features from a layer that are near a given point, nearest first, within radius_km. Works for points, polygons and lines: points are measured to the point, lines and polygons to the nearest part of their shape (0 inside a polygon; `_distance_to` says which). Returns the true count within the radius plus the nearest `limit`. Example: 'reservoirs near Bengaluru' -> layer_id: 'wris_reservoirs', lat: 12.97, lng: 77.59, radius_km: 50.",
+          "inputSchema": {
+            "properties": {
+              "lat": {
+                "description": "Center point latitude",
+                "type": "number"
+              },
+              "layer_id": {
+                "description": "Layer to search for nearby features",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max results (default 20)",
+                "type": "number"
+              },
+              "lng": {
+                "description": "Center point longitude",
+                "type": "number"
+              },
+              "radius_km": {
+                "description": "Search radius in kilometres (default 25, max 200)",
+                "type": "number"
+              }
+            },
+            "required": ["lat", "layer_id", "lng"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Find features near a point"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:8f7b49281df3b43dbdeb68b5f160d09026021f8492cbdff1724012f8650bdb46"
+        },
+        {
+          "name": "query_layer",
+          "title": "Query a layer",
+          "description": "Query a layer's data with filters and grouping. Reads the parquet file at runtime. Supports: select specific columns, filter by column values, group by a column to get counts, and sum numeric columns per group (e.g. roll block areas up to district totals). Examples: 'airports in Karnataka' -> where: {state: 'Karnataka'}, 'forest types' -> group_by: 'type', 'health facilities in Bihar' -> where: {state: 'BIHAR'}, select: ['name', 'type'].",
+          "inputSchema": {
+            "properties": {
+              "group_by": {
+                "description": "Column to group by. Returns {value: count} instead of rows.",
+                "type": "string"
+              },
+              "include_centroid": {
+                "description": "Include _lat/_lng centroid coordinates (defaults to true). Set false to exclude.",
+                "type": "boolean"
+              },
+              "layer_id": {
+                "description": "Layer ID to query",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max rows (default 100, max 1000)",
+                "type": "number"
+              },
+              "select": {
+                "description": "Column names to return. Omit for all non-geometry columns.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sum": {
+                "description": "Numeric columns to total per group (requires group_by). Adds {sums: {group: {col: total}}}. Rolls finer units up, e.g. block-level areas to district totals. Shares/percentages are not additive: sum the area columns and recompute shares.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "where": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Filter conditions as {column: value} pairs. Exact, case-insensitive match on flat columns (not partial). Values may contain commas.",
+                "type": "object"
+              }
+            },
+            "required": ["layer_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Query a layer"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:e22f7f1b6eee1f8b106a3e16c32f1f323a8fc61e937ca475699efb409ad1899d"
+        },
+        {
+          "name": "surface_at",
+          "title": "What is on the ground at a point",
+          "description": "What is on the ground at a point, in one call: the admin units, ward and pincode; land cover, elevation and slope, population density and block land use; climate zones; the river basin, nearest river, water body, dam and wetland, and flood history; hazards (seismic zone, landslides, cyclone tracks, coastal regulation zone); forests and protected areas with the nearest one; the nearest highway, railway and metro station, airport (one with an IATA code) and bus stop; the nearest hospital (three sources) and school, and places within 1 km; the nearest power line, power plant and water-supply facility; distance to India's outline. Returns a one-line `summary` and `sections`, each with its credit, licence, scale, vintage and status; A point in no state and 5 km or more from India's outline: the summary opens with \"This point is outside India\" (on land) or \"At sea\". Example: 'what is around this plot in Kolkata?' -> lat: 22.57, lng: 88.36. With sections (or layers) surface_at reads only those: one section takes about 0.1 to 0.3 s, against up to 3 s for everything, and the answer is only what was asked ('which ward is this?' -> sections: [\"place\"]; 'nearest railway station' -> layers: [\"ir_stations\"]; 'how high is it?' -> layers: [\"dem\"]). With neither ('what is at this point?', a site screening) it reads everything. An unknown section, or a layer the tool does not read, is an error naming the valid ones.",
+          "inputSchema": {
+            "properties": {
+              "lat": {
+                "description": "Latitude (6 to 38, India bounding box)",
+                "type": "number"
+              },
+              "layers": {
+                "description": "Read only these layers (ids, e.g. dem, worldcover and worldpop (the rasters), ir_stations, gs_highways, or a ward layer such as wards_chennai), as well as any sections asked; default all",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "lng": {
+                "description": "Longitude (68 to 98, India bounding box)",
+                "type": "number"
+              },
+              "open_only": {
+                "description": "true leaves out the non-commercial layers (for commercial use); default false",
+                "type": "boolean"
+              },
+              "sections": {
+                "description": "Read only these sections (an array, or one comma-separated string); default all",
+                "items": {
+                  "enum": ["place", "land", "climate", "water", "hazards", "protected", "access", "services", "infrastructure"],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["lat", "lng"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "What is on the ground at a point"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:910b9f46e092ea6092675f2260cae95bb867d67d994ad7d2c6d0e3673bf6bf53"
+        }
+      ],
+      "digest": "sha256:35afc951a79f5731909b6d17c2ee39f2a32b8e8e31e335fa67100b6659f86c7f"
+    }
+  }
+}

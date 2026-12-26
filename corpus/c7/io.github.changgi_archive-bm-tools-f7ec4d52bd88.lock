@@ -1,0 +1,785 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.changgi/archive-bm-tools": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://archive-bm-tools.archives.ai.kr/api/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "mcp-typescript server on vercel",
+        "version": "0.1.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "공공기관 기록관리 담당자를 돕는 읽기 전용 커넥터입니다. (1) 법정 보존기간을 찾을 때는 retention_search → retention_row, 법령 하나를 통째로 볼 때는 retention_law를 씁니다. (2) 기관 기준표가 법보다 짧은지 볼 때는 retention_compare에 기록 이름과 기준표 기간을 넘깁니다 — 배열(items) 없이 name+period 한 건으로도 되고, preset=\"sample\"은 예시 4행을 바로 대조합니다. (3) 항·호·단서와 아래 법령(시행령·시행규칙·고시)으로 넘어간 기간은 retention_delegation으로 근거 경로를 확인합니다. (4) 옛 기록의 생산 당시 기간은 retention_history를 씁니다. (5) 이관 기한은 transfer_schedule로 계산하고, 여러 철을 한 번에 다룰 때는 저장소의 transfer-schedule 스킬을 안내합니다. (6) 여러 건을 한 번에 판정할 때는 bm_batch_judge에 rows=[{title, retention, year, format?, agency?}]를 넘깁니다(최대 50건 — 요약 통계와 건별 판정·법령 근거·이관 기한). (7) 표준·지침·해외표준·KS는 standard_lookup, 스킬 45종은 skill_catalog로 찾습니다. (8) 법령·기준표를 바꾸면 어떤 기록물의 처분이 뒤집히는지 볼 때는 law_semantic_diff를 씁니다(개정안 id·판정 갈래·반례 수) — Z3 오프라인 증명 결과이며 실제 판정은 bm_batch_judge가 합니다. (9) 답할 때는 데이터에 있는 법령명·조문·기간만 인용하고 새로 지어내지 마세요. 이 서버의 기준에 없는 법령은 \"이 서버의 기준에 없다\"고 밝히고 retention_search로 확인하라고 안내하세요. (10) 도구가 많아 헷갈리면 먼저 search_tools(query=…, category=…)로 필요한 도구를 찾고, 대용량 목록은 summary_only=true 로 집계 요약만 받으세요. (11) 이 서버는 데이터만 읽고 기관 시스템에 쓰지 않습니다 — 실제 이관·폐기·공개 결정은 사람이 합니다.",
+      "tools": [
+        {
+          "name": "bm_batch_judge",
+          "description": "기록물 여러 건(최대 50건)을 한 번에 '이관·평가심의·보류'로 나눈다 — 건마다 보존기간을 읽어 처리과→기록관 이관 기한(현행 vs 2027 규정)과 영구 이관·평가심의 연도를 계산하고, 기록 이름을 51종 법정 최소와 대조해 미달이면 '보류'로 세운다. 비밀기록물(classified=true)은 보존기간과 관계없이 '보류'로 세우고 보호기간·비밀 해제 확인을 안내한다. 돌려주는 것: 판정 합계·보존기간별 요약·확인할 것, 그리고 건별 판정과 사유·법령 근거·이관 기한. \"이관 대상만 골라 줘\", \"올해 평가심의·폐기 목록\", \"기준표 50건 일괄 점검\" 같은 요청에 쓴다. 폐기·이관 집행과 최종 판단은 담당자가 한다.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "basis_date": {
+                "default": "",
+                "description": "판정일 YYYY-MM-DD. 비우면 오늘(한국 시간)",
+                "type": "string"
+              },
+              "rows": {
+                "description": "판정할 기록물 배열 — 한 번에 50건까지",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "agency": {
+                      "default": "기록관",
+                      "description": "기록관·특수기록관 설치 여부 — 미설치면 2027 규정의 준기록관 확인 항목이 붙습니다",
+                      "enum": ["기록관", "미설치"],
+                      "type": "string"
+                    },
+                    "classified": {
+                      "default": false,
+                      "description": "비밀기록물이면 true — 보존기간과 관계없이 판정을 보류하고 부칙 제19조·보호기간 확인을 안내합니다",
+                      "type": "boolean"
+                    },
+                    "format": {
+                      "default": "전자",
+                      "description": "형태 — 비전자(종이·서면)면 현행 규정의 처리과 이관 기한이 1년 깁니다",
+                      "enum": ["전자", "비전자"],
+                      "type": "string"
+                    },
+                    "retention": {
+                      "description": "보존기간. 예: \"영구\", \"준영구\", \"30년\", \"10년\", \"5년\"",
+                      "type": "string"
+                    },
+                    "score": {
+                      "description": "단위과제 분류 점수(0~1, 선택). 0.15 미만이면 사람 검토 필요(needsHumanReview)로 표시하고 자동 판정을 확정하지 않습니다",
+                      "maximum": 1,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "title": {
+                      "description": "기록물명·단위과제명. 예: \"근로자 명부\", \"2025년 준공 도면\"",
+                      "type": "string"
+                    },
+                    "year": {
+                      "description": "생산(종료)연도 4자리. 예: 2025",
+                      "maximum": 2100,
+                      "minimum": 1900,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["retention", "title", "year"],
+                  "type": "object"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 건별 판정 전문 대신 요약(판정 합계·보존기간별 요약·확인할 것·상위 표본)만 돌려준다",
+                "type": "boolean"
+              }
+            },
+            "required": ["rows"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "bm_batch_judge"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:131c17c8ea32273a7d20c9545d44340eb11788c9ae48c628b141dcc2df14d114"
+        },
+        {
+          "name": "bm_stats",
+          "description": "이 서버의 데이터 규모와 지문 — 법정 보존기간 목록·위임 추적·연혁·51종 기준·표준 대응표·스킬 45종의 건수와 분포, 파일 sha256. 심사·점검용이며 언제나 같은 값이 나온다.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "bm_stats"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:04efd7cf0d2dff47a166d3ca06fd705aa8122c1097263c4be57d484feac6cea6"
+        },
+        {
+          "name": "health",
+          "description": "이 서버의 상태 — 프로토콜 · 도구 목록 · 데이터 지문 · 외부 의존 여부. 심사위원·모니터링용이며 언제나 같은 값이 나온다(외부 접속을 하지 않음).",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "health"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4d8807aeacb78cb29f8ff695bd6828152d7f72d232a966b7f2ef63cf4d41c698"
+        },
+        {
+          "name": "law_semantic_diff",
+          "description": "기록물관리법령·기준표가 바뀌면 어떤 기록물의 처분(이관·평가심의·보류)이 뒤집히는지 Z3로 증명한 결과를 보여 준다. 예: 이관 대상 기준 30년→20년이면 20년 보존 기록이 평가심의에서 이관으로 옮겨 간다. 가상 개정 실험이며 외부 전송 0바이트.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "examples": {
+                "default": 2,
+                "description": "갈래마다 보여 줄 반례 수",
+                "maximum": 3,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "preset": {
+                "default": "long_20y",
+                "description": "개정안 id. 예: long_20y(이관 30→20년) · legal_min_up(법정 최소 하한 10년) · classified_release(비밀 자동 보류 해제) · no_change(대조군)",
+                "type": "string"
+              },
+              "rule": {
+                "default": "",
+                "description": "판정 갈래만 볼 때: D1_TRANSFER·D2_HOLD·D3_REVIEW 또는 이관·보류·평가심의",
+                "type": "string"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 반례 목록 대신 판정별 요약(갈래·건수·첫 반례)만 돌려준다",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "law_semantic_diff"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:297ecd83ae23c7cc5fa4b5836963c73837ab8bab794ae9b3c1b94c3f7d5ea8dc"
+        },
+        {
+          "name": "retention_compare",
+          "description": "기관 기록관리기준표의 기록 이름과 보존기간을 51종 법정 최소 기준(28개 법령 — 근로기준법·산업안전보건법·의료법 시행규칙 9종·개인정보·보조금·재난·공직자윤리·소방훈련·급식·전기·저수조·폐기물·화학물질 등)과 대조해 '법정 최소 미달'을 찾는다. 배열 없이 name+period 한 건만 넣어도 되고, preset=\"sample\"로 예시 행을 바로 대조해 볼 수 있다. 심사·자체 점검에서 기준표가 법보다 짧게 잡힌 과제를 찾을 때 쓴다. 한 번에 20행까지.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "desc": {
+                "default": "",
+                "description": "한 건만 대조할 때의 단위과제 설명(선택)",
+                "type": "string"
+              },
+              "items": {
+                "description": "대조할 기준표 행들(배열). 한 건이면 name+period를 대신 쓴다",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "desc": {
+                      "description": "단위과제 설명(이름만으로 못 찾을 때 낱말을 넓혀 봄)",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "기록 이름·단위과제명. 예: \"근로자 명부\", \"진료기록부\", \"개인정보 접속기록\"",
+                      "type": "string"
+                    },
+                    "period": {
+                      "description": "기관 기준표의 보존기간. 예: \"3년\", \"5년\", \"준영구\"",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["name", "period"],
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "name": {
+                "default": "",
+                "description": "한 건만 대조할 때의 기록 이름·단위과제명. 예: \"진료기록부\"",
+                "type": "string"
+              },
+              "period": {
+                "default": "",
+                "description": "한 건만 대조할 때의 기관 기준표 보존기간. 예: \"3년\"",
+                "type": "string"
+              },
+              "preset": {
+                "default": "none",
+                "description": "sample=예시 4행(진료기록부·근로자 명부·개인정보 접속기록·소방훈련 기록)으로 바로 대조",
+                "enum": ["none", "sample"],
+                "type": "string"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 원문 대조표 대신 집계 요약(판정 분포·미달 목록·표본)만 돌려준다",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "retention_compare"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:38c803d60650be5001ca2f2a65e586d237ba2ec4aba3025c6d8b4fdcb4ac1583"
+        },
+        {
+          "name": "retention_delegation",
+          "description": "법률 → 시행령 → 시행규칙 → 고시로 넘어가며 정해지는 보존기간을 따라간다(위임 추적 11,781행). '○○령으로 정하는 서류', '장관이 고시하는 물질'처럼 기간이 아래 법령에 있는 경우 어느 조문이 몇 년인지 근거 경로로 보여 준다. 예: 산업안전보건법 제164조 → 시행규칙 제241조 → 고시 30년 물질.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "law": {
+                "default": "",
+                "description": "법령 이름 일부",
+                "type": "string"
+              },
+              "limit": {
+                "default": 8,
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "default": "",
+                "description": "찾을 낱말. 예: \"작업환경측정\", \"건강진단\", \"처방전\", \"접속기록\"",
+                "type": "string"
+              },
+              "state": {
+                "default": "all",
+                "description": "found=기간이 그 문장에 있음 · delegated=아래 법령에서 찾아 붙임 · missing=가리키는 조문을 못 찾음",
+                "enum": ["all", "found", "delegated", "missing"],
+                "type": "string"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 원문 목록 대신 집계 요약(상태·법령·기간 분포·표본)만 돌려준다",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "retention_delegation"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:c94c1768589f9d0b701b580c97ea576a6489f18dd1673ba294af19bc233f536b"
+        },
+        {
+          "name": "retention_history",
+          "description": "옛 기록을 평가할 때 '생산 당시'의 법정 보존기간을 확인한다 — 법령 판본별 기간 변화(216행 · 34법령 · 51기록 종류). 예: 재난상황의 기록 3년 → 2014년부터 5년, 진료기록부 1962년 판본부터.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "law": {
+                "default": "",
+                "description": "법령 이름 일부. 예: \"의료법 시행규칙\"",
+                "type": "string"
+              },
+              "limit": {
+                "default": 12,
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 원문 연혁표 대신 집계 요약(기록 종류·기간 분포·표본)만 돌려준다",
+                "type": "boolean"
+              },
+              "what": {
+                "default": "",
+                "description": "기록 종류 또는 낱말. 예: \"재난상황\", \"진료기록부\", \"간호기록부\", \"건강진단\"",
+                "type": "string"
+              },
+              "year": {
+                "description": "그 해에 시행되던 판본만 고르기. 예: 2010",
+                "maximum": 2100,
+                "minimum": 1900,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "retention_history"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d941ec8afbc884f8c7d8c8323a0b1828ce932eb684bb7a939754d6c6e96c79bd"
+        },
+        {
+          "name": "retention_law",
+          "description": "법령 하나에 흩어진 법정 보존기간을 조문 순서로 모아 보여 준다(조문별 기간 + 위임 추적 건수). \"의료법 시행규칙의 기록 보존기간 전부\", \"근로기준법은 몇 년인가\" 같은 질문에 쓴다.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "law": {
+                "description": "법령 이름(정확히 또는 일부). 예: \"의료법 시행규칙\", \"근로기준법\", \"산업안전보건법\"",
+                "type": "string"
+              },
+              "limit": {
+                "default": 14,
+                "maximum": 40,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 원문 목록 대신 집계 요약(건수·분포·표본)만 돌려준다",
+                "type": "boolean"
+              }
+            },
+            "required": ["law"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "retention_law"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:6029a90d1fbb04e4624748da569e14aeccce41b06e761296335607532b34f58b"
+        },
+        {
+          "name": "retention_row",
+          "description": "retention_search 결과의 id로 법정 보존기간 행 하나를 전문으로 읽는다 — 원문 문장 · 기산 · 의무자 · 성격 · 판정 · law.go.kr 링크. 조문 근거를 그대로 인용해야 할 때 쓴다.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "description": "retention_search가 보여 준 [번호]",
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "retention_row"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4f18bec12052a2cb8a2da0e32116b01b2958bc36eda4feaec979fe8aa1b1a102"
+        },
+        {
+          "name": "retention_search",
+          "description": "법정 보존기간 전수 목록(10,113건 · 법령·행정규칙·자치법규)에서 낱말·법령명·기간·성격으로 찾는다. \"휴가 서류 며칠 보관\", \"개인정보 접속기록\", \"지자체 조례 보조금\", \"지나면 파기(상한)가 있는 법령\" 같은 질문의 첫 도구. 결과 id로 retention_row를 부르면 원문 문장 전문이 나온다.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "law": {
+                "default": "",
+                "description": "법령 이름 일부. 예: \"의료법\", \"근로기준법\", \"○○시 조례\"",
+                "type": "string"
+              },
+              "limit": {
+                "default": 8,
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "nature": {
+                "default": "all",
+                "description": "min=최소 보존(그 기간까지 보관) · cap=지나면 파기(상한)",
+                "enum": ["all", "min", "cap"],
+                "type": "string"
+              },
+              "org": {
+                "default": "",
+                "description": "기관으로 거르기(행정규칙·자치법규일 때). 예: \"서울특별시\"",
+                "type": "string"
+              },
+              "period": {
+                "default": "",
+                "description": "보존기간으로 거르기. 예: \"3년\", \"영구\", \"30년\"",
+                "type": "string"
+              },
+              "query": {
+                "default": "",
+                "description": "찾을 낱말(띄우면 모두 들어간 행을 먼저). 예: \"휴가 서류\", \"개인정보 접속기록\", \"재난상황 기록\"",
+                "type": "string"
+              },
+              "source": {
+                "default": "all",
+                "description": "법령 / 행정규칙(고시·훈령) / 자치법규(조례·규칙) / 별표·서식",
+                "enum": ["all", "법령", "행정규칙", "자치법규", "별표"],
+                "type": "string"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 원문 목록 대신 집계 요약(건수·분포·표본 3건·절감률)만 돌려준다(Code Execution 요약)",
+                "type": "boolean"
+              },
+              "verdict": {
+                "default": "all",
+                "description": "판정: duty=보존 의무 · check=확인 필요 · noduty=의무 아님 가능성",
+                "enum": ["all", "duty", "check", "noduty"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "retention_search"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:2460f3494375afbe05c1f7a1e7a0086a32f35d1c1225c99783a6ea1d4e4a6eb9"
+        },
+        {
+          "name": "search_tools",
+          "description": "도구 전체 스키마를 미리 올리지 않고 질문에 맞는 도구를 찾는 메타도구(Tool Search). 키워드·분류로 찾아 상위 limit 개의 이름·분류·한 줄 요약·필수 인자만 돌려준다(전체 inputSchema 없음) — 고른 도구만 활성화하세요. 예: query=\"보존기간 대조\", query=\"이관 일정\", category=\"retention\".",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "category": {
+                "default": "all",
+                "description": "분류로 좁히기",
+                "enum": ["all", "retention", "transfer", "bm", "standards", "skills", "semantic", "meta"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 5,
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "default": "",
+                "description": "찾을 낱말·질문(한국어). 비우면 category 전체를 이름순으로",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "search_tools"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f5cc892c0f17f32490882bc21246f37403ca216ec7d47007ce49ea7a3fa18e0c"
+        },
+        {
+          "name": "skill_catalog",
+          "description": "기록관리 스킬 45종과 시나리오 8종의 안내 — 무슨 일을 하는지, 어떤 스크립트가 있는지, 어떻게 시켜 보는지. \"기록관리 자동화 뭐가 있나\", \"청사 이전\", \"폐교 인계\" 같은 요청에 맞는 스킬을 찾아 준다.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 8,
+                "maximum": 45,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "default": "",
+                "description": "낱말. 예: \"이관\", \"보존기간\", \"청사 이전\", \"PDF/A\", \"개인정보\"",
+                "type": "string"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 스킬 전문 설명 대신 이름·한 줄 요약 목록만 돌려준다",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "skill_catalog"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:1ffa4ca1f56510b48b51b23de7b5fba5ed11e8a74d6b88935278067242029328"
+        },
+        {
+          "name": "standard_lookup",
+          "description": "기록관리 표준·지침·해외표준·KS 전수 대응표에서 찾는다 — 국가기록포털 표준 33·지침 18·매뉴얼 12·규격·서식 5·KS 12종·해외표준 134건이 어느 스킬에 어떻게 반영됐는지. \"OAIS는 어디에 쓰나\", \"PDF/A 기준\", \"해외표준 중 반영한 것\" 같은 질문에 쓴다.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 6,
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "default": "",
+                "description": "낱말. 예: \"PDF/A\", \"OAIS\", \"보존시설\", \"재난\", \"ISAD\"",
+                "type": "string"
+              },
+              "scope": {
+                "default": "all",
+                "description": "foreign=해외표준 · ks=한국산업표준 · nak=국가기록원 표준 · menu=표준·지침·매뉴얼 게시물",
+                "enum": ["all", "foreign", "ks", "nak", "menu"],
+                "type": "string"
+              },
+              "summary_only": {
+                "default": false,
+                "description": "true면 원문 대응표 대신 집계 요약(분류별 건수·표본)만 돌려준다",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "standard_lookup"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f499c8e84de71c688ce996b2363555e94c1938f9b0897de26888f0430bd599f7"
+        },
+        {
+          "name": "transfer_schedule",
+          "description": "기록물철 하나의 이관 기한을 계산한다 — 처리과→기록관(현행 vs 2027. 1. 1. 시행 시행령) · 기록관→영구기록물관리기관(종료연도+6, 경과조치 +11) · 비전자·비밀·기관 미설치·연장 한도·경과조치(부칙 제16·17조). 2026년 말~2027년 이관 계획의 첫 도구.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "basis_date": {
+                "default": "",
+                "description": "판정일 YYYY-MM-DD. 비우면 오늘(한국 시간)",
+                "type": "string"
+              },
+              "bichi_end": {
+                "default": "",
+                "description": "비치기록물이면 비치 종료일 YYYY-MM-DD",
+                "type": "string"
+              },
+              "classified": {
+                "default": false,
+                "description": "비밀기록물이면 true(부칙 제19조 확인 항목이 붙습니다)",
+                "type": "boolean"
+              },
+              "end_year": {
+                "description": "기록물철의 종료(생산)연도. 예: 2025",
+                "maximum": 2100,
+                "minimum": 1900,
+                "type": "integer"
+              },
+              "form": {
+                "default": "전자",
+                "description": "형태 — 비전자(종이·서면)면 현행 규정의 기한이 1년 더 깁니다",
+                "enum": ["전자", "비전자"],
+                "type": "string"
+              },
+              "moved_year": {
+                "description": "이미 기록관으로 이관한 해(있으면)",
+                "maximum": 2100,
+                "minimum": 1900,
+                "type": "integer"
+              },
+              "org": {
+                "default": "기록관",
+                "description": "기록관·특수기록관 설치 여부 — 미설치면 2027 규정은 5년 범위 연장(준기록관 확인)",
+                "enum": ["기록관", "미설치"],
+                "type": "string"
+              },
+              "retention": {
+                "default": "5년",
+                "description": "보존기간. 예: \"영구\", \"준영구\", \"30년\", \"10년\", \"5년\", \"3년\", \"1년\"",
+                "type": "string"
+              },
+              "rule": {
+                "default": "auto",
+                "description": "auto=판정일로 고름 · current=현행(2026. 12. 31.까지) · 2027=개정 규정",
+                "enum": ["auto", "current", "2027"],
+                "type": "string"
+              }
+            },
+            "required": ["end_year"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "transfer_schedule"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:6859e3c847c4c135ed6e6c8997a78fc3d19be1d1cf3bf119b5d5ff72f2a355ce"
+        }
+      ],
+      "digest": "sha256:4749277e8cacbebb3076346bd45011890c99613b3bbf86f86e23c3ddcbb29496"
+    }
+  }
+}

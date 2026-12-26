@@ -1,0 +1,980 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.theluckystrike/bill-splitter": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://bill-splitter.zovo.one/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "bill-splitter",
+        "version": "1.0.0"
+      },
+      "capabilities": {
+        "resources": {
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Zovo Bill Splitter splits a restaurant bill item by item with tax, tip, service charge, and coupons shared in proportion to what each person ordered; settles group trip or roommate expenses with the fewest possible payments; and splits rent by room size or income. All amounts are exact to the cent and always add up to the total. Call a tool again with the full corrected arguments to change anything.",
+      "tools": [
+        {
+          "name": "settle_group_expenses",
+          "title": "Settle group expenses",
+          "description": "Use this when a group (trip, vacation, roommates, couple, event) has several shared expenses paid by different people and wants to know who owes who and how to settle up. Each expense can be split equally, by exact amounts, by percentages, or by shares. Returns each person's balance (paid minus share, summing to exactly zero) and the fewest payments that settle every balance to the cent, plus a CSV of payments, balances, and expenses. One currency per call: mixed currencies are rejected and nothing is converted. Does not send payment requests, move money, or remember the group; for one restaurant bill use split_bill.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "currency": {
+                "description": "ISO 4217 code for every expense, e.g. USD, EUR, GBP. Defaults to USD. Mixed currencies are rejected; nothing is converted.",
+                "maxLength": 8,
+                "type": "string"
+              },
+              "expenses": {
+                "description": "Every shared expense. Example: [{\"description\": \"Airbnb\", \"amount\": 360, \"paid_by\": \"Ana\"}, {\"description\": \"Gas\", \"amount\": 90, \"paid_by\": \"Ben\", \"split_among\": [\"Ben\", \"Chloe\"]}]. Record a repayment already made as an expense paid_by the person who paid it back, with split_among set to the person who received it.",
+                "items": {
+                  "properties": {
+                    "amount": {
+                      "description": "Total paid, e.g. 360. Optional only for split exact, where it defaults to the sum of the amounts.",
+                      "type": "number"
+                    },
+                    "currency": {
+                      "description": "ISO 4217 code if different from the top-level currency. All expenses in one call must share one currency.",
+                      "maxLength": 8,
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "What it was for, e.g. \"Airbnb\" or \"Groceries\".",
+                      "maxLength": 80,
+                      "type": "string"
+                    },
+                    "paid_by": {
+                      "description": "The one person who paid, e.g. \"Ana\".",
+                      "maxLength": 40,
+                      "type": "string"
+                    },
+                    "split": {
+                      "description": "How to divide it: equal (default), exact (money amounts per person), percent (must add up to 100), or shares (weights such as 2 nights vs 1 night).",
+                      "enum": ["equal", "exact", "percent", "shares"],
+                      "type": "string"
+                    },
+                    "split_among": {
+                      "description": "Who shares this cost, e.g. [\"Ana\", \"Ben\", \"Chloe\"]. Omit or use [\"everyone\"] for the whole group. The payer is included only if listed.",
+                      "items": {
+                        "maxLength": 40,
+                        "type": "string"
+                      },
+                      "maxItems": 50,
+                      "type": "array"
+                    },
+                    "split_values": {
+                      "additionalProperties": {
+                        "type": "number"
+                      },
+                      "description": "Per-person values for exact, percent, or shares, keyed by name, e.g. {\"Ana\": 2, \"Ben\": 1} for shares or {\"Ana\": 45.5, \"Ben\": 14.5} for exact.",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "required": ["paid_by"],
+                  "type": "object"
+                },
+                "maxItems": 300,
+                "type": "array"
+              },
+              "people": {
+                "description": "Everyone in the group, e.g. [\"Ana\", \"Ben\", \"Chloe\", \"Dev\"]. Needed when \"everyone\" should include someone who never paid. Optional otherwise.",
+                "items": {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              "title": {
+                "description": "Optional label, e.g. \"Lisbon trip\".",
+                "maxLength": 80,
+                "type": "string"
+              }
+            },
+            "required": ["expenses"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "currency": {
+                "type": "string"
+              },
+              "display": {
+                "additionalProperties": false,
+                "properties": {
+                  "moved": {
+                    "type": "string"
+                  },
+                  "spent": {
+                    "type": "string"
+                  }
+                },
+                "required": ["moved", "spent"],
+                "type": "object"
+              },
+              "downloads": {
+                "additionalProperties": false,
+                "properties": {
+                  "csv": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "expense_count": {
+                "type": "number"
+              },
+              "expenses": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amount": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "paid_by": {
+                      "type": "string"
+                    },
+                    "split": {
+                      "type": "string"
+                    },
+                    "split_among": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "split_values": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["amount", "description", "paid_by", "split", "split_among", "split_values"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "expenses_shown": {
+                "type": "number"
+              },
+              "hints": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "settle",
+                "type": "string"
+              },
+              "minimal": {
+                "type": "boolean"
+              },
+              "minor_units": {
+                "type": "number"
+              },
+              "nonzero_balances": {
+                "type": "number"
+              },
+              "people": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "balance": {
+                      "type": "string"
+                    },
+                    "display_balance": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "paid": {
+                      "type": "string"
+                    },
+                    "share": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "enum": ["gets_back", "owes", "settled"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["balance", "display_balance", "name", "paid", "share", "status"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "totals": {
+                "additionalProperties": false,
+                "properties": {
+                  "moved": {
+                    "type": "string"
+                  },
+                  "spent": {
+                    "type": "string"
+                  }
+                },
+                "required": ["moved", "spent"],
+                "type": "object"
+              },
+              "transfer_count": {
+                "type": "number"
+              },
+              "transfers": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amount": {
+                      "type": "string"
+                    },
+                    "display": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["amount", "display", "from", "to"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["currency", "display", "downloads", "expense_count", "expenses", "expenses_shown", "hints", "kind", "minimal", "minor_units", "nonzero_balances", "people", "title", "totals", "transfer_count", "transfers", "warnings"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Settle group expenses"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "meta": {
+            "openai/outputTemplate": "ui://widget/bill-splitter-v1-1.0.0-f3d28b332fda60d6a820fdd37ade58dd7369561451d76afb15cd8edbd7fb7081.html",
+            "openai/toolInvocation/invoked": "Settle-up ready",
+            "openai/toolInvocation/invoking": "Settling up",
+            "openai/widgetAccessible": true,
+            "ui": {
+              "resourceUri": "ui://widget/bill-splitter-v1-1.0.0-f3d28b332fda60d6a820fdd37ade58dd7369561451d76afb15cd8edbd7fb7081.html"
+            }
+          },
+          "digest": "sha256:c4706a0ea8273dd1fac3cf63f5846414e025e6150f773bee348d958e9ec03798"
+        },
+        {
+          "name": "split_bill",
+          "title": "Split a bill",
+          "description": "Use this when the user wants to split a restaurant bill, check, receipt, takeout order, or any single bill between people: evenly or item by item (who had what), with tax, tip, service charge, coupons, delivery fees, or rounding up. Tax, tip, and service charge are shared in proportion to each person's pre-tax subtotal; every share is exact to the cent and the shares add up exactly to the total (largest-remainder rounding). Optional paid_by lists who owes the payer. Does not read receipt photos (pass the items as text), handle several payers or many bills (use settle_group_expenses), or convert currencies.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "bill_amount": {
+                "description": "Use instead of items to split one amount evenly, e.g. 120. It is the amount before any tax_percent or tip_percent you add here; if the bill already includes tax, leave tax out.",
+                "type": "number"
+              },
+              "currency": {
+                "description": "ISO 4217 code, e.g. USD, EUR, GBP, JPY. Defaults to USD. JPY has no decimals, KWD has three.",
+                "maxLength": 8,
+                "type": "string"
+              },
+              "discount_amount": {
+                "description": "Coupon or deal on the whole bill in money, applied before tax, e.g. 15.",
+                "type": "number"
+              },
+              "discount_percent": {
+                "description": "Coupon or deal on the whole bill in percent, applied before tax, e.g. 10.",
+                "type": "number"
+              },
+              "equal_fee_amount": {
+                "description": "A flat fee split equally rather than by what people ordered, e.g. a 6.99 delivery fee or a cover charge.",
+                "type": "number"
+              },
+              "items": {
+                "description": "Line items from the receipt with who shared each one. Example: [{\"description\": \"Pizza\", \"price\": 24, \"shared_by\": [\"Ana\", \"Ben\"]}, {\"description\": \"Salad\", \"price\": 12, \"shared_by\": [\"Chloe\"]}]. Omit and use bill_amount to split one total evenly.",
+                "items": {
+                  "properties": {
+                    "description": {
+                      "description": "What it was, e.g. \"Margherita pizza\" or \"Bottle of wine\".",
+                      "maxLength": 80,
+                      "type": "string"
+                    },
+                    "price": {
+                      "description": "Price of one unit before tax and tip, in the bill currency, e.g. 18.50.",
+                      "type": "number"
+                    },
+                    "quantity": {
+                      "description": "How many units, e.g. 2 for two beers at the same price. Defaults to 1.",
+                      "type": "number"
+                    },
+                    "shared_by": {
+                      "description": "Names of the people who shared this item, e.g. [\"Ana\", \"Ben\"]. Omit (or use [\"everyone\"]) for an item everyone shared. Repeating a name gives that person an extra share.",
+                      "items": {
+                        "maxLength": 40,
+                        "type": "string"
+                      },
+                      "maxItems": 50,
+                      "type": "array"
+                    },
+                    "weights": {
+                      "description": "Optional unequal portions in the same order as shared_by, e.g. [2, 1] when Ana ate twice as much as Ben.",
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 50,
+                      "type": "array"
+                    }
+                  },
+                  "required": ["price"],
+                  "type": "object"
+                },
+                "maxItems": 200,
+                "type": "array"
+              },
+              "paid_by": {
+                "description": "Who paid the whole bill, e.g. \"Ana\". Adds a list of who owes them how much.",
+                "maxLength": 40,
+                "type": "string"
+              },
+              "people": {
+                "description": "Everyone splitting the bill, e.g. [\"Ana\", \"Ben\", \"Chloe\"]. Needed when some items are shared by everyone or when someone had nothing. Optional if every item lists shared_by.",
+                "items": {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "type": "array"
+              },
+              "people_count": {
+                "description": "Number of people when names are not given, e.g. 5. They are labelled Person 1 to Person 5.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "round_up_to": {
+                "description": "Round each person's share up to a multiple of this amount, e.g. 1 for whole dollars or 5. The extra is shown separately.",
+                "type": "number"
+              },
+              "service_charge_amount": {
+                "description": "Service charge in money, e.g. 9.75.",
+                "type": "number"
+              },
+              "service_charge_percent": {
+                "description": "Service charge rate added by the restaurant, e.g. 12.5. Shared in proportion to each person's subtotal.",
+                "type": "number"
+              },
+              "tax_amount": {
+                "description": "Tax in money exactly as printed on the receipt, e.g. 7.38. Shared in proportion to each person's subtotal.",
+                "type": "number"
+              },
+              "tax_percent": {
+                "description": "Sales tax or VAT rate added on top of the item subtotal (after any discount), e.g. 8.875. Use tax_amount instead when the receipt shows the tax in money.",
+                "type": "number"
+              },
+              "tip_amount": {
+                "description": "Tip in money, e.g. 25. Shared in proportion to each person's subtotal.",
+                "type": "number"
+              },
+              "tip_base": {
+                "description": "What tip_percent applies to: pre_tax (default, subtotal after discounts) or post_tax (subtotal plus service charge plus tax).",
+                "enum": ["pre_tax", "post_tax"],
+                "type": "string"
+              },
+              "tip_percent": {
+                "description": "Tip rate, e.g. 18 or 20. Calculated on the pre-tax subtotal unless tip_base is post_tax.",
+                "type": "number"
+              },
+              "title": {
+                "description": "Optional label, e.g. \"Dinner at Luigi's\".",
+                "maxLength": 80,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "check": {
+                "additionalProperties": false,
+                "properties": {
+                  "equals_total": {
+                    "type": "boolean"
+                  },
+                  "shares_sum": {
+                    "type": "string"
+                  }
+                },
+                "required": ["equals_total", "shares_sum"],
+                "type": "object"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "display": {
+                "additionalProperties": false,
+                "properties": {
+                  "discount": {
+                    "type": "string"
+                  },
+                  "fee": {
+                    "type": "string"
+                  },
+                  "rounding": {
+                    "type": "string"
+                  },
+                  "service_charge": {
+                    "type": "string"
+                  },
+                  "subtotal": {
+                    "type": "string"
+                  },
+                  "tax": {
+                    "type": "string"
+                  },
+                  "tip": {
+                    "type": "string"
+                  },
+                  "total": {
+                    "type": "string"
+                  }
+                },
+                "required": ["discount", "fee", "rounding", "service_charge", "subtotal", "tax", "tip", "total"],
+                "type": "object"
+              },
+              "hints": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "items": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amount": {
+                      "type": "string"
+                    },
+                    "description": {
+                      "type": "string"
+                    },
+                    "everyone": {
+                      "type": "boolean"
+                    },
+                    "price": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "string"
+                    },
+                    "shared_by": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "shares": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "weights": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["amount", "description", "everyone", "price", "quantity", "shared_by", "shares", "weights"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "bill",
+                "type": "string"
+              },
+              "labels": {
+                "additionalProperties": false,
+                "properties": {
+                  "discount": {
+                    "type": "string"
+                  },
+                  "service_charge": {
+                    "type": "string"
+                  },
+                  "tax": {
+                    "type": "string"
+                  },
+                  "tip": {
+                    "type": "string"
+                  }
+                },
+                "required": ["discount", "service_charge", "tax", "tip"],
+                "type": "object"
+              },
+              "minor_units": {
+                "type": "number"
+              },
+              "owes": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "amount": {
+                      "type": "string"
+                    },
+                    "display": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["amount", "display", "from", "to"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "paid_by": {
+                "type": ["string", "null"]
+              },
+              "people": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "discount": {
+                      "type": "string"
+                    },
+                    "display_total": {
+                      "type": "string"
+                    },
+                    "fee": {
+                      "type": "string"
+                    },
+                    "items": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "rounding": {
+                      "type": "string"
+                    },
+                    "service_charge": {
+                      "type": "string"
+                    },
+                    "tax": {
+                      "type": "string"
+                    },
+                    "tip": {
+                      "type": "string"
+                    },
+                    "total": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["discount", "display_total", "fee", "items", "name", "rounding", "service_charge", "tax", "tip", "total"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "settings": {
+                "additionalProperties": {},
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "title": {
+                "type": "string"
+              },
+              "totals": {
+                "additionalProperties": false,
+                "properties": {
+                  "discount": {
+                    "type": "string"
+                  },
+                  "fee": {
+                    "type": "string"
+                  },
+                  "rounding": {
+                    "type": "string"
+                  },
+                  "service_charge": {
+                    "type": "string"
+                  },
+                  "subtotal": {
+                    "type": "string"
+                  },
+                  "tax": {
+                    "type": "string"
+                  },
+                  "tip": {
+                    "type": "string"
+                  },
+                  "total": {
+                    "type": "string"
+                  }
+                },
+                "required": ["discount", "fee", "rounding", "service_charge", "subtotal", "tax", "tip", "total"],
+                "type": "object"
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["check", "currency", "display", "hints", "items", "kind", "labels", "minor_units", "owes", "paid_by", "people", "settings", "title", "totals", "warnings"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Split a bill"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "meta": {
+            "openai/outputTemplate": "ui://widget/bill-splitter-v1-1.0.0-f3d28b332fda60d6a820fdd37ade58dd7369561451d76afb15cd8edbd7fb7081.html",
+            "openai/toolInvocation/invoked": "Bill split",
+            "openai/toolInvocation/invoking": "Splitting the bill",
+            "openai/widgetAccessible": true,
+            "ui": {
+              "resourceUri": "ui://widget/bill-splitter-v1-1.0.0-f3d28b332fda60d6a820fdd37ade58dd7369561451d76afb15cd8edbd7fb7081.html"
+            }
+          },
+          "digest": "sha256:b34aab0c5f3071f167e8cf0a4b6c5a4bb36928e3d3931988e45358ccf4660723"
+        },
+        {
+          "name": "split_rent",
+          "title": "Split rent",
+          "description": "Use this when roommates or housemates want to split rent fairly: by bedroom size (square feet or metres) with a shared-space portion split per occupant, by income, or equally, with optional per-room adjustments (private bathroom, no window), couples sharing a room, and utilities split per occupant. Every amount is exact to the cent and the parts add up exactly to the rent. Does not give legal or tenancy advice, collect rent, or handle one-off shared expenses (use settle_group_expenses for those).",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "basis": {
+                "description": "How to split: room_size (default when every room has a size), income (in proportion to income), or equal (per occupant).",
+                "enum": ["room_size", "income", "equal"],
+                "type": "string"
+              },
+              "currency": {
+                "description": "ISO 4217 code, e.g. USD, EUR, GBP. Defaults to USD.",
+                "maxLength": 8,
+                "type": "string"
+              },
+              "extra_costs": {
+                "description": "Other monthly costs split equally per occupant, e.g. 180 for utilities and internet.",
+                "type": "number"
+              },
+              "rooms": {
+                "description": "Each bedroom or person. Example: [{\"name\": \"Ana\", \"size\": 160}, {\"name\": \"Ben\", \"size\": 120}, {\"name\": \"Chloe\", \"size\": 100}].",
+                "items": {
+                  "properties": {
+                    "adjustment_percent": {
+                      "description": "Optional premium or reduction on the room's size-based part, e.g. 10 for a private bathroom or -10 for no window.",
+                      "type": "number"
+                    },
+                    "income": {
+                      "description": "Monthly or yearly income (same period for everyone) when splitting by income, e.g. 5200.",
+                      "type": "number"
+                    },
+                    "name": {
+                      "description": "Who lives there or the room label, e.g. \"Ana\" or \"Big room (Ana & Ben)\".",
+                      "maxLength": 40,
+                      "type": "string"
+                    },
+                    "occupants": {
+                      "description": "People sharing this room, e.g. 2 for a couple. Shared space and extra costs are split per occupant. Defaults to 1.",
+                      "maximum": 9007199254740991,
+                      "minimum": -9007199254740991,
+                      "type": "integer"
+                    },
+                    "size": {
+                      "description": "Bedroom floor area in any one unit used for all rooms (square feet or square metres), e.g. 140.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["name"],
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "shared_area": {
+                "description": "Area of shared space (kitchen, living room, shared bathroom) in the same unit as the room sizes, e.g. 400. Its share of the total area is split equally per occupant.",
+                "type": "number"
+              },
+              "shared_percent": {
+                "description": "Alternative to shared_area: percent of the rent treated as shared space and split equally per occupant, e.g. 40. Defaults to 50 for room_size when shared_area is not given.",
+                "type": "number"
+              },
+              "total_rent": {
+                "description": "Total monthly rent for the home, e.g. 3200.",
+                "type": "number"
+              }
+            },
+            "required": ["rooms", "total_rent"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "assumptions": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "basis": {
+                "type": "string"
+              },
+              "currency": {
+                "type": "string"
+              },
+              "display": {
+                "additionalProperties": false,
+                "properties": {
+                  "extra_costs": {
+                    "type": "string"
+                  },
+                  "rent": {
+                    "type": "string"
+                  },
+                  "total": {
+                    "type": "string"
+                  }
+                },
+                "required": ["extra_costs", "rent", "total"],
+                "type": "object"
+              },
+              "hints": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "const": "rent",
+                "type": "string"
+              },
+              "minor_units": {
+                "type": "number"
+              },
+              "rooms": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "adjustment_percent": {
+                      "type": ["string", "null"]
+                    },
+                    "display_total": {
+                      "type": "string"
+                    },
+                    "extras_part": {
+                      "type": "string"
+                    },
+                    "income": {
+                      "type": ["string", "null"]
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "occupants": {
+                      "type": "number"
+                    },
+                    "per_person": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "percent_of_rent": {
+                      "type": "string"
+                    },
+                    "shared_part": {
+                      "type": "string"
+                    },
+                    "size": {
+                      "type": ["string", "null"]
+                    },
+                    "size_part": {
+                      "type": "string"
+                    },
+                    "total": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["adjustment_percent", "display_total", "extras_part", "income", "name", "occupants", "per_person", "percent_of_rent", "shared_part", "size", "size_part", "total"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "settings": {
+                "additionalProperties": {},
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "shared_percent": {
+                "type": ["string", "null"]
+              },
+              "shared_source": {
+                "type": ["string", "null"]
+              },
+              "totals": {
+                "additionalProperties": false,
+                "properties": {
+                  "extra_costs": {
+                    "type": "string"
+                  },
+                  "rent": {
+                    "type": "string"
+                  },
+                  "shared_pool": {
+                    "type": "string"
+                  },
+                  "size_pool": {
+                    "type": "string"
+                  },
+                  "total": {
+                    "type": "string"
+                  }
+                },
+                "required": ["extra_costs", "rent", "shared_pool", "size_pool", "total"],
+                "type": "object"
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["assumptions", "basis", "currency", "display", "hints", "kind", "minor_units", "rooms", "settings", "shared_percent", "shared_source", "totals", "warnings"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Split rent"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "meta": {
+            "openai/outputTemplate": "ui://widget/bill-splitter-v1-1.0.0-f3d28b332fda60d6a820fdd37ade58dd7369561451d76afb15cd8edbd7fb7081.html",
+            "openai/toolInvocation/invoked": "Rent split",
+            "openai/toolInvocation/invoking": "Splitting the rent",
+            "openai/widgetAccessible": true,
+            "ui": {
+              "resourceUri": "ui://widget/bill-splitter-v1-1.0.0-f3d28b332fda60d6a820fdd37ade58dd7369561451d76afb15cd8edbd7fb7081.html"
+            }
+          },
+          "digest": "sha256:1513e98c96fc0b705ecad0cf6d01696f6ab3101ae44b0fbcd06979c6bc0527af"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "ui://widget/bill-splitter-v1-1.0.0-f3d28b332fda60d6a820fdd37ade58dd7369561451d76afb15cd8edbd7fb7081.html",
+          "name": "bill-splitter-widget",
+          "title": "Zovo Bill Splitter view",
+          "description": "Interactive view for Zovo Bill Splitter.",
+          "mimeType": "text/html;profile=mcp-app",
+          "meta": {
+            "ui": {
+              "csp": {
+                "connectDomains": [],
+                "resourceDomains": []
+              },
+              "domain": "https://bill-splitter.zovo.one",
+              "prefersBorder": true
+            }
+          },
+          "digest": "sha256:6f824284afc842a8a3ffc889fd5f1da0c5d888f28864388483eda5888bfd0719"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "ui://widget/bill-splitter-{version}.html",
+          "name": "bill-splitter-widget-legacy",
+          "title": "Zovo Bill Splitter view (previous versions)",
+          "mimeType": "text/html;profile=mcp-app",
+          "digest": "sha256:9137a5ef29db7a55e5101e250bc7b8de31f04c17c1372f48edaac7811968267e"
+        }
+      ],
+      "digest": "sha256:4d1535ec7f53515ad6c0394c43ceef0bf43a529c441e5130e853680a2ed128a2"
+    }
+  }
+}

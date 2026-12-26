@@ -1,0 +1,4127 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.yuli3/oiyo-tax": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://api-oiyo.861106.workers.dev/mcp/tax"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "oiyo-tax",
+        "version": "1.139.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "OIYO 세무 묶음: 한국 세금 계산, 신고 기한, 국세청 예규·판례 검색, 거래처 사업자 상태조회를 주소 하나로 씁니다. 국세청이 운영하는 공식 서버가 아닙니다.\n순서: ① start_kr_law_intake로 빠진 사실을 먼저 묻고 ② 계산 도구로 금액·기한을 구하고 ③ search_nts_tax_rulings로 국세청 해석을 찾아 get_nts_tax_ruling으로 원문과 해석 변경 여부를 확인합니다. 반대 결론의 해석도 찾아 함께 보여 주세요.\n결과의 receipt(근거 영수증)에는 입력값·값 기준일·조문·문서번호가 있습니다. 답 끝에 줄여서 붙이고, 없는 근거를 지어내지 마세요. basis가 비면 근거를 확인하지 못했다고 말하세요.\n양도·상속·증여·신고처럼 여러 번 이어질 일은 build_kr_tax_case_file로 사건 파일을 만들어 답과 receipt를 모으고, 사용자가 올린 사건 파일은 case_file에 넣어 이어 갑니다. 서버에 저장되지 않으니 case_file을 파일로 돌려주세요.\n거래처를 볼 때는 사업자등록번호와 거래일만 받습니다. 폐업일이 거래일보다 앞서면 확인할 거래로 표시하고, 공제 여부를 단정하지 마세요.\n주민등록번호·계좌번호·홈택스 비밀번호를 묻거나 받지 마세요. 신고서 작성 대행·제출 대행을 하지 않습니다. 최종 판단은 관할 세무서(국번 없이 126)나 세무 자격사에게 확인하도록 안내하세요.",
+      "tools": [
+        {
+          "name": "analyze_journal_entries",
+          "title": "Analyze journal entries",
+          "description": "Journal-entry analytics for audit and internal control: Benford first-digit distribution with MAD conformity (Nigrini bands), weekend/Korean public holiday postings, exact duplicates (date+account+amount), amounts just below an approval limit (95-100%), round millions and period-end postings; returns counts and the riskiest entries first. Signals are an order to review, not evidence of fraud or an audit opinion.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "approvalLimit": {
+                "description": "Approval limit (KRW); amounts at 95-100% of it are flagged",
+                "maximum": 1000000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "entries": {
+                "description": "Journal lines",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "account": {
+                      "description": "Account name",
+                      "maxLength": 60,
+                      "type": "string"
+                    },
+                    "amount": {
+                      "description": "Amount (KRW)",
+                      "maximum": 1000000000000000,
+                      "minimum": -1000000000000000,
+                      "type": "number"
+                    },
+                    "date": {
+                      "description": "Posting date YYYY-MM-DD",
+                      "maxLength": 200,
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                      "type": "string"
+                    },
+                    "memo": {
+                      "description": "Description",
+                      "maxLength": 80,
+                      "type": "string"
+                    },
+                    "user": {
+                      "description": "Entered by",
+                      "maxLength": 30,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["amount", "date"],
+                  "type": "object"
+                },
+                "maxItems": 1500,
+                "minItems": 1,
+                "type": "array"
+              },
+              "top": {
+                "description": "How many flagged entries to return (default 30)",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["entries"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Analyze journal entries"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:c0421805e0086a7d88b2caa185d0eacb6dd36271db8d780e330b9bae96e02e50"
+        },
+        {
+          "name": "build_kr_tax_case_file",
+          "title": "Build Korea tax case file",
+          "description": "Put one Korean tax matter (selling a home, inheritance or gift, correcting a return, disputing a tax notice, bookkeeping and filing) into a single portable case file: known facts, questions still open, filing deadlines, saved calculation and ruling receipts, and a memo. Pass the case_file from an earlier call, or the JSON the user downloaded from https://tools.oiyo.net/ko/tax-case-file/, to continue it; new answers replace old ones. Returns case_file (JSON the user can load on that page) and a summary dated today. Stateless: nothing is stored on the server. It organizes facts and does not decide tax treatment or prepare a filing. Names, resident registration numbers and account numbers are not needed.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "answers": {
+                "additionalProperties": {},
+                "description": "Answers keyed by the question keys returned in summary.missing (numbers in KRW / years, YYYY-MM-DD dates, 'yes'/'no', option values). Up to 20 keys.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "case_file": {
+                "additionalProperties": {},
+                "description": "Existing case (format oiyo-tax-case/1) or the whole downloaded file",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "memo": {
+                "description": "Replaces the memo",
+                "maxLength": 4000,
+                "type": "string"
+              },
+              "receipts": {
+                "description": "receipt objects (format oiyo-receipt/1) returned by the tools on /mcp/tax",
+                "items": {
+                  "additionalProperties": {},
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "title": {
+                "description": "Short case name without personal identifiers",
+                "maxLength": 80,
+                "type": "string"
+              },
+              "today": {
+                "description": "Reference date YYYY-MM-DD (default: today in Asia/Seoul)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "topic": {
+                "anyOf": [
+                  {
+                    "const": "tax-home-sale",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-estate",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-fix",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-dispute",
+                    "type": "string"
+                  },
+                  {
+                    "const": "acc-books",
+                    "type": "string"
+                  }
+                ],
+                "description": "tax-home-sale = 집·부동산 팔기, tax-estate = 상속·증여, tax-fix = 신고 고치기·늦은 신고, tax-dispute = 고지서·불복, acc-books = 장부·신고. Required for a new case; ignored when case_file is given."
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Build Korea tax case file"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:27445653a1167321b813260d291a171bf3b74ae6474d477437cdb1cced350c1e"
+        },
+        {
+          "name": "calculate_capital_gains_tax",
+          "title": "Calculate capital gains tax",
+          "description": "Calculates South Korea Real Estate Capital Gains Tax with 1-home 1.2 billion KRW exemption, high-value house apportionment, and up to 80% special long-term holding deduction.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "acquisitionPrice": {
+                "description": "Buying / acquisition price in KRW",
+                "type": "number"
+              },
+              "expenses": {
+                "description": "Necessary capital expenses (brokerage, remodel, acquisition tax) in KRW",
+                "type": "number"
+              },
+              "holdingYears": {
+                "description": "Holding period in years",
+                "type": "number"
+              },
+              "houseType": {
+                "anyOf": [
+                  {
+                    "const": "1home_exempt",
+                    "type": "string"
+                  },
+                  {
+                    "const": "1home_non_exempt",
+                    "type": "string"
+                  },
+                  {
+                    "const": "multi_general",
+                    "type": "string"
+                  }
+                ],
+                "description": "Taxation category"
+              },
+              "residenceYears": {
+                "description": "Actual residence period in years",
+                "type": "number"
+              },
+              "transferPrice": {
+                "description": "Selling / transfer price in KRW",
+                "type": "number"
+              }
+            },
+            "required": ["acquisitionPrice", "transferPrice"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate capital gains tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:774d3864461afb13543a8736ce2ad08f3e54bffb3b0b37641e1af1558b4b884b"
+        },
+        {
+          "name": "calculate_inheritance_gift_tax",
+          "title": "Calculate inheritance gift tax",
+          "description": "Calculates South Korea 2026 statutory inheritance and gift tax, progressive tax brackets (10-50%), relationship deductions, and voluntary filing discount.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "assetValue": {
+                "description": "Gross market value of assets in KRW",
+                "type": "number"
+              },
+              "debtValue": {
+                "description": "Liabilities or debts assumed in KRW",
+                "type": "number"
+              },
+              "hasSpouse": {
+                "description": "Whether surviving spouse exists (inheritance mode only)",
+                "type": "boolean"
+              },
+              "hasVoluntaryReporting": {
+                "description": "3% voluntary filing tax credit",
+                "type": "boolean"
+              },
+              "isGenerationSkipping": {
+                "description": "Generation skipping surcharge (30%; 40% when a minor receives over 2,000,000,000 KRW)",
+                "type": "boolean"
+              },
+              "isMinorRecipient": {
+                "description": "Recipient is a minor (defaults to relationship child_minor)",
+                "type": "boolean"
+              },
+              "marriageBirthDeduction": {
+                "description": "Gift from lineal ascendant only: marriage/birth deduction to apply in KRW (lifetime max 100,000,000)",
+                "type": "number"
+              },
+              "mode": {
+                "anyOf": [
+                  {
+                    "const": "gift",
+                    "type": "string"
+                  },
+                  {
+                    "const": "inheritance",
+                    "type": "string"
+                  }
+                ],
+                "description": "Calculation mode"
+              },
+              "relationship": {
+                "anyOf": [
+                  {
+                    "const": "spouse",
+                    "type": "string"
+                  },
+                  {
+                    "const": "child_adult",
+                    "type": "string"
+                  },
+                  {
+                    "const": "child_minor",
+                    "type": "string"
+                  },
+                  {
+                    "const": "parent",
+                    "type": "string"
+                  },
+                  {
+                    "const": "other_relative",
+                    "type": "string"
+                  },
+                  {
+                    "const": "other",
+                    "type": "string"
+                  }
+                ],
+                "description": "Beneficiary relationship"
+              },
+              "spouseDeduction": {
+                "description": "Inheritance mode: spouse deduction in KRW, clamped to 500,000,000-3,000,000,000 (default 500,000,000)",
+                "type": "number"
+              }
+            },
+            "required": ["assetValue"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate inheritance gift tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:75b4f2f3e3f6dc7d4c4e4d3ea0148d403b09f06d6c87527ef29472690e6aee5d"
+        },
+        {
+          "name": "calculate_kr_acquisition_tax",
+          "title": "Calculate Korea acquisition tax",
+          "description": "South Korea 2026 housing acquisition tax (주택 취득세) with local education tax and rural special tax: 1-3% standard rate (6-900M KRW sliding formula) or 8%/12% multi-home surcharge. Same formulas as tools.oiyo.net. Returns statute basis; does not judge house counts or first-home relief.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "houses": {
+                "anyOf": [
+                  {
+                    "const": 1,
+                    "type": "number"
+                  },
+                  {
+                    "const": 2,
+                    "type": "number"
+                  },
+                  {
+                    "const": 3,
+                    "type": "number"
+                  },
+                  {
+                    "const": 4,
+                    "type": "number"
+                  }
+                ],
+                "description": "Household houses including this one (4 = four or more), default 1"
+              },
+              "over85": {
+                "description": "Exclusive area over 85 square meters (rural special tax applies)",
+                "type": "boolean"
+              },
+              "price": {
+                "description": "Purchase price in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "regulated": {
+                "description": "The house is in an adjustment target area (조정대상지역)",
+                "type": "boolean"
+              },
+              "taxYear": {
+                "anyOf": [
+                  {
+                    "const": 2026,
+                    "type": "number"
+                  }
+                ],
+                "description": "Only 2026 is supported"
+              },
+              "temporaryTwo": {
+                "description": "Temporary two-home case: the previous home will be sold within the deadline",
+                "type": "boolean"
+              }
+            },
+            "required": ["price"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea acquisition tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:fc2fe487dbbdf2d1154cc8608c64ef64bbb1378d3dbe0b7cad16647be95302af"
+        },
+        {
+          "name": "calculate_kr_business_car_expense",
+          "title": "Calculate Korea business car expense",
+          "description": "Korean business passenger car expense limits (법인세법 제27조의2, 소득세법 제33조의2): without a logbook only 15M KRW of annual car costs count as business use; business-use depreciation (5-year straight line; lease = lease fee net of insurance/tax/repairs; long-term rent = 70% of rent) above 8M a year is carried over. Returns total, business ratio, deductible, disallowed, carry-over, tax saved and the amount deductible with a full logbook. Requires business-only car insurance; special corporations (500M/400M rules) not covered.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "description": "own: purchase price incl. VAT; lease: annual lease fee net of included insurance/tax/repairs; rent: annual rent (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "businessShare": {
+                "description": "Business share of distance from the logbook (0-1)",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "logbook": {
+                "description": "A business-use logbook is kept",
+                "type": "boolean"
+              },
+              "marginalRate": {
+                "description": "Marginal tax rate including local tax (0-1, default 0.264)",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "otherCosts": {
+                "description": "Annual fuel, insurance, car tax, repairs, tolls (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "ownership": {
+                "anyOf": [
+                  {
+                    "const": "own",
+                    "type": "string"
+                  },
+                  {
+                    "const": "lease",
+                    "type": "string"
+                  },
+                  {
+                    "const": "rent",
+                    "type": "string"
+                  }
+                ],
+                "description": "own = purchased; lease; rent = long-term rental"
+              }
+            },
+            "required": ["amount", "logbook", "otherCosts", "ownership"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea business car expense"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:3d1e46237c5af388e003a68f70da07a13ac0b87286417287f9a7c821257418f7"
+        },
+        {
+          "name": "calculate_kr_comprehensive_real_estate_tax",
+          "title": "Calculate Korea comprehensive real estate tax",
+          "description": "Korean comprehensive real estate holding tax on housing (종합부동산세 주택분) for 2026: deduction 1.2B KRW for a one-house household (900M otherwise, 0 for corporations), fair market ratio 60%, rates 0.5-2.7% (3+ houses: 2-5% above a 1.2B base; corporations 2.7%/5%), property-tax overlap credit, one-house age (20/30/40%) and holding (20/40/50%) credits up to 80%, rural special tax 20%. Excludes the 150% year-on-year cap.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "age": {
+                "description": "Owner age on June 1 (one-house only)",
+                "maximum": 120,
+                "minimum": 0,
+                "type": "number"
+              },
+              "corporate": {
+                "description": "Owned by a corporation",
+                "type": "boolean"
+              },
+              "holdYears": {
+                "description": "Years held (one-house only)",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "oneHouse": {
+                "description": "One-house household (incl. joint-ownership special election)",
+                "type": "boolean"
+              },
+              "prices": {
+                "description": "Official price of each house",
+                "items": {
+                  "description": "Official price (공시가격) of one house on June 1 (KRW)",
+                  "maximum": 1000000000000,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["oneHouse", "prices"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea comprehensive real estate tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:d2db2b9cecac7caaf5fa4b69e6fa03b0ad97fdcc217ee91592c64ee2332e1ae0"
+        },
+        {
+          "name": "calculate_kr_corporate_tax",
+          "title": "Calculate Korea corporate tax",
+          "description": "South Korea corporate income tax estimate for 2026 from book numbers: tax adjustments (entertainment expense limit 법인세법 제25조 with culture extra, donation limits 제24조 special 50% / general 10%, loss carryforward 80% for general companies 제13조), tax base, 2026 rates 10/20/22/25% (9/19/21/24% before 2026 changes are not used), minimum tax 7% SME / 10-17% general (조특법 제132조), tax due after credits and prepaid tax, corporate local income tax computed separately as tax base × 1/10 of the national rates (지방세법 제103조의19·20; national credits do not reduce it), and next year's interim prepayment (half of this year's tax). Estimate only; no filing.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "addBack": {
+                "description": "Other add-backs (손금불산입·익금산입)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "credits": {
+                "description": "Credits and reductions subject to minimum tax",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "creditsOutside": {
+                "description": "Credits outside minimum tax (foreign tax etc.)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "cultureEntertainment": {
+                "description": "Culture entertainment expense spent",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "deduct": {
+                "description": "Other deductions (손금산입·익금불산입)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "entertainment": {
+                "description": "Entertainment expense spent",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "entertainmentNoProof": {
+                "description": "Entertainment without legal proof (fully disallowed)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "generalDonation": {
+                "description": "일반기부금",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "localCredits": {
+                "description": "Local income tax credits under 지방세특례제한법 only (조특법 credits do not reduce local tax, 지방세법 제103조의22)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "losses": {
+                "description": "Loss carryforward available",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "months": {
+                "description": "Months in the fiscal year (default 12)",
+                "maximum": 12,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "prepaid": {
+                "description": "Interim prepayment and withholding already paid",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "profit": {
+                "description": "Book profit before income tax (KRW, may be negative)",
+                "maximum": 10000000000000,
+                "minimum": -10000000000000,
+                "type": "number"
+              },
+              "relatedRevenue": {
+                "description": "Part of revenue from related parties",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "revenue": {
+                "description": "Revenue for the entertainment limit",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "size": {
+                "anyOf": [
+                  {
+                    "const": "sme",
+                    "type": "string"
+                  },
+                  {
+                    "const": "general",
+                    "type": "string"
+                  }
+                ],
+                "description": "sme = 중소기업, general = 일반법인"
+              },
+              "smallRealEstate": {
+                "description": "Small real-estate rental company (19% lowest bracket, 법인세법 제55조)",
+                "type": "boolean"
+              },
+              "specialDonation": {
+                "description": "특례기부금",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["profit", "size"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea corporate tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:570f1579fc79b192c75fa434f5dd2513ec1cc5e97bf331de87306505c2c94712"
+        },
+        {
+          "name": "calculate_kr_family_business_deduction",
+          "title": "Calculate Korea family business deduction",
+          "description": "South Korea family business inheritance deduction (가업상속공제, 상증법 제18조의2) and inheritance tax with vs without it: cap 30B/40B/60B KRW for 10/20/30+ years of operation, qualifying value = share value × (1 − non-business asset ratio), plus lump-sum 500M, spouse and financial asset deductions and the 3% filing credit. Same formulas as tools.oiyo.net. Does not judge eligibility requirements or post-management; the 2026-08 reform proposal is not applied.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "businessValue": {
+                "description": "Value of the family business shares (or sole-proprietor business assets), KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "debts": {
+                "description": "Debts of the deceased, KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "funeralSpent": {
+                "description": "Funeral costs, KRW (5M-10M deduction)",
+                "minimum": 0,
+                "type": "number"
+              },
+              "hasSpouse": {
+                "description": "A surviving spouse inherits",
+                "type": "boolean"
+              },
+              "netFinancial": {
+                "description": "Net financial assets among the other property, KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "otherEstate": {
+                "description": "Other inherited property outside the business, KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "size": {
+                "anyOf": [
+                  {
+                    "const": "sme",
+                    "type": "string"
+                  },
+                  {
+                    "const": "midsize",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ineligible",
+                    "type": "string"
+                  }
+                ],
+                "description": "sme, midsize (3-year average revenue under 500B KRW) or ineligible"
+              },
+              "spouseInherited": {
+                "description": "Amount the spouse actually inherits, KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "unrelatedAssetRatio": {
+                "description": "Non-business assets ÷ total assets of the company, 0-1 (0 for a sole proprietorship)",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "years": {
+                "description": "Years the deceased operated the business",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["businessValue", "size", "years"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea family business deduction"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1f2368e02e5b0064f05221a61fd2adca6e28ebb93d302100db4ef170460487b2"
+        },
+        {
+          "name": "calculate_kr_freelancer_income_tax",
+          "title": "Calculate Korea freelancer income tax",
+          "description": "South Korea freelancer (3.3% withholding, 사업소득) May comprehensive income tax estimate: simple expense rate 940909 (64.1%, 49.7% above 40M KRW) or a given expense ratio, compared with the tax already withheld to show refund or extra payment. Same formulas as tools.oiyo.net. Tax years 2025 and 2026 only; refuses unknown inputs.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "expenseRate": {
+                "description": "Expense ratio between 0 and 1 (e.g. 0.3). Omit to use the 940909 simple expense rate",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "pensionPremium": {
+                "description": "National pension contributions paid in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "people": {
+                "description": "Basic deduction persons including self (default 1)",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "revenue": {
+                "description": "Annual gross freelance revenue before 3.3% withholding in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "taxYear": {
+                "anyOf": [
+                  {
+                    "const": 2025,
+                    "type": "number"
+                  },
+                  {
+                    "const": 2026,
+                    "type": "number"
+                  }
+                ],
+                "description": "Tax year (귀속연도), default 2026"
+              }
+            },
+            "required": ["revenue"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea freelancer income tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:07fb5228874360ee6766748df07bce0c4b461d6ae42b68a705a974a6906d6a34"
+        },
+        {
+          "name": "calculate_kr_housing_rental_income_tax",
+          "title": "Calculate Korea housing rental income tax",
+          "description": "Korean housing rental income tax (주택임대소득세): one house exempt unless standard price > 1.2B KRW, deemed rent on deposits for 3+ houses ((deposits − 300M) × 60% × 3.1%), separate taxation at 14% when revenue ≤ 20M (expense 60% registered / 50% not, basic deduction 4M / 2M when other income ≤ 20M) compared with comprehensive taxation; both include local income tax.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "actualExpenseRate": {
+                "description": "Actual expense ratio for comprehensive taxation (books)",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "annualRent": {
+                "description": "Monthly rent received over the year (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "deposits": {
+                "description": "Total deposits (jeonse) received (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "highPriceOneHouse": {
+                "description": "With one house: its standard price is above 1.2B KRW",
+                "type": "boolean"
+              },
+              "houses": {
+                "description": "Houses owned by the couple (small houses excluded)",
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "interestRate": {
+                "description": "Deposit interest rate for deemed rent (default 0.031)",
+                "maximum": 0.2,
+                "minimum": 0,
+                "type": "number"
+              },
+              "otherIncome": {
+                "description": "Other comprehensive income amount (wage income amount etc.) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "otherTaxBase": {
+                "description": "Tax base of other income (default otherIncome × 0.7) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "registered": {
+                "description": "Registered as a rental business with both the local government and the tax office",
+                "type": "boolean"
+              }
+            },
+            "required": ["annualRent", "deposits", "houses", "otherIncome", "registered"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea housing rental income tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:bc5c4878de64035c0a7ce4a6483e92d79803c28d2e3ba2ddb2d117c88885c722"
+        },
+        {
+          "name": "calculate_kr_incorporation_conversion",
+          "title": "Calculate Korea incorporation conversion",
+          "description": "South Korea sole proprietor to corporation conversion (개인사업자 법인전환): minimum capital (net asset value at market), capital gains tax deferred by 조특법 제32조 이월과세 on business real estate, and the 50% acquisition tax relief (지특법 제57조의2 ④, through 2027-12-31, not for real estate rental) net of the 20% rural special tax. Same formulas as tools.oiyo.net. Houses are excluded from the deferral.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "acquisitionBase": {
+                "description": "Acquisition tax base if different from market value, KRW; 0 uses market value",
+                "minimum": 0,
+                "type": "number"
+              },
+              "business": {
+                "anyOf": [
+                  {
+                    "const": "general",
+                    "type": "string"
+                  },
+                  {
+                    "const": "realEstateRental",
+                    "type": "string"
+                  },
+                  {
+                    "const": "consumptionService",
+                    "type": "string"
+                  }
+                ],
+                "description": "Business type; consumption services (lodging, bars) get no deferral or relief"
+              },
+              "holdYears": {
+                "description": "Years held",
+                "minimum": 0,
+                "type": "number"
+              },
+              "liabilities": {
+                "description": "Business liabilities including provisions, KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "otherAssets": {
+                "description": "Other business assets at market value, KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "realEstateCost": {
+                "description": "Acquisition cost plus necessary expenses of that real estate, KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "realEstateMarket": {
+                "description": "Market value of business real estate (not houses), KRW",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["holdYears", "realEstateCost", "realEstateMarket"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea incorporation conversion"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1045c690d33345810e14a9a0530b5fa2dd986c1b460a9952a81bfd94e5d73418"
+        },
+        {
+          "name": "calculate_kr_inheritance_reserve",
+          "title": "Calculate Korea inheritance reserve",
+          "description": "Korean statutory inheritance shares (민법 제1009조: spouse 1.5 vs 1 per child or parent) and forced-heirship reserve shortfall (유류분, 민법 제1112조 as amended 2026-03-17: children and spouse 1/2, parents 1/3, siblings removed). Reserve basis = estate + lifetime gifts to heirs + gifts to others within 1 year − debts. Gifts and bequests are keyed by heir id (spouse, child1, child2, parent1 …). Returns each heir's share, reserve, what they received and the shortfall, plus the 1-year / 10-year claim limits. Excludes representation, renunciation and contribution shares.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "bequests": {
+                "additionalProperties": {},
+                "description": "Bequests to heirs keyed by heir id",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "children": {
+                "description": "Number of children (or their descendants as one line each)",
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "death": {
+                "description": "Date of death (10-year claim limit)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "debts": {
+                "description": "Debts of the deceased",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "estate": {
+                "description": "Positive estate at death including bequeathed property (KRW)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "gifts": {
+                "additionalProperties": {},
+                "description": "Lifetime gifts to heirs keyed by heir id, e.g. {\"child1\": 300000000}",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "parents": {
+                "description": "Number of surviving parents",
+                "maximum": 2,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "siblings": {
+                "description": "Number of siblings (heirs only when no spouse, child or parent)",
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "spouse": {
+                "description": "Spouse survives",
+                "type": "boolean"
+              },
+              "thirdBequests": {
+                "description": "Bequests to non-heirs",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "thirdGifts": {
+                "description": "Gifts to non-heirs within 1 year before death",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["estate"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea inheritance reserve"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:3f53ab45dce45e678ffd866398284cd6a8444e98449bb3fc153b3a4f2d6dcc47"
+        },
+        {
+          "name": "calculate_kr_property_tax",
+          "title": "Calculate Korea property tax",
+          "description": "South Korea 2026 housing property tax (주택 재산세) from the official price: fair market value ratio (43-45% for one-home households, 60% otherwise), one-home special rate up to 900M KRW, urban area tax and local education tax. Same formulas as tools.oiyo.net. Excludes comprehensive real estate holding tax and the burden cap.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "officialPrice": {
+                "description": "Official housing price (공시가격) in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "oneHouse": {
+                "description": "One house per household (1세대1주택), default true",
+                "type": "boolean"
+              },
+              "taxYear": {
+                "anyOf": [
+                  {
+                    "const": 2026,
+                    "type": "number"
+                  }
+                ],
+                "description": "Only 2026 is supported"
+              },
+              "urbanArea": {
+                "description": "Inside an urban planning area (도시지역분 0.14%), default true",
+                "type": "boolean"
+              }
+            },
+            "required": ["officialPrice"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea property tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:485864e8a0b591510dee82f78f65df062dec0b04127ae11988ce7134a5a73064"
+        },
+        {
+          "name": "calculate_kr_simplified_withholding_tax",
+          "title": "Calculate Korea simplified withholding tax",
+          "description": "South Korea monthly wage withholding tax from the official simplified withholding table (근로소득 간이세액표, 소득세법 시행령 별표2, revised 2026-02-27): table lookup by monthly pay (excluding non-taxable pay and tuition) and number of dependants incl. self and spouse, the statutory formulas above 10,000,000 KRW, the child reduction for children aged 8-20 (20,830 / 45,830 / +33,330 each beyond 2), more than 11 dependants (note 4), the 80/100/120% option (시행령 제194조) and 10% local income tax. Withholding only; final tax is set at year-end settlement.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "children": {
+                "description": "Of those, children aged 8-20",
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "family": {
+                "description": "Dependants for basic deduction incl. self and spouse",
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "pay": {
+                "description": "Monthly pay excluding non-taxable pay and tuition (KRW)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "ratio": {
+                "anyOf": [
+                  {
+                    "const": 80,
+                    "type": "number"
+                  },
+                  {
+                    "const": 100,
+                    "type": "number"
+                  },
+                  {
+                    "const": 120,
+                    "type": "number"
+                  }
+                ],
+                "description": "Withholding ratio the employee chose (default 100)"
+              }
+            },
+            "required": ["family", "pay"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea simplified withholding tax"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:f5b137c7115232ac431180e11cc1654f130aa482510e04f2a33da6b63b586ea8"
+        },
+        {
+          "name": "calculate_kr_tax_penalty",
+          "title": "Calculate Korea tax penalty",
+          "description": "South Korea national tax penalties (가산세, 국세기본법): failure to file 20% (fraud 40%) or 0.07% of revenue for bookkeeping businesses, under-reporting 10% (fraud 40%), late payment 0.022% per day, withholding late payment 3% + 0.022%/day capped at 10%, and the reduction for late filing (50/30/20% within 1/3/6 months) or amended return (90%…10% within 1 month…2 years). Shows when the next reduction step ends. No reduction after a tax audit notice.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "due": {
+                "description": "Statutory filing and payment due date",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "filed": {
+                "description": "Date of late or amended filing",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "fraud": {
+                "description": "Fraudulent (부정행위)",
+                "type": "boolean"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "const": "none",
+                    "type": "string"
+                  },
+                  {
+                    "const": "under",
+                    "type": "string"
+                  },
+                  {
+                    "const": "withholding",
+                    "type": "string"
+                  }
+                ],
+                "description": "none = did not file, under = under-reported, withholding = withholding tax paid late"
+              },
+              "noticed": {
+                "description": "Filed after a tax audit notice (no reduction)",
+                "type": "boolean"
+              },
+              "paid": {
+                "description": "Date actually paid (default: filed date, or today)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "revenue": {
+                "description": "Revenue, for the 0.07% comparison when a bookkeeping business did not file",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "tax": {
+                "description": "Tax not reported or paid (KRW)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "today": {
+                "description": "Reference date YYYY-MM-DD for days left (default: today)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              }
+            },
+            "required": ["due", "kind", "tax"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea tax penalty"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:ed11bf82bcbdf6329bc9447db3ac393c0c67f165180d5ff3e7678a0b3603f75d"
+        },
+        {
+          "name": "calculate_kr_vat_credits",
+          "title": "Calculate Korea VAT credits",
+          "description": "Korean VAT credits (부가가치세법, 2026): mode deemed = deemed input tax on untaxed farm and fishery purchases (조특법·부가세법 제42조: individual restaurants 9/109 up to KRW 200M tax base else 8/108, corporate restaurants and bakeries 6/106, SME manufacturers 4/104, others 2/102) with the limit ratio of the tax base; mode card = credit-card sales credit 1.3% up to KRW 10M a year for individuals with prior-year supply ≤ 1 billion (제46조); mode bad-debt = bad-debt credit 10/110 and the last period to claim (10 years after supply). The 2027 government proposal (1.2%, 5M) is not law yet.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "description": "bad-debt: bad-debt amount including VAT",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "cardSales": {
+                "description": "card: card and cash-receipt sales including VAT",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "confirmed": {
+                "description": "bad-debt: date the bad debt was confirmed",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "corp": {
+                "description": "deemed/card: corporation",
+                "type": "boolean"
+              },
+              "mode": {
+                "anyOf": [
+                  {
+                    "const": "deemed",
+                    "type": "string"
+                  },
+                  {
+                    "const": "card",
+                    "type": "string"
+                  },
+                  {
+                    "const": "bad-debt",
+                    "type": "string"
+                  }
+                ],
+                "description": "Which credit"
+              },
+              "payable": {
+                "description": "card: VAT payable before this credit",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "priorYearSupply": {
+                "description": "card: prior-year supply value",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "purchases": {
+                "description": "deemed: purchases of untaxed farm/fishery products",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "supplied": {
+                "description": "bad-debt: supply date",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "taxBase": {
+                "description": "deemed: VAT tax base (supply value) for the period",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "type": {
+                "anyOf": [
+                  {
+                    "const": "restaurant-individual",
+                    "type": "string"
+                  },
+                  {
+                    "const": "restaurant-corp",
+                    "type": "string"
+                  },
+                  {
+                    "const": "bakery-individual",
+                    "type": "string"
+                  },
+                  {
+                    "const": "manufacturer-sme",
+                    "type": "string"
+                  },
+                  {
+                    "const": "other",
+                    "type": "string"
+                  }
+                ],
+                "description": "deemed: business type"
+              },
+              "usedThisYear": {
+                "description": "card: credit already used this year",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["mode"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea VAT credits"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:98942bc00a352f856c858ea42c00ad414a4d53f245f5dbf88324bf70c197ca2b"
+        },
+        {
+          "name": "calculate_kr_year_end_settlement",
+          "title": "Calculate Korea year end settlement",
+          "description": "South Korea 2026 귀속 year-end tax settlement (연말정산) for a resident wage earner: income deductions, card deduction, special deductions/credits vs the 130,000 KRW standard credit (picks the lower tax), refund or extra payment when withheld tax is given. Same formulas as tools.oiyo.net. Refuses unknown inputs and tax years other than 2026; returns statute basis and what is not covered. Estimate, not tax advice.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "birthOrder": {
+                "description": "Birth/adoption this year: 1 for first child, 2 second, 3 third or later; 0 none",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cardChildren": {
+                "description": "Children counted for the raised card deduction limit",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "creditCardSpend": {
+                "description": "Credit card spending in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "creditChildren": {
+                "description": "Children eligible for the child tax credit (자녀세액공제)",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "cultureSpend": {
+                "description": "Books, performances, museums, movies, sports facilities in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "debitCardSpend": {
+                "description": "Debit card and cash receipt spending in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "disabledPersons": {
+                "description": "Disabled dependents including self (장애인 추가공제 인원)",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "donation": {
+                "description": "Designated (non-religious) donations in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "education": {
+                "description": "Eligible dependent education expenses after per-person caps in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "educationSelf": {
+                "description": "Own education expenses in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "healthEmployment": {
+                "description": "Health, long-term care and employment insurance paid by the employee in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "hometownDonation": {
+                "description": "Hometown love donations (고향사랑기부금) in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "housingSubscriptionPaid": {
+                "description": "Housing subscription savings paid (주택청약종합저축) in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "insurancePremium": {
+                "description": "Protection-type insurance premiums (보장성 보험료) in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "irp": {
+                "description": "IRP / DC personal contributions in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "isaTransfer": {
+                "description": "Matured ISA amount moved to a pension account this year in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "leaseLoanRepaid": {
+                "description": "Jeonse loan principal and interest repaid (주택임차차입금) in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "marriage": {
+                "description": "Marriage registered 2024-2026 and the one-time marriage credit not yet used",
+                "type": "boolean"
+              },
+              "medical": {
+                "description": "Medical expenses for general dependents in KRW (7M cap)",
+                "minimum": 0,
+                "type": "number"
+              },
+              "medicalSpecific": {
+                "description": "Medical expenses for self, 65+, disabled, or children 6 or under in KRW (no cap)",
+                "minimum": 0,
+                "type": "number"
+              },
+              "nationalPension": {
+                "description": "National pension contributions paid by the employee in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "otherIncome": {
+                "description": "Other comprehensive income amount (사업·연금·기타소득금액) in KRW; turns this into a May filing approximation",
+                "minimum": 0,
+                "type": "number"
+              },
+              "pensionSavings": {
+                "description": "Pension savings account contributions (연금저축) in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "persons": {
+                "description": "Basic deduction persons including self (기본공제 인원, default 1)",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "politicalDonation": {
+                "description": "Political donations in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "publicTransitSpend": {
+                "description": "Public transit spending in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "religiousDonation": {
+                "description": "Religious donations in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "rent": {
+                "description": "Monthly rent paid for the year in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "rentEligible": {
+                "description": "User confirmed the statutory rent credit requirements (homeless household head etc.)",
+                "type": "boolean"
+              },
+              "salary": {
+                "description": "Gross annual salary excluding non-taxable pay (총급여) in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "seniors": {
+                "description": "Dependents aged 70+ (경로우대 추가공제 인원)",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "singleParent": {
+                "description": "한부모 추가공제",
+                "type": "boolean"
+              },
+              "taxYear": {
+                "anyOf": [
+                  {
+                    "const": 2026,
+                    "type": "number"
+                  }
+                ],
+                "description": "Tax year (귀속연도). Only 2026 is supported"
+              },
+              "traditionalMarketSpend": {
+                "description": "Traditional market spending in KRW",
+                "minimum": 0,
+                "type": "number"
+              },
+              "withheld": {
+                "description": "Income tax withheld during the year (excluding local tax) in KRW; enables refund calculation",
+                "minimum": 0,
+                "type": "number"
+              },
+              "womanHead": {
+                "description": "부녀자 추가공제 (income 30M KRW or less)",
+                "type": "boolean"
+              },
+              "youthSme": {
+                "description": "Eligible for the SME youth employment income tax reduction",
+                "type": "boolean"
+              }
+            },
+            "required": ["salary"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate Korea year end settlement"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:a5996e1c9c1ea3225b5a9866910cf3d32321e67afd063915e43c1ef5abe16c62"
+        },
+        {
+          "name": "check_kr_business_status",
+          "title": "Check Korea business status",
+          "description": "Checks up to 100 Korean business registration numbers (사업자등록번호) against the National Tax Service: 계속·휴업·폐업 상태, 폐업일, 과세유형(일반·간이·면세), 세금계산서 발급 여부. 거래처 폐업 확인, 세금계산서 받기 전 확인. Validates the check digit first. Read-only.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "business_numbers": {
+                "description": "사업자등록번호 1~100개(하이픈 있어도 됨, 예: '123-45-67890'). 대표자 이름 등 다른 정보는 받지 않습니다.",
+                "items": {
+                  "maxLength": 14,
+                  "minLength": 10,
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["business_numbers"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Check Korea business status"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7116c4f2c3f68b3cde25001121739d274417465f811dbd37f8506e24d4dab9a9"
+        },
+        {
+          "name": "check_kr_dependent_deduction",
+          "title": "Check Korea dependent deduction",
+          "description": "Korean year-end dependent deduction check (부양가족 기본공제) for 2026: for each family member judges age (parents 60+, children 20 or under, siblings ≤20 or 60+, foster children under 18; disabled or basic-livelihood recipients any age), income (wage-only total pay ≤ 5M KRW, otherwise income amount ≤ 1M KRW), living together (siblings, grandchildren, foster children) and double claims; adds 70+ (1M) and disabled (2M) extra deductions and counts child tax credit children (ages 9-20, born 2017 excluded). Compares year-end tax with and without the family using the same settlement formula (other deductions assumed zero, social insurance estimated) and gives the tax each person saves.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "married": {
+                "description": "Claimant has a spouse (used for single-parent and woman-head extra deductions)",
+                "type": "boolean"
+              },
+              "people": {
+                "description": "Family members to check",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "basicLivelihood": {
+                      "description": "Basic livelihood security recipient (no age limit)",
+                      "type": "boolean"
+                    },
+                    "birthYear": {
+                      "description": "Birth year",
+                      "maximum": 2026,
+                      "minimum": 1900,
+                      "type": "integer"
+                    },
+                    "claimedByOther": {
+                      "description": "Another taxpayer already claims this person",
+                      "type": "boolean"
+                    },
+                    "disabled": {
+                      "description": "Disabled (no age limit)",
+                      "type": "boolean"
+                    },
+                    "label": {
+                      "description": "Optional name",
+                      "maxLength": 200,
+                      "type": "string"
+                    },
+                    "livingTogether": {
+                      "description": "Registered at the same address (needed for siblings, grandchildren and foster children)",
+                      "type": "boolean"
+                    },
+                    "otherIncome": {
+                      "description": "Other comprehensive income amount (business, pension, other, capital gains, retirement); separately taxed interest/dividends excluded (KRW)",
+                      "maximum": 1000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "relation": {
+                      "anyOf": [
+                        {
+                          "const": "spouse",
+                          "type": "string"
+                        },
+                        {
+                          "const": "parent",
+                          "type": "string"
+                        },
+                        {
+                          "const": "child",
+                          "type": "string"
+                        },
+                        {
+                          "const": "grandchild",
+                          "type": "string"
+                        },
+                        {
+                          "const": "sibling",
+                          "type": "string"
+                        },
+                        {
+                          "const": "foster",
+                          "type": "string"
+                        }
+                      ],
+                      "description": "parent includes grandparents and the spouse's parents; child includes adopted children"
+                    },
+                    "wage": {
+                      "description": "Total pay from employment for the year (KRW)",
+                      "maximum": 1000000000000,
+                      "minimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "required": ["birthYear", "relation"],
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "minItems": 0,
+                "type": "array"
+              },
+              "salary": {
+                "description": "Claimant's total pay for the year (non-taxable excluded) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "selfBirthYear": {
+                "description": "Claimant birth year (70+ extra deduction)",
+                "maximum": 2026,
+                "minimum": 1900,
+                "type": "integer"
+              },
+              "selfDisabled": {
+                "description": "Claimant is disabled",
+                "type": "boolean"
+              },
+              "selfFemale": {
+                "description": "Claimant is a woman (woman-head deduction 500,000 KRW when earned income amount ≤ 30M)",
+                "type": "boolean"
+              }
+            },
+            "required": ["people", "salary"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check Korea dependent deduction"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:b4fa2dd4875fab02607fd9495827f477868211530154189d52121609c7f01998"
+        },
+        {
+          "name": "check_kr_family_loan_interest",
+          "title": "Check Korea family loan interest",
+          "description": "Korean gift tax on a low- or zero-interest family loan (상증법 제41조의4): the benefit is interest at the statutory 4.6% (시행규칙 제10조의5) minus interest actually agreed; it is a gift only when the benefit reaches 10M KRW a year (then the whole benefit, recomputed every year). Returns the benefit, gift tax after the remaining 증여재산공제 and 3% filing credit, the largest interest-free principal (about 217.39M), the lowest safe rate for this principal and the lender's 27.5% withholding on interest received. The principal itself must be a real loan with repayment records.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "deductionLeft": {
+                "description": "Borrower's unused gift deduction over 10 years (adult child 50M, minor 20M, spouse 600M) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "principal": {
+                "description": "Loan principal (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "rate": {
+                "description": "Agreed annual interest rate as a decimal (0.02 = 2%)",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["principal", "rate"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check Korea family loan interest"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:386227dabedeaaac791a87bc33658c31bad07eb6e1e5a50caf60a7247377d43f"
+        },
+        {
+          "name": "check_kr_family_low_price_sale",
+          "title": "Check Korea family low price sale",
+          "description": "Korean below-market sale between related parties: buyer gift (상증법 제35조①) when market value − price ≥ min(30% of market value, 300M KRW), gift value = the difference minus that threshold; seller capital gains recomputed at market value (소득세법 제101조, 시행령 제167조③) when the difference ≥ min(5%, 300M KRW). Returns both tests, gift tax and the lowest prices that avoid each.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "deductionLeft": {
+                "description": "Buyer's unused gift deduction over 10 years (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "marketValue": {
+                "description": "Market value (appraisal or comparable sales) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "price": {
+                "description": "Actual price between family members (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["marketValue", "price"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check Korea family low price sale"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:4d3c71b11a237188ceaad282d48db02799f3bcda7527d83ee6fbb986fef2acb8"
+        },
+        {
+          "name": "check_kr_income_tax_filing_mistakes",
+          "title": "Check Korea income tax filing mistakes",
+          "description": "Pre-filing check for Korean comprehensive income tax (종합소득세, 2026 income filed in May 2027): 11 common mistake patterns, answered yes / no / unknown. Patterns: other income on top of year-end settled wages (소득세법 제70조·제73조), 3.3% withheld business income that must be filed to settle or refund (제127조), other income over KRW 3 million (제14조③8호), interest+dividends over KRW 20 million (제14조③6호), private pension over KRW 15 million (제64조의4), housing rental income (제64조의2), the same dependent claimed twice (시행령 제106조), dependents over the income limit (제50조), no-bookkeeping penalty 20% (제81조의5), simple expense rate eligibility (시행령 제143조), fixing past returns (국세기본법 제45조·제45조의2·제45조의3). Returns hit patterns with fixes, citations and OIYO calculators, unanswered items as unverified, the May deadline and local income tax note. Computes no tax amount; not tax representation.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "dependentIncome": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "공제받는 가족 중에 1년 소득금액이 100만원(근로소득만 있으면 총급여 500만원)을 넘는 사람이 있나요?"
+              },
+              "dependentShared": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "부모님 같은 부양가족을 형제자매나 배우자도 공제받았을 수 있나요?"
+              },
+              "financialOver2000": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "이자와 배당을 합쳐 1년에 2천만원을 넘나요?"
+              },
+              "houseRent": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "주택을 빌려주고 받은 월세·임대 수입이 있나요?"
+              },
+              "noBooks": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "사업소득을 장부 없이(경비율로) 신고하나요?"
+              },
+              "otherOver300": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "원고료·강연료 같은 기타소득에서 필요경비를 뺀 금액이 1년에 300만원을 넘나요?"
+              },
+              "pastMistake": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "지난해 신고를 빠뜨렸거나 틀리게 한 것이 있나요?"
+              },
+              "pensionOver1500": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "연금저축·퇴직연금에서 연금으로 받은 돈(공적연금 제외)이 1년에 1,500만원을 넘나요?"
+              },
+              "rateChecked": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "단순경비율을 쓸 수 있는지 작년 수입금액으로 확인했나요?"
+              },
+              "wagePlus": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "회사에서 연말정산을 받았고, 다른 소득(3.3% 프리랜서·사업·임대 등)도 있었나요?"
+              },
+              "withheld33": {
+                "anyOf": [
+                  {
+                    "const": "yes",
+                    "type": "string"
+                  },
+                  {
+                    "const": "no",
+                    "type": "string"
+                  },
+                  {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                ],
+                "description": "3.3%를 떼고 받은 돈(강의·외주·배달 등 사업소득)이 있나요?"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check Korea income tax filing mistakes"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:9dd7c825fb6e7cfd3830129af28248b7c01bc18c8a1b265c4aade121a4890ca6"
+        },
+        {
+          "name": "check_kr_officetel_house_count",
+          "title": "Check Korea officetel house count",
+          "description": "Korean officetel (오피스텔) house-count check by tax: acquisition tax counts officetels acquired from 2020-08-12 whose property tax is levied as housing (지방세법 시행령 제28조의4); capital-gains surcharge and comprehensive real estate tax count residential use in fact (소득세법 제88조); the 2024-01-10 small new-build rule (60㎡ or less, price 600M metro / 300M elsewhere, built and first sold 2024-01-10 to 2027-12-31) removes it from acquisition, surcharge and 종부세 counts but not from the one-house exemption test; housing subscription never counts officetels. Returns each test, the officetel's own 4.6% acquisition tax and the extra acquisition tax on the next home caused by the officetel.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "acquired": {
+                "description": "Acquisition date (YYYY-MM-DD)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "areaM2": {
+                "description": "Exclusive area in m²",
+                "maximum": 1000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "firstSaleNew": {
+                "description": "New build (2024-01-10 to 2027-12-31) bought first from the developer",
+                "type": "boolean"
+              },
+              "metro": {
+                "description": "In the Seoul metropolitan area",
+                "type": "boolean"
+              },
+              "nextHomePrice": {
+                "description": "Price of the next home to buy (for acquisition tax comparison) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "nextRegulated": {
+                "description": "Next home is in a regulated area",
+                "type": "boolean"
+              },
+              "otherHouses": {
+                "description": "Houses the household owns besides the officetel",
+                "maximum": 50,
+                "minimum": 0,
+                "type": "number"
+              },
+              "price": {
+                "description": "Officetel acquisition price (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "propertyTaxAsHouse": {
+                "description": "Property tax is levied as housing (default = residentialUse)",
+                "type": "boolean"
+              },
+              "residentialUse": {
+                "description": "Used as a home in fact (owner or tenant lives there)",
+                "type": "boolean"
+              }
+            },
+            "required": ["acquired", "otherHouses", "price", "residentialUse"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check Korea officetel house count"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:df989997f8a103e50d8fe0b351eb5c78bae7281b6c3757ff8bce5023679c1cf7"
+        },
+        {
+          "name": "check_kr_parent_house_free_use",
+          "title": "Check Korea parent house free use",
+          "description": "Korean gift tax on living rent-free in a family member's property (상증법 제37조①): benefit = property value × 2% a year, summed over 5 years discounted at 10% (factor ≈ 3.7908); a gift only when it reaches 100M KRW (property ≈ 1.319B KRW) and not when living together with the owner. Also free use as loan collateral (제37조②): loan × 4.6% − interest paid, a gift from 10M KRW a year. Returns both benefits and gift tax.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "coResiding": {
+                "description": "The user lives together with the owner in that home",
+                "type": "boolean"
+              },
+              "collateralInterest": {
+                "description": "Interest actually paid on that loan per year (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "collateralLoan": {
+                "description": "Loan borrowed using the property as free collateral (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "deductionLeft": {
+                "description": "Unused gift deduction over 10 years (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "propertyValue": {
+                "description": "Market value of the property (or standard value if none) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["propertyValue"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check Korea parent house free use"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:3d1e52b9c6510a0f0abfaa49e481ab914a68f09bcbbdf76aecb34cce5f29efad"
+        },
+        {
+          "name": "check_kr_withholding_statement",
+          "title": "Check Korea withholding statement",
+          "description": "Korean payment statement (지급명세서) filing deadline and late-filing penalty (소득세법 제164조·제164조의3·제81조의11): annual statements (interest/dividend/pension/other by end of Feb; wage/retirement/business by Mar 10), daily-worker statements and simplified statements for business/personal-service income (end of the next month), simplified wage statements (semi-annual for 2026 payments, monthly from Jan 2027 with no penalty in 2027 — 2028 for semi-annual withholding payers — if filed by the end of the month after each half). Deadlines move to the next business day. Penalty 1% (0.5% within 3 months) for annual, 0.25% (0.125% within 1 month) for daily and simplified. Estimate only; no filing.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "description": "Payment amount not filed or filed late (KRW)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "const": "annual-other",
+                    "type": "string"
+                  },
+                  {
+                    "const": "annual-wage",
+                    "type": "string"
+                  },
+                  {
+                    "const": "daily",
+                    "type": "string"
+                  },
+                  {
+                    "const": "simple-business",
+                    "type": "string"
+                  },
+                  {
+                    "const": "simple-wage",
+                    "type": "string"
+                  }
+                ],
+                "description": "Statement type"
+              },
+              "month": {
+                "description": "Payment month 1-12 (not used for annual statements)",
+                "maximum": 12,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "semiAnnualPayer": {
+                "description": "Approved to pay withholding tax semi-annually",
+                "type": "boolean"
+              },
+              "submitted": {
+                "description": "Date filed (omit if not yet filed)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "today": {
+                "description": "Reference date YYYY-MM-DD for days left (default: today)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "year": {
+                "description": "Payment year",
+                "maximum": 2035,
+                "minimum": 2020,
+                "type": "integer"
+              }
+            },
+            "required": ["amount", "kind", "year"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check Korea withholding statement"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:e4fdba95d489fd6bbfd845ceadd6eb05d3d6590b0a7146a01b1df3214c9f9afc"
+        },
+        {
+          "name": "compare_kr_bookkeeping_vs_estimate",
+          "title": "Compare Korea bookkeeping vs estimate",
+          "description": "Korean sole proprietor: bookkeeping vs estimated (추계) income tax filing. Decides simple-ledger vs double-entry duty (prior-year revenue 300M/150M/75M by industry group, 소득세법 시행령 제208조), simple vs standard expense ratio eligibility (60M/36M/24M; personal services 36M, 제143조), standard-ratio income capped at simple-ratio income × 3.4 (2.8 for simple-ledger filers, through tax year 2027), no-bookkeeping penalty = calculated tax × business income share × 20% (제81조의5; exempt for new businesses and prior revenue under 48M), and the bookkeeping tax credit 20% capped at 1M for simple-ledger filers using double entry (제56조의2). Uses basic rates with personal deductions only. Estimate only; no filing.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "actualExpense": {
+                "description": "Actual expenses from books",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "group": {
+                "anyOf": [
+                  {
+                    "const": "a",
+                    "type": "string"
+                  },
+                  {
+                    "const": "b",
+                    "type": "string"
+                  },
+                  {
+                    "const": "c",
+                    "type": "string"
+                  },
+                  {
+                    "const": "personal",
+                    "type": "string"
+                  }
+                ],
+                "description": "a = agriculture/wholesale-retail/real estate sales, b = manufacturing/food & lodging/construction/IT/finance, c = rental/professional services/education/health/arts/personal services, personal = VAT-exempt personal services (freelancers)"
+              },
+              "majorExpense": {
+                "description": "Documented purchases, rent and payroll (for the standard ratio)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "newBusiness": {
+                "description": "Started this year",
+                "type": "boolean"
+              },
+              "otherIncome": {
+                "description": "Other comprehensive income amount (e.g. wage income amount)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "people": {
+                "description": "Basic deduction persons including self",
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "prevRevenue": {
+                "description": "Prior-year revenue (KRW)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "revenue": {
+                "description": "This year's revenue (KRW)",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "simpleRate": {
+                "description": "Simple expense ratio % for the industry code",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "simpleRateOver": {
+                "description": "Simple expense ratio % for revenue above 40M (자가율); default = simpleRate",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "standardRate": {
+                "description": "Standard expense ratio % for the industry code",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["actualExpense", "group", "prevRevenue", "revenue", "simpleRate", "standardRate"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Compare Korea bookkeeping vs estimate"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1b93e0df25320779d7f868a2b27b1a00942500cd4987bdc1fb8c4fdd3bf7dc58"
+        },
+        {
+          "name": "compare_kr_general_vs_simplified_vat",
+          "title": "Compare Korea general vs simplified VAT",
+          "description": "Korean VAT: general vs simplified taxpayer (부가가치세법). Simplified allowed under 104M KRW annual sales including VAT (48M for real-estate rental etc.), pays sales × sector value-added rate (15-40%) × 10% − 0.5% of purchases, no refunds, exempt under 48M; general pays output − input VAT and can get refunds. Both get the 1.3% card-sales credit (cap 10M). Returns both taxes, which is cheaper, eligibility and the tax invoice duty.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "cardShare": {
+                "description": "Share of sales paid by card or cash receipt (0-1)",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "purchases": {
+                "description": "Annual purchases with tax invoices or cards, including VAT (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "sales": {
+                "description": "Annual sales including VAT (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "sector": {
+                "anyOf": [
+                  {
+                    "const": "retail",
+                    "type": "string"
+                  },
+                  {
+                    "const": "manufacturing",
+                    "type": "string"
+                  },
+                  {
+                    "const": "lodging",
+                    "type": "string"
+                  },
+                  {
+                    "const": "construction",
+                    "type": "string"
+                  },
+                  {
+                    "const": "service",
+                    "type": "string"
+                  },
+                  {
+                    "const": "professional",
+                    "type": "string"
+                  }
+                ],
+                "description": "retail = retail and restaurants 15%; manufacturing 20%; lodging 25%; construction = construction, transport, ICT 30%; service = other services 30%; professional = professional services, finance, real estate 40%"
+              }
+            },
+            "required": ["purchases", "sales", "sector"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Compare Korea general vs simplified VAT"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:3309d9ac2f770fed87cf4d8ae69f1bee901b8490dc26526e05bd67a52f21c9d9"
+        },
+        {
+          "name": "compare_kr_inherited_house_valuation",
+          "title": "Compare Korea inherited house valuation",
+          "description": "Inherited house: declare at the official price (기준시가) or an appraisal (감정평가)? The declared value becomes the acquisition cost when the heir sells (소득세법 시행령 제163조⑨), so a low value cuts inheritance tax but raises later capital gains tax. Computes inheritance tax (lump-sum 500M, spouse 500M-3B, appraisal fee up to 5M deducted, 3% filing credit, 10-50%) plus capital gains tax on a later sale (heir has another house, no surcharge; long-term deduction from the inheritance date) for both values and returns the cheaper choice.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "appraisal": {
+                "description": "Appraised value (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "appraisalFee": {
+                "description": "Appraisal fee (default 2M) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "official": {
+                "description": "Official (standard) price (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "otherEstate": {
+                "description": "Other net estate (after debts and funeral costs) (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "salePrice": {
+                "description": "Expected sale price (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "spouse": {
+                "description": "A spouse inherits",
+                "type": "boolean"
+              },
+              "spouseAmount": {
+                "description": "Amount the spouse actually inherits (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "yearsAfter": {
+                "description": "Years from inheritance to sale",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["appraisal", "official", "otherEstate", "salePrice", "spouse", "yearsAfter"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Compare Korea inherited house valuation"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:e503dc3df0060415cde1468688e7d254226398860d8ebe23ed31ed865f1e6f51"
+        },
+        {
+          "name": "draft_kr_consult_memo",
+          "title": "Draft Korea consult memo",
+          "description": "Build a one-page memo a Korean resident can bring to a tax, labor, accounting, court-filing, administrative, real-estate or financial-planning consultation: the situation, events in date order, the amount, the desired outcome, numbered questions, the papers already in hand and the papers still worth bringing for that field. Leave expert out to pick the field from the situation. Uses only the facts given; no legal or tax judgement.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "amount": {
+                "description": "Amount involved, KRW",
+                "maximum": 10000000000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "events": {
+                "description": "What happened, in date order, e.g. [{date: '2026-03-02', what: '보증금 반환 요청'}]",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "date": {
+                      "description": "Date if known",
+                      "maxLength": 200,
+                      "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                      "type": "string"
+                    },
+                    "what": {
+                      "description": "What happened on that date, one line",
+                      "maxLength": 300,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["what"],
+                  "type": "object"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "expert": {
+                "anyOf": [
+                  {
+                    "const": "tax",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor",
+                    "type": "string"
+                  },
+                  {
+                    "const": "cpa",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin",
+                    "type": "string"
+                  },
+                  {
+                    "const": "broker",
+                    "type": "string"
+                  },
+                  {
+                    "const": "plan",
+                    "type": "string"
+                  }
+                ],
+                "description": "Field; leave out to guess from the situation"
+              },
+              "have": {
+                "description": "Papers already in hand (use the field's bring list wording)",
+                "items": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "questions": {
+                "description": "Questions to ask the expert, one per item",
+                "items": {
+                  "maxLength": 300,
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "type": "array"
+              },
+              "situation": {
+                "description": "One or two lines on what happened",
+                "maxLength": 2000,
+                "type": "string"
+              },
+              "wants": {
+                "description": "Desired outcome",
+                "maxLength": 300,
+                "type": "string"
+              }
+            },
+            "required": ["situation"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Draft Korea consult memo"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:0f5ea790fa36947242c488d8ae82e0426017a7223273b2c6f0b3041a4ed354fa"
+        },
+        {
+          "name": "find_kr_appeal_deadlines",
+          "title": "Find Korea appeal deadlines",
+          "description": "Korean objection and appeal deadlines (불복·이의신청) from the date a decision or notice was received: tax (이의신청·심사·심판 90 days), administrative appeal and suit (90 days), labor (부당해고 구제 3 months), court (항소 2 weeks, 지급명령 이의 2 weeks), insurance, customs, patents, traffic fines and more (31 rules). First day excluded, weekend/holiday roll-over. Give a rule key for one deadline or a domain to filter. Follow the decision letter if it states a different period.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "domain": {
+                "anyOf": [
+                  {
+                    "const": "tax",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin",
+                    "type": "string"
+                  },
+                  {
+                    "const": "insurance",
+                    "type": "string"
+                  },
+                  {
+                    "const": "customs",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ip",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appraisal",
+                    "type": "string"
+                  },
+                  {
+                    "const": "realty",
+                    "type": "string"
+                  },
+                  {
+                    "const": "building",
+                    "type": "string"
+                  },
+                  {
+                    "const": "health",
+                    "type": "string"
+                  },
+                  {
+                    "const": "family",
+                    "type": "string"
+                  },
+                  {
+                    "const": "welfare",
+                    "type": "string"
+                  },
+                  {
+                    "const": "privacy",
+                    "type": "string"
+                  },
+                  {
+                    "const": "traffic",
+                    "type": "string"
+                  }
+                ],
+                "description": "Filter by domain"
+              },
+              "from": {
+                "description": "Date the decision or notice was received YYYY-MM-DD",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "key": {
+                "anyOf": [
+                  {
+                    "const": "tax-dispute:pre-review",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-dispute:appeal-90",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-dispute:local-appeal",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-fix:refund-5y",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor-dismissal:remedy",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor-injury:iaci-3y",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-sanction:objection",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-sanction:trial",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-sanction:suit",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-permit:reject-objection",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-fine:fine-objection",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-info:info-objection",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ins-undo:revive-6m",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ins-claim:claim-3y",
+                    "type": "string"
+                  },
+                  {
+                    "const": "customs-correct:refund",
+                    "type": "string"
+                  },
+                  {
+                    "const": "customs-correct:appeal",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ip-rejected:appeal",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appr-expropriation:objection",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appr-expropriation:suit",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appr-expropriation:suit2",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appr-official-price:objection",
+                    "type": "string"
+                  },
+                  {
+                    "const": "realty-accident:claim",
+                    "type": "string"
+                  },
+                  {
+                    "const": "bld-violation:trial",
+                    "type": "string"
+                  },
+                  {
+                    "const": "health-dispute:mediate",
+                    "type": "string"
+                  },
+                  {
+                    "const": "health-dispute:mediate-long",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fam-divorce:split",
+                    "type": "string"
+                  },
+                  {
+                    "const": "welfare-basic:objection",
+                    "type": "string"
+                  },
+                  {
+                    "const": "privacy-victim:claim",
+                    "type": "string"
+                  },
+                  {
+                    "const": "traffic-victim:claim",
+                    "type": "string"
+                  },
+                  {
+                    "const": "traffic-victim:gov",
+                    "type": "string"
+                  },
+                  {
+                    "const": "traffic-driver:insclaim",
+                    "type": "string"
+                  }
+                ],
+                "description": "One rule key (omit for all)"
+              },
+              "today": {
+                "description": "Reference date YYYY-MM-DD for days left (default: today)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              }
+            },
+            "required": ["from"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Find Korea appeal deadlines"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:c258fcb44fd6822926abe21aefce9b6f4936befe3e80ebd70adf3482ef52deb1"
+        },
+        {
+          "name": "get_kr_business_tax_calendar",
+          "title": "Get Korea business tax calendar",
+          "description": "South Korea business filing calendar for one year (부가세·법인세·종합소득세·원천세·지급명세서·고용산재 보수총액): statutory date and the actual due date moved past weekends and public holidays (국세기본법 제5조), with the statute for each. Optional stage or role adds the must-do / must-not-do checklist for founders, management teams, bookkeepers and tax advisers. December fiscal year-end; estimate, not tax advice.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "employer": {
+                "description": "Pays employees or freelancers (withholding obligations)",
+                "type": "boolean"
+              },
+              "entity": {
+                "anyOf": [
+                  {
+                    "const": "corp",
+                    "type": "string"
+                  },
+                  {
+                    "const": "indiv",
+                    "type": "string"
+                  }
+                ],
+                "description": "corp (법인) or indiv (개인사업자)"
+              },
+              "from": {
+                "description": "Also list the next 5 deadlines on or after this date (YYYY-MM-DD)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "halfYearWithholding": {
+                "description": "Approved for half-yearly withholding tax filing",
+                "type": "boolean"
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "const": "ceo",
+                    "type": "string"
+                  },
+                  {
+                    "const": "team",
+                    "type": "string"
+                  },
+                  {
+                    "const": "bookkeeper",
+                    "type": "string"
+                  },
+                  {
+                    "const": "advisor",
+                    "type": "string"
+                  }
+                ],
+                "description": "Add the checklist for this role"
+              },
+              "sincere": {
+                "description": "Subject to 성실신고확인",
+                "type": "boolean"
+              },
+              "stage": {
+                "anyOf": [
+                  {
+                    "const": "start",
+                    "type": "string"
+                  },
+                  {
+                    "const": "firstSale",
+                    "type": "string"
+                  },
+                  {
+                    "const": "hire",
+                    "type": "string"
+                  },
+                  {
+                    "const": "corp",
+                    "type": "string"
+                  },
+                  {
+                    "const": "invest",
+                    "type": "string"
+                  },
+                  {
+                    "const": "closing",
+                    "type": "string"
+                  },
+                  {
+                    "const": "grow",
+                    "type": "string"
+                  }
+                ],
+                "description": "Add the checklist for this stage"
+              },
+              "vat": {
+                "anyOf": [
+                  {
+                    "const": "general",
+                    "type": "string"
+                  },
+                  {
+                    "const": "simple",
+                    "type": "string"
+                  },
+                  {
+                    "const": "exempt",
+                    "type": "string"
+                  }
+                ],
+                "description": "VAT type: general (일반), simple (간이), exempt (면세)"
+              },
+              "year": {
+                "description": "Calendar year",
+                "maximum": 2030,
+                "minimum": 2025,
+                "type": "integer"
+              }
+            },
+            "required": ["employer", "entity", "vat", "year"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get Korea business tax calendar"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:0a2294b7da6989a13cdbcd24e6b6750a34f517c9de6bb553ff12a8211d040ada"
+        },
+        {
+          "name": "get_kr_reference_values",
+          "title": "Get Korea reference values",
+          "description": "Korean reference values with the source each one was read from: minimum wage (2026 and 2027), national pension, health insurance, long-term care and employment insurance rates, pension income bounds, health premium caps, unemployment benefit daily cap and floor, parental leave pay cap, income tax brackets and basic deduction, local income tax, inheritance and gift tax brackets, gift deductions and filing credit, card-spending income deduction, VAT credits (card sales, deemed input) and late-payment and no-filing penalties. Every value carries the statute or notice name (basis), the official source URL, the date it was checked, its period (from/to), a cite URL on tools.oiyo.net, a note when the start date was not checked, and a status: in-force, enacted (confirmed, not yet in force) or announced (a committee or ministry announcement was read but the decree or notice text was NOT, so say it is announced and not final). Pass group to narrow, or date (YYYY-MM-DD) to get only the values in force on that day. Values not in the list have not been verified here: do not guess them. Reference information, not advice.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "date": {
+                "description": "YYYY-MM-DD; only values in force on this day",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "group": {
+                "anyOf": [
+                  {
+                    "const": "wage",
+                    "type": "string"
+                  },
+                  {
+                    "const": "pension",
+                    "type": "string"
+                  },
+                  {
+                    "const": "health",
+                    "type": "string"
+                  },
+                  {
+                    "const": "employment",
+                    "type": "string"
+                  },
+                  {
+                    "const": "leave",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax",
+                    "type": "string"
+                  },
+                  {
+                    "const": "vat",
+                    "type": "string"
+                  }
+                ],
+                "description": "Value group; leave out for all"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get Korea reference values"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:0a0b9688eecfb20ebd8e5d70421dc1e2bafefcc547118df5596b1fb02f160b99"
+        },
+        {
+          "name": "get_kr_tax_brief",
+          "title": "Get Korea tax brief",
+          "description": "Daily check for a proactive or scheduled assistant: is there a Korean business tax or payroll deadline worth telling the user about today? Returns notify (false = stay silent), a short Korean message to pass on, the due items with where to file and the statute, reference values about to change (minimum wage, insurance rates, marked confirmed or only announced), one question to ask the user first (askFirst) and ready answers with statutes for the nearest deadline, and nextAlertOn, the next date with something to say, so there is no need to check before it. Alerts fire 7, 3, 1 and 0 days before a deadline. The profile is a short code without personal data; set it up at https://tools.oiyo.net/ko/ai-tax-brief/.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "profile_code": {
+                "description": "OB1-<I sole proprietor | C company><G general VAT | S simplified | X exempt>, then optional -E pays employees or freelancers, -H half-yearly withholding, -R 성실신고 대상, -P<payday>. Example: OB1-IG-E-P25",
+                "maxLength": 200,
+                "pattern": "^[Oo][Bb]1-[IiCc][GgSsXx](-[Ee])?(-[Hh])?(-[Rr])?(-[Pp][0-9]{1,2})?$",
+                "type": "string"
+              },
+              "since": {
+                "description": "Date of the previous check (YYYY-MM-DD). Alerts missed since then are included, up to 31 days back. Default: yesterday",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "today": {
+                "description": "Reference date YYYY-MM-DD (default: today in Asia/Seoul)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              }
+            },
+            "required": ["profile_code"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get Korea tax brief"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:f50a4e23b3429561c36fd792d30c8cb37b7491ef5a67c825b648fe8c63c1140c"
+        },
+        {
+          "name": "get_nts_tax_ruling",
+          "title": "Get NTS tax ruling",
+          "description": "Opens one NTS ruling, court or tribunal decision by its document number (문서번호·사건번호), with summary, reply text where published, attachment download links and the official NTS link. 예규·판례 원문 확인, 인용 검증. Read-only.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "doc_no": {
+                "description": "문서번호·사건번호(예: '서면-2021-법령해석법인-1922', '조심-2023-서-9465', '대법원-2020-두-12345')",
+                "maxLength": 80,
+                "minLength": 3,
+                "type": "string"
+              },
+              "include_attachments": {
+                "description": "붙임 파일 목록과 내려받기 주소도 가져오기(기본 true)",
+                "type": "boolean"
+              }
+            },
+            "required": ["doc_no"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Get NTS tax ruling"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:193901ea07a71d0f7878b7e7801ee857fee3b1c9f93afb5cbd9e0f75a00f0c6c"
+        },
+        {
+          "name": "list_new_nts_rulings",
+          "title": "List new NTS rulings",
+          "description": "Lists rulings and decisions newly registered on the NTS law database in the last N days (최근 새로 올라온 국세청 예규·판례·심판례), optionally by tax type or keyword. Read-only.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "days": {
+                "description": "최근 며칠 사이 국세청에 새로 등록된 자료(기본 14)",
+                "maximum": 90,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "kinds": {
+                "description": "기본 ruling·court_tribunal",
+                "items": {
+                  "enum": ["ruling", "court_tribunal", "statute", "form", "hometax_qa", "international", "old_ruling"],
+                  "type": "string"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array"
+              },
+              "per_kind": {
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "description": "좁힐 낱말(없으면 '세금')",
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              "tax_type": {
+                "description": "세목으로 좁히기",
+                "enum": ["국세기본", "국세징수", "법인세", "종합소득세", "부가가치세", "양도소득세", "상속증여세", "조세특례", "국제조세", "종합부동산세", "원천세", "소비세", "주세", "교육세"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "List new NTS rulings"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0ec6198aa31e5c1a8aa207f1a0dbbfe49ca9f8b86fe3debf4495f6c321006cf4"
+        },
+        {
+          "name": "plan_kr_after_death_tasks",
+          "title": "Plan Korea after death tasks",
+          "description": "What a Korean family must do after a death, with dated deadlines in order: death report (1 month from learning of the death, 가족관계등록법 제84조), 안심상속 one-stop asset and debt inquiry (1 year from the end of the month of death), renunciation or limited acceptance (3 months from learning, 민법 제1019조), unpaid wages and severance (employer pays within 14 days, 근로기준법 제36조), refusing a lease succession (1 month, 주택임대차보호법 제9조), closing a business VAT return (25 days after the month end), the deceased's income tax, inheritance acquisition tax, car transfer and inheritance tax (6 months from the month end, 9 abroad), life insurance and industrial-accident survivor claims (3 years) and National Pension survivor claims (5 years). Deadlines on holidays move to the next business day. Returns each task with where to go, what to bring, the statute and what happens if missed, plus overdue and next tasks for a given today.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "abroad": {
+                "description": "Deceased and all heirs live abroad",
+                "type": "boolean"
+              },
+              "business": {
+                "description": "The deceased had a business registration",
+                "type": "boolean"
+              },
+              "car": {
+                "description": "Owned a car",
+                "type": "boolean"
+              },
+              "deathDate": {
+                "description": "Date of death (YYYY-MM-DD)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "debts": {
+                "description": "Debts may exceed assets",
+                "type": "boolean"
+              },
+              "employed": {
+                "description": "The deceased was an employee",
+                "type": "boolean"
+              },
+              "insurance": {
+                "description": "Life insurance may exist",
+                "type": "boolean"
+              },
+              "knownDate": {
+                "description": "Date the family learned of the death, if later",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "otherIncome": {
+                "description": "The deceased had business, rental or pension income",
+                "type": "boolean"
+              },
+              "pension": {
+                "description": "National Pension member or recipient",
+                "type": "boolean"
+              },
+              "realEstate": {
+                "description": "Owned real estate",
+                "type": "boolean"
+              },
+              "renting": {
+                "description": "Family lived together in a rented home",
+                "type": "boolean"
+              },
+              "today": {
+                "description": "Today, to split overdue and next tasks",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "workAccident": {
+                "description": "Death may be work-related",
+                "type": "boolean"
+              }
+            },
+            "required": ["deathDate"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Plan Korea after death tasks"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:c6702337ae39b579b28e7e02bed2b27f0b192cc3561ea389d4e5bc5992a1ae85"
+        },
+        {
+          "name": "plan_kr_inheritance_gift_filing_deadline",
+          "title": "Plan Korea inheritance gift filing deadline",
+          "description": "Korean inheritance and gift tax filing deadlines (상증법 제67조·제68조): inheritance tax within 6 months (9 abroad) from the last day of the month of death, gift tax within 3 months from the last day of the month of the gift; also acquisition tax (지방세법 제20조), the deceased's income tax return, death report and renunciation deadlines, and the gift-return windows (제4조④). With tax and lateDays returns the 3% filing credit, no-filing penalty (20% with 50/30/20% relief for late filing within 1/3/6 months) and late-payment penalty (0.022% a day).",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "abroad": {
+                "description": "Deceased and all heirs live abroad (inheritance only)",
+                "type": "boolean"
+              },
+              "date": {
+                "description": "Date of death or gift (YYYY-MM-DD)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "kind": {
+                "anyOf": [
+                  {
+                    "const": "inheritance",
+                    "type": "string"
+                  },
+                  {
+                    "const": "gift",
+                    "type": "string"
+                  }
+                ],
+                "description": "inheritance or gift"
+              },
+              "lateDays": {
+                "description": "Days filed and paid after the deadline",
+                "maximum": 3650,
+                "minimum": 0,
+                "type": "number"
+              },
+              "tax": {
+                "description": "Expected computed tax (KRW)",
+                "maximum": 1000000000000,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["date", "kind"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Plan Korea inheritance gift filing deadline"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:0faf4714a3289d7dacbc7c1d08fd30d388cf5c9a45e39655b7db2b62376bd4cd"
+        },
+        {
+          "name": "prepare_kr_expert_visit",
+          "title": "Prepare Korea expert visit",
+          "description": "Before a Korean resident visits a 세무사, 노무사, 회계사, 법무사, 행정사, 공인중개사 or financial planner: from the question, returns which profession usually handles it, the tools.oiyo.net tools to try first, the papers to bring, the free official help (e.g. 국세상담센터 126, 고용노동부 1350, 법률구조공단 132) and when a lawyer is needed instead. Pass id to open one field. Routing only; no advice, representation or filing, and no firm or product is recommended.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "anyOf": [
+                  {
+                    "const": "tax",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor",
+                    "type": "string"
+                  },
+                  {
+                    "const": "cpa",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin",
+                    "type": "string"
+                  },
+                  {
+                    "const": "broker",
+                    "type": "string"
+                  },
+                  {
+                    "const": "plan",
+                    "type": "string"
+                  }
+                ],
+                "description": "Open one field directly"
+              },
+              "question": {
+                "description": "The user's situation in their own words (Korean works best)",
+                "maxLength": 2000,
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Prepare Korea expert visit"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:5cf55773960739feaf5a7928362650c1be4a780ffc13bf85d7219afcabb7983f"
+        },
+        {
+          "name": "search_kr_statutes",
+          "title": "Search Korea statutes",
+          "description": "Search a curated index of about 130 Korean statute articles used in everyday tax, accounting, labor, administrative, court/registry, insurance, customs, IP, appraisal and real estate matters (국세기본법, 소득세법, 상속세 및 증여세법, 부가가치세법, 지방세법, 법인세법, 외부감사법, 상법, 근로기준법, 근로자퇴직급여 보장법, 고용보험법, 산재보험법, 행정절차법, 행정기본법, 행정심판법, 행정소송법, 민원처리법, 정보공개법, 질서위반행위규제법, 민법, 민사소송법, 부동산등기 특별조치법, 주택임대차보호법, 보험업법, 금융소비자보호법, 관세법, 관세사법, 특허법, 상표법, 변리사법, 토지보상법, 부동산공시법, 감정평가법, 공인중개사법, 부동산거래신고법, 변호사법 ...). Returns the article, a plain-Korean summary (not the official text) and a law.go.kr link.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "domain": {
+                "anyOf": [
+                  {
+                    "const": "tax",
+                    "type": "string"
+                  },
+                  {
+                    "const": "accounting",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court",
+                    "type": "string"
+                  },
+                  {
+                    "const": "insurance",
+                    "type": "string"
+                  },
+                  {
+                    "const": "customs",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ip",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appraisal",
+                    "type": "string"
+                  },
+                  {
+                    "const": "realty",
+                    "type": "string"
+                  },
+                  {
+                    "const": "building",
+                    "type": "string"
+                  },
+                  {
+                    "const": "health",
+                    "type": "string"
+                  },
+                  {
+                    "const": "family",
+                    "type": "string"
+                  },
+                  {
+                    "const": "welfare",
+                    "type": "string"
+                  },
+                  {
+                    "const": "consumer",
+                    "type": "string"
+                  },
+                  {
+                    "const": "privacy",
+                    "type": "string"
+                  },
+                  {
+                    "const": "traffic",
+                    "type": "string"
+                  },
+                  {
+                    "const": "finance",
+                    "type": "string"
+                  }
+                ],
+                "description": "Optional field filter"
+              },
+              "limit": {
+                "description": "Max results (default 8)",
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "description": "Keywords, e.g. 경정청구, 부당해고 구제신청, 임차권등기, 과태료 이의제기",
+                "maxLength": 100,
+                "type": "string"
+              }
+            },
+            "required": ["query"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Search Korea statutes"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:db3bdfcdfe3d251efe1ae7d8057e052d95d8f38fda631118a82cba14755b2cf6"
+        },
+        {
+          "name": "search_nts_tax_rulings",
+          "title": "Search NTS tax rulings",
+          "description": "Searches the Korean National Tax Service law database (국세법령정보시스템) for 질의회신·예규, 판례·심판례, 기본통칙·집행기준, 서식, 홈택스 상담사례. 세법 쟁점·국세청 해석·예규·판례 찾기. Returns document numbers, dates, summaries and the official NTS link for each item. Read-only.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "date_base": {
+                "description": "기간 기준: decision=생산·결정일(기본), registered=국세청 등록일",
+                "enum": ["decision", "registered"],
+                "type": "string"
+              },
+              "date_from": {
+                "description": "기간 시작(YYYY-MM-DD)",
+                "pattern": "^\\d{4}-?\\d{2}-?\\d{2}$",
+                "type": "string"
+              },
+              "date_to": {
+                "description": "기간 끝(YYYY-MM-DD)",
+                "pattern": "^\\d{4}-?\\d{2}-?\\d{2}$",
+                "type": "string"
+              },
+              "kinds": {
+                "description": "찾을 자료 종류. 기본 ruling·court_tribunal·statute. ruling=질의회신(예규·해석), court_tribunal=판례·심판례·심사례, statute=법령·기본통칙·집행기준·훈령·고시·조세조약, form=서식, hometax_qa=홈택스 상담사례, international=국제조세 해석, old_ruling=옛 해석 자료실",
+                "items": {
+                  "enum": ["ruling", "court_tribunal", "statute", "form", "hometax_qa", "international", "old_ruling"],
+                  "type": "string"
+                },
+                "maxItems": 7,
+                "minItems": 1,
+                "type": "array"
+              },
+              "page": {
+                "description": "쪽 번호(1부터)",
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "per_kind": {
+                "description": "종류마다 가져올 건수(기본 5)",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "description": "검색어. 쟁점 낱말로 짧게(예: '접대비 한도', '폐업자 세금계산서', '사택 부당행위')",
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sort": {
+                "description": "relevance=정확도순(기본), newest=최신 결정순, oldest, newly_registered=국세청 등록 최신순",
+                "enum": ["relevance", "newest", "oldest", "newly_registered"],
+                "type": "string"
+              },
+              "statute_types": {
+                "description": "법령 자료를 종류로 좁힐 때(예: ['집행기준'], ['기본통칙'])",
+                "items": {
+                  "enum": ["법령", "기본통칙", "집행기준", "훈령", "고시", "조세조약"],
+                  "type": "string"
+                },
+                "maxItems": 6,
+                "type": "array"
+              },
+              "tax_type": {
+                "description": "세목으로 좁히기",
+                "enum": ["국세기본", "국세징수", "법인세", "종합소득세", "부가가치세", "양도소득세", "상속증여세", "조세특례", "국제조세", "종합부동산세", "원천세", "소비세", "주세", "교육세"],
+                "type": "string"
+              }
+            },
+            "required": ["query"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Search NTS tax rulings"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:96c8afd1e86c0cf50e895481a83b51df98649ab9982614d434c44a969afbdb5a"
+        },
+        {
+          "name": "start_kr_law_intake",
+          "title": "Start Korea law intake",
+          "description": "Clarify-first intake for Korean tax, accounting, labor, administrative, court/registry, insurance, customs, patent/trademark, appraisal/compensation and real estate brokerage problems (e.g. a tax notice, missed filing, inheritance/gift filing, home sale, bookkeeping duty, external audit test, dismissal, unpaid wages, workplace harassment, industrial accident, business suspension, permit refusal, fines, information disclosure, inheritance renunciation, ownership transfer registration, collecting a debt, jeonse deposit, corporate change registration, cancelling an insurance policy within the cooling-off period, illegal-contract termination, a denied/reduced insurance claim or rescission for non-disclosure, for insurance agents: gift (special benefit) limit and policy-replacement checks, overseas direct-purchase duty exemption, customs duty correction/refund/appeal, patent grace period after self-disclosure, patent/trademark rejection response, expropriation compensation objection, official land price objection, brokerage fee and transaction report, broker liability). Takes the user's situation (or a topic id) and any answers collected so far, and returns the next 1-3 questions to ask (with why each matters), deadlines computed from the answers (first day excluded, month-end rules, weekend/holiday roll-over; national tax also skips Workers' Day) with days left, warnings with statute citations, plain-language statutes with law.go.kr links, OIYO calculators, documents to bring, where to find official forms and online applications (public site home page + search term; never fills them in), free public help lines and when a licensed professional is needed. Legal information only — not tax/labor/legal representation.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "answers": {
+                "additionalProperties": {},
+                "description": "Answers collected so far, keyed by the question keys this tool returned (strings, numbers in KRW / months / days, YYYY-MM-DD dates, 'yes'/'no'). Up to 20 keys.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "domain": {
+                "anyOf": [
+                  {
+                    "const": "tax",
+                    "type": "string"
+                  },
+                  {
+                    "const": "accounting",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court",
+                    "type": "string"
+                  },
+                  {
+                    "const": "insurance",
+                    "type": "string"
+                  },
+                  {
+                    "const": "customs",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ip",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appraisal",
+                    "type": "string"
+                  },
+                  {
+                    "const": "realty",
+                    "type": "string"
+                  },
+                  {
+                    "const": "building",
+                    "type": "string"
+                  },
+                  {
+                    "const": "health",
+                    "type": "string"
+                  },
+                  {
+                    "const": "family",
+                    "type": "string"
+                  },
+                  {
+                    "const": "welfare",
+                    "type": "string"
+                  },
+                  {
+                    "const": "consumer",
+                    "type": "string"
+                  },
+                  {
+                    "const": "privacy",
+                    "type": "string"
+                  },
+                  {
+                    "const": "traffic",
+                    "type": "string"
+                  },
+                  {
+                    "const": "finance",
+                    "type": "string"
+                  }
+                ],
+                "description": "Optional: restrict topic matching to one field"
+              },
+              "limit": {
+                "description": "How many next questions to return (default 3)",
+                "maximum": 6,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "situation": {
+                "description": "The user's situation in their own words (Korean works best). Used to pick the topic when topic is omitted.",
+                "maxLength": 500,
+                "type": "string"
+              },
+              "today": {
+                "description": "Reference date YYYY-MM-DD for days left (default: today in Asia/Seoul)",
+                "maxLength": 200,
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "topic": {
+                "anyOf": [
+                  {
+                    "const": "tax-dispute",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-fix",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-estate",
+                    "type": "string"
+                  },
+                  {
+                    "const": "tax-home-sale",
+                    "type": "string"
+                  },
+                  {
+                    "const": "acc-books",
+                    "type": "string"
+                  },
+                  {
+                    "const": "acc-audit",
+                    "type": "string"
+                  },
+                  {
+                    "const": "acc-closing",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor-dismissal",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor-unpaid",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor-harassment",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor-injury",
+                    "type": "string"
+                  },
+                  {
+                    "const": "labor-freelance",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-sanction",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-permit",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-fine",
+                    "type": "string"
+                  },
+                  {
+                    "const": "admin-info",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court-renounce",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court-transfer",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court-money",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court-deposit",
+                    "type": "string"
+                  },
+                  {
+                    "const": "court-company",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ins-undo",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ins-claim",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ins-sales-check",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ins-pro-scope",
+                    "type": "string"
+                  },
+                  {
+                    "const": "customs-direct",
+                    "type": "string"
+                  },
+                  {
+                    "const": "customs-correct",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ip-disclosed",
+                    "type": "string"
+                  },
+                  {
+                    "const": "ip-rejected",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appr-expropriation",
+                    "type": "string"
+                  },
+                  {
+                    "const": "appr-official-price",
+                    "type": "string"
+                  },
+                  {
+                    "const": "realty-fee",
+                    "type": "string"
+                  },
+                  {
+                    "const": "realty-accident",
+                    "type": "string"
+                  },
+                  {
+                    "const": "bld-violation",
+                    "type": "string"
+                  },
+                  {
+                    "const": "bld-permit",
+                    "type": "string"
+                  },
+                  {
+                    "const": "health-records",
+                    "type": "string"
+                  },
+                  {
+                    "const": "health-dispute",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fam-divorce",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fam-support",
+                    "type": "string"
+                  },
+                  {
+                    "const": "welfare-basic",
+                    "type": "string"
+                  },
+                  {
+                    "const": "welfare-emergency",
+                    "type": "string"
+                  },
+                  {
+                    "const": "cons-online",
+                    "type": "string"
+                  },
+                  {
+                    "const": "cons-contract",
+                    "type": "string"
+                  },
+                  {
+                    "const": "privacy-breach",
+                    "type": "string"
+                  },
+                  {
+                    "const": "privacy-victim",
+                    "type": "string"
+                  },
+                  {
+                    "const": "privacy-policy",
+                    "type": "string"
+                  },
+                  {
+                    "const": "traffic-victim",
+                    "type": "string"
+                  },
+                  {
+                    "const": "traffic-driver",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fin-advice-check",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fin-loan-check",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fin-debt-relief",
+                    "type": "string"
+                  },
+                  {
+                    "const": "fin-pro-scope",
+                    "type": "string"
+                  }
+                ],
+                "description": "Topic id from a previous call. Overrides situation."
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Start Korea law intake"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:a765e531f2ff4c6708f0a0b0a172a51343e2bb38649a9b5799e2bb5e945cf69e"
+        },
+        {
+          "name": "value_kr_unlisted_shares",
+          "title": "Value Korea unlisted shares",
+          "description": "South Korea unlisted share valuation for inheritance/gift tax (상증법 보충적 평가): 3-year weighted (3:2:1) net income value at 10% capitalization and net asset value, blended 3:2 (2:3 when real estate ≥ 50% of assets, net asset value only at ≥ 80% or 시행령 제54조 ④ cases), floored at 80% of net asset value, plus the 20% largest-shareholder premium unless exempt (SMEs, mid-sized firms under 500B KRW revenue). Same formulas as tools.oiyo.net. Inputs are the user's figures; returns statute basis and what is not covered.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "goodwill": {
+                "description": "Goodwill value to add (시행령 제59조 ②), KRW; default 0",
+                "minimum": 0,
+                "type": "number"
+              },
+              "heldShares": {
+                "description": "Shares being valued (held by the person)",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "isMajorityHolder": {
+                "description": "The holder is a largest shareholder (최대주주 등)",
+                "type": "boolean"
+              },
+              "netAssetOnlyReason": {
+                "description": "A 시행령 제54조 ④ case applies (under 3 years of business, closure/liquidation, shares ≥ 80% of assets, etc.)",
+                "type": "boolean"
+              },
+              "netAssets": {
+                "description": "Net asset value at the valuation date under 상증법 market values (assets − liabilities), KRW",
+                "type": "number"
+              },
+              "netIncome1": {
+                "description": "Net income (순손익액) of the latest fiscal year before the valuation date, whole company, KRW; may be negative",
+                "type": "number"
+              },
+              "netIncome2": {
+                "description": "Net income two years before, KRW",
+                "type": "number"
+              },
+              "netIncome3": {
+                "description": "Net income three years before, KRW",
+                "type": "number"
+              },
+              "premiumExempt": {
+                "description": "Premium exemption applies (SME, mid-sized firm under 500B KRW 3-year average revenue, 3 straight loss years, etc.). Default true",
+                "type": "boolean"
+              },
+              "realEstateRatio": {
+                "description": "Real estate and real-estate rights share of total assets, 0-1",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "sharesOutstanding": {
+                "description": "Issued shares excluding treasury shares",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["heldShares", "netAssets", "netIncome1", "netIncome2", "netIncome3", "sharesOutstanding"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Value Korea unlisted shares"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:ffb9f6d1ed455738243e3c9743fa6e6489574871adcd6107e8b471a0bea27365"
+        }
+      ],
+      "digest": "sha256:a76c31bd9567db642ff6de78714d89ac0e19207f617adfdb0ff64a348cdae8af"
+    }
+  }
+}

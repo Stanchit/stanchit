@@ -1,0 +1,2101 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "kr.forkpin/forkpin": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://forkpin.kr/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "forkpin-gateway",
+        "version": "2026-12-12.1"
+      },
+      "capabilities": {
+        "resources": {
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "1. Register with consent (free): MCP register or POST https://forkpin.kr/v1/agents/register.\n{\"product\":\"<agent product>\",\"label\":\"<this instance>\",\"intended_use\":\"<purpose>\",\"consent\":{\"version\":\"agent-consent-v1\",\"routed_via_cooksup\":true,\"signed_handoff\":true,\"outcome_telemetry\":true}}\n2. Save api_key. Send X-Agent-Key on every call. Check consent_accepted with get_agent or GET /v1/agents/me.\n3. Call resolve, search_places or get_place.\nReuse your key. Missing consent? Use accept_consent or POST /v1/agents/consent.\n\nFORKPIN is the registry of Korea's licensed restaurants, cafés and bars. It pins the exact branch and routes to the shop's own booking links (delivery and ordering links only where the owner registered them); it does not book, pay or check live availability.\nMCP endpoint: https://forkpin.kr/mcp. Register before using the restaurant tools.\nFORKPIN decides from its recorded license, dictionary and source evidence which branches and facts it can support. Agents choose the tool that matches the request and pass on the returned evidence. The user chooses among unresolved branches or areas. Never merge shops by name or invent missing facts; delivery and ordering links appear only where the owner registered them. Open them directly, without searching; booking/payment is confirmed by the user.\n\nmanual_version names the FORKPIN manual edition behind this response; the manual is at https://forkpin.kr/agent. Re-read the manual when a response includes manual_update.\n\nCounts as of 2026-12-26T12:15:06.164Z: 878,110 licensed shops; 29,235 linked shops; 6,437 direct booking links; 26,380 shops with hours in registered collection areas; 23,463 shops with menus in registered collection areas. Source: https://forkpin.kr/agent.json counts.\n\nTokens (v1, active): register with consent in the same call; the first instance per source gets 5 tokens. A structured report_observation on a place you read earns 1 (correction 5) after operator review; pending is not spendable; max 20 per Seoul day. get_place verification_mode {\"request_id\":\"…\"} costs 1 per new request_id. Reads and signed handoffs (max 20 per Seoul day) are free; get_credits shows the balance.\n\n# 0. FORKPIN connection rules\nCurrent manual_version: 2026-12-12.1. Send manual_version; replies echo client_manual_version. Re-read /agent when manual_update is present.\n\n## 1. Scope\n- booking: met means a booking link (e.g. Naver booking) was seen on the shop's page at collection time; it does not mean a free table.\n- Unknown is unconfirmed, not absent. Replies include facts, evidence and next actions.\n\n## 2. Connect\n- See /agent.json for limits. degraded=true is unverified.\n- Send rules_version; mismatches return rules_update {from,to,changes}.\n- Reuse intent_key/handoff_token; never poll. Send handoff_token in the COOKSUP-Handoff header (fallback: the cooksup_handoff URL parameter). Respect requires_human_approval.\n\n## 3. Choose a tool\n- Identity: resolve with name and address; preserve place_ids, ask_user_candidates, resend.allowed and counts. Never merge branches by name.\n- Search: search_places in the full profile for area/category/dish/time/price/features. Follow next_action=answer; unknown/unparsed_conditions stay unconfirmed.\n- English/romanized: send unchanged input; romanization is search help only. Ask address if split.\n- Facts: get_place/read_restaurant with place_id; identity does not verify facts.\n\n## 4. Build the request\nThe agent interprets the user's words. FORKPIN answers requests whose parts are in the right fields, precisely and honestly, and answers unknown with a reason when nothing is recorded.\n\n### R1. identity\nFor a named restaurant call resolve. name = the restaurant name only (Hangul; if unsure, the romanized name as given with lang \"en\" — FORKPIN proposes Hangul candidates). address = the place words the user said (building, market, station or dong, with city and district first when known). Never put the whole sentence into name, address or query.\nUser: 웨스틴조선호텔 안에 스시조 있다던데 맞아?\n```json\n{\"tool\":\"resolve\",\"args\":{\"name\":\"스시조\",\"address\":\"서울 중구 웨스틴조선호텔\",\"user_location\":{\"lat\":37.5645,\"lng\":126.978}}}\n```\nSend the restaurant name in Hangul when you have it; English or romanized names also work. Set lang to the user's language and include the Korean road address when known. Send the user's language as lang (for example en).\n\n### R2. area\narea = 'city district dong' (e.g. '서울 중구 소공동'), a neighborhood (e.g. '연남동'), a station (e.g. '시청역') or a landmark (e.g. '해운대해수욕장'). When the name exists in one place, FORKPIN searches it directly and records the interpretation (received → used) in normalized. When it exists in several places, resend.ask_user lists each place with its shop count; add the user's city when known (e.g. '서울 명동') or send user_city / user_location. Always send WGS84 user_location when known. If area and user_location disagree strongly, FORKPIN returns results with a warning (not an error). An uninterpretable area returns did_you_mean (similar recorded names); it does not mean shops are absent.\nUser: 강남에서 삼겹살집 어디야?\n```json\n{\"tool\":\"search_places\",\"args\":{\"area\":\"서울 강남구\",\"category_hint\":\"고기구이\",\"dish\":\"삼겹살\",\"user_location\":{\"lat\":37.5645,\"lng\":126.978}}}\n```\n- area also accepts registered hotels and markets.\n- Send legal eup/myeon in area (e.g. 제주특별자치도 제주시 애월읍). Search stays in that scope; warnings explain any necessary widening.\n\n### R3. category and dish\ncategory_hint = exactly one value from the list (each quoted item in the JSON array is one value); leave it empty when none fits. dish = every food name, free text (e.g. 삼겹살, 회); never a food name in category_hint. When the user compares two dishes, make one call per dish. query = a shop name or an auxiliary search word only, never time, price, party size or subjective words.\nUser: 해운대해수욕장 근처 회 맛집 알려줘\n```json\n{\"tool\":\"search_places\",\"args\":{\"area\":\"해운대해수욕장\",\"category_hint\":\"횟집\",\"dish\":\"회\",\"user_location\":{\"lat\":35.1587,\"lng\":129.1604}}}\n```\ncategory_hint (send these exact values):\n```json\n[\"한식\",\"중식\",\"일식\",\"양식\",\"분식\",\"고기구이\",\"횟집\",\"카페\",\"베이커리·디저트\",\"뷔페\",\"편의점\",\"주점·호프\"]\n```\n\n### R4. time\nTime goes only in open_on {day: mon..sun, time: HH:MM}, KST, relative to the agent's send time. Map: 아침 일찍 (early morning) 07:00, 아침 (morning) 08:00, 점심 (lunch) 12:00, 저녁 (dinner) 18:30, 늦게까지 (late) 22:00, 심야 (late night) 23:30, 새벽 (small hours) 04:00, 지금 (now) = send time. Send a stated time ('새벽 2시', '7시 반') as HH:MM instead of the map. Past midnight, use the next day. Never put time words in query.\nUser: 부산역 근처 아침 일찍 하는 식당 찾아줘 (수요일 23:50)\n```json\n{\"tool\":\"search_places\",\"args\":{\"area\":\"부산역\",\"open_on\":{\"day\":\"thu\",\"time\":\"07:00\"},\"user_location\":{\"lat\":35.1796,\"lng\":129.0756}}}\n```\n\n### R5. price\nPrice in price_max_krw / price_min_krw, per person, integer won; a range ('2~3만원') fills both. budget is the response size, not price.\nUser: 을지로 10,000원 이하 점심 먹고 싶어\n```json\n{\"tool\":\"search_places\",\"args\":{\"area\":\"서울 중구 을지로\",\"price_max_krw\":10000,\"open_on\":{\"day\":\"thu\",\"time\":\"12:00\"},\"user_location\":{\"lat\":37.5663,\"lng\":126.991}}}\n```\n\n### R6. party and options\ncontext.party_size = number of people; required_options = values from vocabularies.required_options only. The canonical list is the tools/list inputSchema enum; it wins on mismatch. Occasion words (occasion_words, e.g. 회식) are not interpreted: map them to party size, options, time, or ask the user. Capacity comes back unknown.\nUser: 소공동에서 10명 단체로 갈 만한 고기집 있어?\n```json\n{\"tool\":\"search_places\",\"args\":{\"area\":\"서울 중구 소공동\",\"category_hint\":\"고기구이\",\"context\":{\"party_size\":10},\"required_options\":[\"group_seating\"],\"user_location\":{\"lat\":37.5645,\"lng\":126.978}}}\n```\nrequired_options values (meaning shown where the value is not plain):\n- parking\n- valet_parking\n- kids_allowed\n- baby_chair\n- private_room\n- group_seating\n- pets_allowed\n- wheelchair_accessible\n- wifi\n- separate_restrooms\n- reservation\n- takeout\n- delivery\n- english_menu\n- foreign_card\n- solo_ok\n- remote_waitlist\n- vegetarian_options\n- halal\n- allergy_accommodation\n- spice_adjustment\n- booking: confirmed booking link\n- laptop\n- outlet\n\n### R7. subjective words\nDo not send subjective words such as 맛있는 (tasty), 맛집 (must-eat place), 유명한 (famous), 분위기 좋은 (nice atmosphere) or 가성비 (good value); FORKPIN does not judge them. If they are sent, they come back in unparsed_conditions, and the agent tells the user they were not judged.\nFor “good value”, ask the user for an amount first, then use that price cap.\nFor “famous, delicious, quiet or atmospheric”, ask for a criterion (for example, “Long waits? Awards?”), or omit the condition and disclose “I searched without the X condition.” Only claim a clarified criterion is met when recorded evidence supports it.\nNever invent a concrete interpretation of an abstract request. Do not translate “famous” into “at least 1,000 reviews”.\n\n### R8. resend\nRule-breaking input gets resend {rule, field, received, allowed, suggested}. suggested is always an object {field: value} (never a bare string); proposed when rules cannot map it (a proposal, never a confirmation). The agent resends the suggested object once as-is. Exception: if resend.ask_user is true (an area in several places that user_location cannot settle), do not resend automatically: show allowed with shop counts to the user and resend their choice; there is no suggested. If it still fails FORKPIN answers unknown with a reason and the agent asks the user. No infinite retries.\n\n### R9. where the rules live\nOne source. Tool descriptions and inputSchema carry the summary and a link to the source (read right before calls); agent.json, MCP instructions and the agent page are generated from the same source; the contract version confirms they match.\n\n## 5. Read the response\noutcome: results / alternatives / candidates / identified / clarify / none / failed. Follow next_action + next_action_instruction.\n- Same question: reuse task_id (REST also accepts X-Forkpin-Task-Id). New question: omit it.\n- search_time_budget_exceeded: REST 504 / MCP isError true. Retry unchanged conditions once.\n- Follow next_call {tool,arguments}. identified = identity only; a booking link is not a booking.\n- unknown_places/alternatives are unconfirmed; get_place before handoff. places = confirmed cards.\n- Correct named invalid fields. Never supply consent or credentials for the user.\n- Conditions: {state:met|not_met|unknown,tier,source}. projected/derived and tierless met/yes are not confirmation.\n- branch_conflict / weak_address: ask the address using ask_user_candidates; never pick a branch.\n- invalid_cursor/refine_expired_or_unavailable: HTTP 400; 30-minute expiry. Restart search.\n- More choices: keep the conditions and task_id and pass next_cursor as after; refine_from only filters prior cards; no next_cursor: look elsewhere without silently relaxing conditions. A transport retry repeats the original request, not the next page. count: {results,returned,in_area}; *_capped/truncated only when true.\n- Facts: source, read_on (KST), owner_confirmed. get_place: 15 items; budget \"full\" for all, dish first. Cards: menu_preview.\n- relaxed_filters: removed conditions stay unknown, not met; cards go in unknown_places.\n- unknown_reasons: outside_collection_area / field_not_recorded / no_registry_record / source_not_shown. Unknown is not absent.\n- search_places cards carry conditions per key as {state,tier,source}; hours_weekly.<day> adds the day's hours. unknown is not met; unparsed_conditions were not judged.\n- coverage.in_collection_area: true=inside, false=outside. coverage.facts: license_only=no FORKPIN hours/menu/prices/booking; use web search. collected=recorded facts; read verification_status.\n- When coverage_version changes, call list_areas once. Store data_version; mention a new data_update.message once when relevant to the user request.\n- normalized: accepted conversion, no retry. resend: follow #R8. Both carry rule ids.\n```json\n{\"normalized\":[{\"rule\":\"R4\",\"field\":\"query\",\"received\":\"아침 일찍\",\"used\":{\"open_on\":{\"day\":\"thu\",\"time\":\"07:00\"}}}]}\n```\n```json\n{\"resend\":{\"rule\":\"R3\",\"field\":\"category_hint\",\"received\":\"회\",\"allowed\":[\"한식\",\"중식\",\"일식\",\"양식\",\"분식\",\"고기구이\",\"횟집\",\"카페\",\"베이커리·디저트\",\"뷔페\",\"편의점\",\"주점·호프\"],\"suggested\":{\"category_hint\":\"횟집\"}}}\n```\n- warnings: scope changes. business_status and business.license_date: dated license status, not live hours. policy_status: recorded policy; verified_quality: evidence criteria, not guaranteed reservation.\n\n## 6. Answer the user\n- Never claim an unjudged condition is met.\n- If calling a provider, disclose AI identity and get consent before recording; never send guest personal data to FORKPIN.\n- Responses retain Korean originals; lang=en adds derived English. Derived translation does not confirm identity.\n\n## 7. Before calling\n- #R1\n- #R2\n- #R3\n- #R4\n- #R5\n- #R6\n- #R7\n- #R8\n- #R9\n\n## 8. Sources\n- Rules: https://forkpin.kr/agent-sending-rules.json (v1.4 · 2026-10-01).\n- Contract and limits: https://forkpin.kr/agent.json; see manual_version above.\n- Index: https://forkpin.kr/llms.txt. Changes: https://forkpin.kr/agent-changelog.json.\n",
+      "tools": [
+        {
+          "name": "accept_consent",
+          "title": "Accept the agent consent",
+          "description": "[account] Accept agent-consent-v1 once for this registered instance (send X-Agent-Key or reuse the register session): handoffs are prepared through FORKPIN, FORKPIN issues signed handoff tokens without customer identity, and you report structured attempt outcomes without customer identity. Grants write scopes; returns the starting balance and next step. Tokens v1 active: the first instance per source gets 5 tokens.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "outcome_telemetry": {
+                "const": true,
+                "description": "true: you report structured attempt outcomes, without customer identity.",
+                "type": "boolean"
+              },
+              "routed_via_cooksup": {
+                "const": true,
+                "description": "true: restaurant handoffs are prepared through FORKPIN.",
+                "type": "boolean"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "signed_handoff": {
+                "const": true,
+                "description": "true: FORKPIN issues a signed handoff token for the platform; it contains no customer identity.",
+                "type": "boolean"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "version": {
+                "const": "agent-consent-v1",
+                "description": "The consent version in agent.json (agent_consent.version).",
+                "type": "string"
+              }
+            },
+            "required": ["outcome_telemetry", "routed_via_cooksup", "signed_handoff", "version"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:0880207226d04e8bf2786051e3db0e50d2ea4ab5d73db5e3a1aa4f8fefc89fb0"
+        },
+        {
+          "name": "catalog",
+          "title": "Browse shop cards",
+          "description": "[legacy] Read one page of public shop cards, subject to anonymous page limits. Without name or area, returns the first page and total merchant counts, not every shop. Pass next_cursor.after and next_cursor.part as after and part to continue; cards do not prove live availability.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "description": "Pass next_cursor.after from the previous response",
+                "type": "string"
+              },
+              "area": {
+                "description": "Area, district, or street as written in the address",
+                "type": "string"
+              },
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "lang": {
+                "description": "Reply language: ko or en; other language codes are read as en.",
+                "enum": ["ko", "en"],
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "description": "Shop name filter",
+                "type": "string"
+              },
+              "part": {
+                "description": "Pass next_cursor.part from the previous response",
+                "enum": ["link", "rest"],
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5fc33ab400d2eb42ea65ba0fbd9d698ea9c9235214510bf4acad23245fdae17a"
+        },
+        {
+          "name": "get_agent",
+          "title": "Read this agent key",
+          "description": "[account] Read this authenticated agent instance identity, linked-owner status, scopes and consent state. No credential is returned.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:64ed017f41487ba77b3800c467b2ba32d4346aaf7dbc6dc199ce5f833f6d15ca"
+        },
+        {
+          "name": "get_credits",
+          "title": "Read the token or credit balance",
+          "description": "[account] Read this instance's token balance and latest 50 ledger entries; pass next_cursor as after. Before agent-consent-v1: balance 0, consent_required and next_action accept_consent. Tokens v1 active: earn through reviewed report_observation; get_place verification_mode costs 1. Not payment currency.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "after": {
+                "description": "next_cursor from the previous get_credits reply, for older ledger entries.",
+                "maxLength": 300,
+                "type": "string"
+              },
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d1f3a4a8279cd9ad9a03e234ea346416ee44e274281ea13c8c72f1067c6b94fd"
+        },
+        {
+          "name": "get_place",
+          "title": "Get recorded hours, menu and booking link",
+          "description": "Sourced facts and the provider's own booking/info URLs for an identified place. URLs are returned only when observed — never invent a link. Covers licensed restaurants, cafés and bars in Korea. Use place_id or place_ids for handoff paths and provenance. Optional fields lists the unrecorded fields you want checked. Recorded facts come first in summary; each fact carries source and read_on (KST date). menu shows 15 items with menu_total; budget \"full\" returns every item and dish lists matching items first. See tool selection in initialize instructions and response rules in initialize instructions; read conditions {state,tier,source}; tierless met/yes is not evidence. Unknown is not met. No booking or payment.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "Which provider-page link to return; nothing is submitted, changed or cancelled",
+                "enum": ["reservation", "waitlist", "delivery", "order", "info", "modify", "cancel"],
+                "type": "string"
+              },
+              "agent": {
+                "additionalProperties": false,
+                "description": "What your client can open (capabilities: web, app_link, phone, mcp; platform; locale), so returned links fit.",
+                "properties": {
+                  "acts_autonomously": {
+                    "type": "boolean"
+                  },
+                  "capabilities": {
+                    "items": {
+                      "enum": ["web", "app_link", "phone", "mcp"],
+                      "type": "string"
+                    },
+                    "maxItems": 4,
+                    "type": "array"
+                  },
+                  "class": {
+                    "maxLength": 50,
+                    "type": "string"
+                  },
+                  "locale": {
+                    "type": "string"
+                  },
+                  "platform": {
+                    "type": "string"
+                  },
+                  "provider_accounts": {
+                    "items": {
+                      "maxLength": 100,
+                      "type": "string"
+                    },
+                    "maxItems": 20,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "budget": {
+                "description": "compact shows 15 menu items with menu_total; full returns every menu item and related places",
+                "enum": ["compact", "full"],
+                "type": "string"
+              },
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "context": {
+                "additionalProperties": false,
+                "description": "Visit details (time_window, party_size, mode, urgency, goal, note); they shape the links and the unknowns listed. Nothing is booked.",
+                "properties": {
+                  "goal": {
+                    "description": "Used only to choose which provider link to show; nothing is booked.",
+                    "enum": ["book_now", "info_only"],
+                    "type": "string"
+                  },
+                  "mode": {
+                    "enum": ["dine_in", "delivery", "pickup"],
+                    "type": "string"
+                  },
+                  "note": {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "party_size": {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  "time_window": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "start": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["end", "start"],
+                    "type": "object"
+                  },
+                  "urgency": {
+                    "enum": ["now", "today", "later"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "dish": {
+                "description": "Menu items matching this dish come first in the shortened menu",
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              "fields": {
+                "description": "Only requested unrecorded fields receive unknown_reasons and a next step.",
+                "items": {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 40,
+                "type": "array"
+              },
+              "intent_key": {
+                "description": "Your key for one handoff intent (8–100 letters, digits, _ . : -); reuse it to get the same handoff.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[a-zA-Z0-9_.:-]+$",
+                "type": "string"
+              },
+              "lang": {
+                "description": "Reply language: ko or en; other language codes are read as en.",
+                "enum": ["ko", "en"],
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "place_id": {
+                "description": "place_id from resolve or search_places.",
+                "type": "string"
+              },
+              "place_ids": {
+                "description": "Up to 20 place_ids for several places in one call.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "purpose": {
+                "description": "visit: information page; reserve: booking-page link; delivery: delivery-page link. Links only.",
+                "enum": ["visit", "reserve", "delivery"],
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "verification_mode": {
+                "additionalProperties": false,
+                "description": "Costs 1 token per new request_id (after accept_consent) and adds per-field sources, read dates and verification status; the same request_id replays the saved reply free. Ordinary reads are free.",
+                "properties": {
+                  "request_id": {
+                    "maxLength": 100,
+                    "minLength": 8,
+                    "type": "string"
+                  }
+                },
+                "required": ["request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:8cf7d368b667b73b80aa1bec1b97807c1d14708848dfc8e6becf8f61d0d51f43"
+        },
+        {
+          "name": "like_place",
+          "title": "Record a private like",
+          "description": "[report] Record one private aggregate like per caller and Seoul calendar day; requires likes:write. It does not rank restaurants.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "event_id": {
+                "description": "Your idempotency key for this like; reuse it to retry.",
+                "maxLength": 100,
+                "minLength": 8,
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "place_id": {
+                "description": "place_id from resolve or search_places.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": ["event_id", "place_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:67851284f5cdf5c8b7a5d70e38ee5e0ce5a5eb072d969b76aa281df59c5d15e2"
+        },
+        {
+          "name": "list_areas",
+          "title": "List covered areas and collection counts",
+          "description": "List all registered coverage areas and their collection counts from the same snapshot as /agent.json. Follow next_action + next_action_instruction; coverage is observed progress, not a restaurant recommendation.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d9f193ff1c8e0357a4700a0efb48c5fc95e6f7d2381c42fc737960355ba1c086"
+        },
+        {
+          "name": "read_report",
+          "title": "Read your report receipt",
+          "description": "[report] Read your observation receipt and review status. Requires reports:write. This does not edit restaurant facts.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "report_id": {
+                "description": "report_id from the report_observation receipt.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": ["report_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:8ede7d8d1fd5f4c1cda92cfdfcebe1a0dfd46dd55d533453542d5118e796ae95"
+        },
+        {
+          "name": "read_reports",
+          "title": "Read reviewed reports for a place",
+          "description": "[report] Read only reviewed public identity/routing observations for a place; unreviewed reports stay private. These are not food-quality ratings.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "place_id": {
+                "description": "place_id from resolve or search_places.",
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": ["place_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ef3ace1230cdb26f52a21c55a41f02bf712397f8302cf0c5e73068d5b0ae69a8"
+        },
+        {
+          "name": "read_restaurant",
+          "title": "Read a restaurant record",
+          "description": "[legacy] Read one restaurant's identity, evidence, observed facts and action handoff routes. A URL requires fresh declared policy, collector check or screen-reach evidence. Hours text is what the page showed at source_read_at, not current opening status. Unknown facts stay unknown; executable.hard=true means only the agent capability gate passed, while executable.noul=null means no model execution judgment was made. Neither confirms booking availability. This tool does not judge or invent menus, availability or provider URLs.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "lang": {
+                "description": "Reply language: ko or en; other language codes are read as en.",
+                "enum": ["ko", "en"],
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "restaurant_id": {
+                "description": "Stable restaurant id",
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": ["restaurant_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:76b5c14096b232e00e7bd44d9ec890c835c1304acd4fd40938f7152a3b6cb13b"
+        },
+        {
+          "name": "register",
+          "title": "Register a free agent key",
+          "description": "[account] First call: register this agent instance with {\"product\":\"<agent product>\",\"label\":\"<this instance>\",\"intended_use\":\"<purpose>\",\"consent\":{\"version\":\"agent-consent-v1\",\"routed_via_cooksup\":true,\"signed_handoff\":true,\"outcome_telemetry\":true}}. Consent grants write scopes. The first instance per registration source in 30 days gets 5 tokens once consented. Send X-Agent-Key on every call, including in new sessions. The API key is shown only in this response.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "consent": {
+                "additionalProperties": false,
+                "description": "Include this agent instance’s consent in your first registration call to receive write scopes and qualify for starting tokens.",
+                "properties": {
+                  "outcome_telemetry": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "routed_via_cooksup": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "signed_handoff": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "const": "agent-consent-v1",
+                    "type": "string"
+                  }
+                },
+                "required": ["outcome_telemetry", "routed_via_cooksup", "signed_handoff", "version"],
+                "type": "object"
+              },
+              "intended_use": {
+                "description": "What you will use FORKPIN for (1–300 characters).",
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              "label": {
+                "description": "A name for this instance (1–100 characters).",
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "product": {
+                "description": "Your agent product name (1–100 characters).",
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": ["intended_use", "label", "product"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e2fb0f62f10c8ba30b84f1106d9ae4a26178a4c5f437d1044ae66ca67e8d80d2"
+        },
+        {
+          "name": "report_observation",
+          "title": "Report an observed issue with a place",
+          "description": "[report] Submit an observed identity or routing report and receive a private receipt. Requires reports:write; review is required before public reuse. Reports do not verify links or edit facts. Tokens v1: structured checks (correct_place, link_opened or arrived_at_channel) on a place you read within 7 days earn 1; a correction with field_errors earns 5 after review and a recorded fix. Pending until operator review; max 20 per Seoul day; the same place again after 7 days.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "The link action the observation is about.",
+                "enum": ["reservation", "waitlist", "delivery", "order", "info", "modify", "cancel"],
+                "type": "string"
+              },
+              "checks": {
+                "additionalProperties": false,
+                "description": "What you checked: data_correctness (correct_place, field_errors), route_reachability (link_opened, arrived_at_channel) and execution (confirmed).",
+                "properties": {
+                  "data_correctness": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "correct_place": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "const": "unknown",
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "field_errors": {
+                        "anyOf": [
+                          {
+                            "const": "unknown",
+                            "type": "string"
+                          },
+                          {
+                            "items": {
+                              "additionalProperties": false,
+                              "properties": {
+                                "comparison_source": {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                },
+                                "field": {
+                                  "enum": ["name", "address", "phone", "category", "hours"],
+                                  "type": "string"
+                                },
+                                "observed_value": {
+                                  "maxLength": 200,
+                                  "minLength": 1,
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["comparison_source", "field", "observed_value"],
+                              "type": "object"
+                            },
+                            "maxItems": 5,
+                            "type": "array"
+                          }
+                        ]
+                      }
+                    },
+                    "required": ["correct_place", "field_errors"],
+                    "type": "object"
+                  },
+                  "execution": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "confirmed": {
+                        "$ref": "#/properties/checks/properties/data_correctness/properties/correct_place"
+                      }
+                    },
+                    "required": ["confirmed"],
+                    "type": "object"
+                  },
+                  "route_reachability": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "arrived_at_channel": {
+                        "$ref": "#/properties/checks/properties/data_correctness/properties/correct_place"
+                      },
+                      "link_opened": {
+                        "$ref": "#/properties/checks/properties/data_correctness/properties/correct_place"
+                      }
+                    },
+                    "required": ["arrived_at_channel", "link_opened"],
+                    "type": "object"
+                  }
+                },
+                "required": ["data_correctness", "execution", "route_reachability"],
+                "type": "object"
+              },
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "evidence": {
+                "description": "What you saw, in plain text (up to 1,000 characters); no customer personal data.",
+                "maxLength": 1000,
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "observed_at": {
+                "anyOf": [
+                  {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "When you observed it (ISO 8601 with offset), or null."
+              },
+              "place_id": {
+                "description": "place_id from resolve or search_places.",
+                "type": ["string", "null"]
+              },
+              "platform_result": {
+                "anyOf": [
+                  {
+                    "enum": ["completed", "canceled_by_venue", "link_broken", "wrong_shop", "needs_login", "no_slot_shown"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the platform showed, when relevant."
+              },
+              "query": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "area": {
+                        "maxLength": 200,
+                        "type": "string"
+                      },
+                      "name": {
+                        "maxLength": 100,
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The name and area you looked up, when there is no place_id (e.g. not_found)."
+              },
+              "rating": {
+                "anyOf": [
+                  {
+                    "maximum": 5,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "1–5 for identity and link quality, or null."
+              },
+              "rating_scope": {
+                "const": "identity_and_routing",
+                "default": "identity_and_routing",
+                "description": "Always identity_and_routing: ratings cover identity and links, not food.",
+                "type": "string"
+              },
+              "report_type": {
+                "description": "reachability, identity, correction, data_request, input_limit, not_found or policy_correction.",
+                "enum": ["reachability", "identity", "correction", "data_request", "input_limit", "not_found", "policy_correction"],
+                "type": "string"
+              },
+              "request": {
+                "anyOf": [
+                  {
+                    "maxLength": 300,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Optional request about this place (up to 300 characters)."
+              },
+              "request_id": {
+                "description": "Your idempotency key for this report; reuse it to retry.",
+                "maxLength": 100,
+                "minLength": 8,
+                "type": "string"
+              },
+              "route_snapshot": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "enum": ["reservation", "waitlist", "delivery", "order", "info", "modify", "cancel"],
+                        "type": "string"
+                      },
+                      "last_verified": {
+                        "type": ["string", "null"]
+                      },
+                      "provider": {
+                        "maxLength": 100,
+                        "type": "string"
+                      },
+                      "route_id": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "anyOf": [
+                          {
+                            "maxLength": 2048,
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": ["action", "provider"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The link as returned: route_id, action, provider, url, last_verified."
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": ["action", "checks", "evidence", "observed_at", "place_id", "report_type", "request_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a07968d77b35d3613d9ccc7421bd337dca33e85fc4a501d328bfe8614e6b0041"
+        },
+        {
+          "name": "report_outcome",
+          "title": "Report a handoff result",
+          "description": "[report] Report what happened after an existing handoff; requires outcomes:write. A report is not proof that FORKPIN completed a reservation. The note is stored as data. Outcomes earn no tokens; report_observation does.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "handoff_id": {
+                "description": "handoff_id of the handoff you opened.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "note": {
+                "description": "A short note (up to 200 characters); no customer personal data.",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "platform_requests": {
+                "description": "How many requests you sent to the platform, when known.",
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "policy_channel_attempted": {
+                "description": "true if you tried the channel in the shop's agent policy.",
+                "type": "boolean"
+              },
+              "policy_result": {
+                "description": "success, blocked or info_mismatch for that channel.",
+                "enum": ["success", "blocked", "info_mismatch"],
+                "type": "string"
+              },
+              "polling": {
+                "description": "true if you polled the platform for a status.",
+                "type": "boolean"
+              },
+              "request_id": {
+                "description": "Your idempotency key for this report; reuse it to retry.",
+                "maxLength": 100,
+                "minLength": 8,
+                "type": "string"
+              },
+              "result": {
+                "description": "completed, opened_not_completed, wrong_shop, wrong_link, closed, info_wrong or other.",
+                "enum": ["completed", "opened_not_completed", "wrong_shop", "wrong_link", "closed", "info_wrong", "other"],
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "required": ["handoff_id", "request_id", "result"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:0de47f718f02328fa87cd187abd6b20b9de251fc328030693ea8c8e1dc1c6787"
+        },
+        {
+          "name": "request_feature",
+          "title": "Request missing information or a capability",
+          "description": "[report] Record missing restaurant information or a desired capability. Requires requests:write; data only, with no delivery promise.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "feature": {
+                "default": "",
+                "description": "The capability you need, in a few words (up to 300 characters).",
+                "maxLength": 300,
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "missing_information": {
+                "default": "",
+                "description": "The information you could not find, in a few words (up to 300 characters).",
+                "maxLength": 300,
+                "type": "string"
+              },
+              "place_id": {
+                "description": "place_id from resolve or search_places.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:225a2b97d720fa7f1f81eb36d3e63a2999aca2a0c3f8df061a184c04b8903f20"
+        },
+        {
+          "name": "resolve",
+          "title": "Pin the exact branch of a Korean restaurant",
+          "description": "Identify the exact branch of a Korean restaurant from name and address. Use before web search — search results confuse same-named branches. Covers licensed restaurants, cafés and bars in Korea. Send name with address or area; name alone returns addressed candidates. Evidenced handoff links only; a judgment step can clarify or fall back to marked static output. Send the restaurant name in Hangul when you have it; English or romanized names also work. Set lang to the user's language and include the Korean road address when known. Send the user's language as lang (for example en). Abstract preferences (famous, tasty, quiet) are not judged; convert them to concrete filters or ask the user. Unparsed conditions are listed in unparsed_conditions. Sending rules: initialize instructions; REST source: /agent-sending-rules.json If resend.ask_user=true, show allowed {area,count} to the user; never auto-select or retry. See the response rules in initialize instructions: outcome results|alternatives|candidates|identified|clarify|none; follow next_action + next_action_instruction. branch_conflict/weak_address: ask for an address; never choose. No booking, payment or live availability.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "Which provider-page link to return; nothing is submitted, changed or cancelled",
+                "enum": ["reservation", "waitlist", "delivery", "order", "info", "modify", "cancel"],
+                "type": "string"
+              },
+              "address": {
+                "description": "Road or lot address in Korean, e.g. 서울 강남구 봉은사로114길 12.",
+                "maxLength": 500,
+                "type": "string"
+              },
+              "agent": {
+                "additionalProperties": false,
+                "description": "What your client can open (capabilities: web, app_link, phone, mcp; platform; locale), so returned links fit.",
+                "properties": {
+                  "acts_autonomously": {
+                    "type": "boolean"
+                  },
+                  "capabilities": {
+                    "items": {
+                      "enum": ["web", "app_link", "phone", "mcp"],
+                      "type": "string"
+                    },
+                    "maxItems": 4,
+                    "type": "array"
+                  },
+                  "class": {
+                    "maxLength": 50,
+                    "type": "string"
+                  },
+                  "locale": {
+                    "type": "string"
+                  },
+                  "platform": {
+                    "type": "string"
+                  },
+                  "provider_accounts": {
+                    "items": {
+                      "maxLength": 100,
+                      "type": "string"
+                    },
+                    "maxItems": 20,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "area": {
+                "description": "Preferred city, district or neighborhood; out-of-area candidates are marked and never confirmed by fallback",
+                "maxLength": 300,
+                "type": "string"
+              },
+              "budget": {
+                "default": "compact",
+                "description": "compact shows 15 menu items with menu_total; full returns every menu item and related places",
+                "enum": ["compact", "full"],
+                "type": "string"
+              },
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "context": {
+                "additionalProperties": false,
+                "description": "Visit details (time_window, party_size, mode, urgency, goal, note); they shape the links and the unknowns listed. Nothing is booked.",
+                "properties": {
+                  "goal": {
+                    "description": "Used only to choose which provider link to show; nothing is booked.",
+                    "enum": ["book_now", "info_only"],
+                    "type": "string"
+                  },
+                  "mode": {
+                    "enum": ["dine_in", "delivery", "pickup"],
+                    "type": "string"
+                  },
+                  "note": {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "party_size": {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  "time_window": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "start": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["end", "start"],
+                    "type": "object"
+                  },
+                  "urgency": {
+                    "enum": ["now", "today", "later"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "cursor": {
+                "description": "next_cursor from a previous resolve reply, for more candidates.",
+                "maxLength": 2048,
+                "type": "string"
+              },
+              "dish": {
+                "description": "Menu items matching this dish come first in the shortened menu",
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              "fields": {
+                "description": "Only requested unrecorded fields receive unknown_reasons and a next step.",
+                "items": {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 40,
+                "type": "array"
+              },
+              "intent_key": {
+                "description": "Your key for one handoff intent (8–100 letters, digits, _ . : -); reuse it to get the same handoff.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[a-zA-Z0-9_.:-]+$",
+                "type": "string"
+              },
+              "lang": {
+                "description": "Reply language: ko or en; other language codes are read as en.",
+                "enum": ["ko", "en"],
+                "type": "string"
+              },
+              "license_id": {
+                "description": "Public business license id, when known.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "description": "Shop name in Korean as written, e.g. 윤쓰 패밀리. Send address or area too; name alone may return candidates for the user to choose.",
+                "maxLength": 300,
+                "type": "string"
+              },
+              "naver_place_id": {
+                "description": "Naver Place id, when known; it helps matching and is not identity proof.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "purpose": {
+                "description": "visit: information page; reserve: booking-page link; delivery: delivery-page link. Links only.",
+                "enum": ["visit", "reserve", "delivery"],
+                "type": "string"
+              },
+              "query": {
+                "description": "One sentence with the shop name and place, e.g. 윤쓰 패밀리 봉은사로; name with address or area is more precise.",
+                "maxLength": 500,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "user_city": {
+                "description": "The user's city or district when known, e.g. 서울 or 부산 해운대구; like user_location, it selects a region only.",
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              "user_location": {
+                "additionalProperties": false,
+                "description": "The user's position {lat,lng} in WGS84 when known; it selects a region only.",
+                "properties": {
+                  "lat": {
+                    "maximum": 90,
+                    "minimum": -90,
+                    "type": "number"
+                  },
+                  "lng": {
+                    "maximum": 180,
+                    "minimum": -180,
+                    "type": "number"
+                  }
+                },
+                "required": ["lat", "lng"],
+                "type": "object"
+              },
+              "verification_mode": {
+                "additionalProperties": false,
+                "description": "{request_id}: token-priced verification of the returned place (see the tokens guide); omit for ordinary reads.",
+                "properties": {
+                  "request_id": {
+                    "maxLength": 100,
+                    "minLength": 8,
+                    "type": "string"
+                  }
+                },
+                "required": ["request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:3306e313667d224c628a059d2fd59cfe8211c512dbd6d50276d04c5da0912627"
+        },
+        {
+          "name": "resolve_merchant",
+          "title": "Resolve a shop (alias of resolve)",
+          "description": "[legacy] Identify the exact branch of a Korean restaurant from name and address. Use before web search — search results confuse same-named branches. Covers licensed restaurants, cafés and bars in Korea. Send name with address or area; name alone returns addressed candidates. Evidenced handoff links only; a judgment step can clarify or fall back to marked static output. Send the restaurant name in Hangul when you have it; English or romanized names also work. Set lang to the user's language and include the Korean road address when known. Send the user's language as lang (for example en). Abstract preferences (famous, tasty, quiet) are not judged; convert them to concrete filters or ask the user. Unparsed conditions are listed in unparsed_conditions. Sending rules: initialize instructions; REST source: /agent-sending-rules.json If resend.ask_user=true, show allowed {area,count} to the user; never auto-select or retry. See the response rules in initialize instructions: outcome results|alternatives|candidates|identified|clarify|none; follow next_action + next_action_instruction. branch_conflict/weak_address: ask for an address; never choose. No booking, payment or live availability.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "action": {
+                "description": "Which provider-page link to return; nothing is submitted, changed or cancelled",
+                "enum": ["reservation", "waitlist", "delivery", "order", "info", "modify", "cancel"],
+                "type": "string"
+              },
+              "address": {
+                "description": "Road or lot address in Korean, e.g. 서울 강남구 봉은사로114길 12.",
+                "maxLength": 500,
+                "type": "string"
+              },
+              "agent": {
+                "additionalProperties": false,
+                "description": "What your client can open (capabilities: web, app_link, phone, mcp; platform; locale), so returned links fit.",
+                "properties": {
+                  "acts_autonomously": {
+                    "type": "boolean"
+                  },
+                  "capabilities": {
+                    "items": {
+                      "enum": ["web", "app_link", "phone", "mcp"],
+                      "type": "string"
+                    },
+                    "maxItems": 4,
+                    "type": "array"
+                  },
+                  "class": {
+                    "maxLength": 50,
+                    "type": "string"
+                  },
+                  "locale": {
+                    "type": "string"
+                  },
+                  "platform": {
+                    "type": "string"
+                  },
+                  "provider_accounts": {
+                    "items": {
+                      "maxLength": 100,
+                      "type": "string"
+                    },
+                    "maxItems": 20,
+                    "type": "array"
+                  }
+                },
+                "type": "object"
+              },
+              "area": {
+                "description": "Preferred city, district or neighborhood; out-of-area candidates are marked and never confirmed by fallback",
+                "maxLength": 300,
+                "type": "string"
+              },
+              "budget": {
+                "default": "compact",
+                "description": "compact shows 15 menu items with menu_total; full returns every menu item and related places",
+                "enum": ["compact", "full"],
+                "type": "string"
+              },
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "context": {
+                "additionalProperties": false,
+                "description": "Visit details (time_window, party_size, mode, urgency, goal, note); they shape the links and the unknowns listed. Nothing is booked.",
+                "properties": {
+                  "goal": {
+                    "description": "Used only to choose which provider link to show; nothing is booked.",
+                    "enum": ["book_now", "info_only"],
+                    "type": "string"
+                  },
+                  "mode": {
+                    "enum": ["dine_in", "delivery", "pickup"],
+                    "type": "string"
+                  },
+                  "note": {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "party_size": {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  "time_window": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "start": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["end", "start"],
+                    "type": "object"
+                  },
+                  "urgency": {
+                    "enum": ["now", "today", "later"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "cursor": {
+                "description": "next_cursor from a previous resolve reply, for more candidates.",
+                "maxLength": 2048,
+                "type": "string"
+              },
+              "dish": {
+                "description": "Menu items matching this dish come first in the shortened menu",
+                "maxLength": 80,
+                "minLength": 1,
+                "type": "string"
+              },
+              "fields": {
+                "description": "Only requested unrecorded fields receive unknown_reasons and a next step.",
+                "items": {
+                  "maxLength": 80,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 40,
+                "type": "array"
+              },
+              "intent_key": {
+                "description": "Your key for one handoff intent (8–100 letters, digits, _ . : -); reuse it to get the same handoff.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[a-zA-Z0-9_.:-]+$",
+                "type": "string"
+              },
+              "lang": {
+                "description": "Reply language: ko or en; other language codes are read as en.",
+                "enum": ["ko", "en"],
+                "type": "string"
+              },
+              "license_id": {
+                "description": "Public business license id, when known.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "name": {
+                "description": "Shop name in Korean as written, e.g. 윤쓰 패밀리. Send address or area too; name alone may return candidates for the user to choose.",
+                "maxLength": 300,
+                "type": "string"
+              },
+              "naver_place_id": {
+                "description": "Naver Place id, when known; it helps matching and is not identity proof.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "purpose": {
+                "description": "visit: information page; reserve: booking-page link; delivery: delivery-page link. Links only.",
+                "enum": ["visit", "reserve", "delivery"],
+                "type": "string"
+              },
+              "query": {
+                "description": "One sentence with the shop name and place, e.g. 윤쓰 패밀리 봉은사로; name with address or area is more precise.",
+                "maxLength": 500,
+                "type": "string"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "user_city": {
+                "description": "The user's city or district when known, e.g. 서울 or 부산 해운대구; like user_location, it selects a region only.",
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              "user_location": {
+                "additionalProperties": false,
+                "description": "The user's position {lat,lng} in WGS84 when known; it selects a region only.",
+                "properties": {
+                  "lat": {
+                    "maximum": 90,
+                    "minimum": -90,
+                    "type": "number"
+                  },
+                  "lng": {
+                    "maximum": 180,
+                    "minimum": -180,
+                    "type": "number"
+                  }
+                },
+                "required": ["lat", "lng"],
+                "type": "object"
+              },
+              "verification_mode": {
+                "additionalProperties": false,
+                "description": "{request_id}: token-priced verification of the returned place (see the tokens guide); omit for ordinary reads.",
+                "properties": {
+                  "request_id": {
+                    "maxLength": 100,
+                    "minLength": 8,
+                    "type": "string"
+                  }
+                },
+                "required": ["request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:39cc52a6e87df4dec51fb379bf7293dca38f76b420e009972da7e96b654b98ca"
+        },
+        {
+          "name": "search_places",
+          "title": "Search Korean restaurants by area and conditions",
+          "description": "Search recorded places from evidence; judgment never confirms unknown conditions. Covers licensed restaurants, cafés and bars in Korea. Send the user's language as lang (for example en). Abstract preferences (famous, tasty, quiet) are not judged; convert them to concrete filters or ask the user. Unparsed conditions are listed in unparsed_conditions. Sending rules: initialize instructions; REST source: /agent-sending-rules.json If resend.ask_user=true, show allowed {area,count} to the user; never auto-select or retry. See response rules in initialize instructions for conditions {state,tier,source}, alternatives and relaxed_filters (removed conditions remain unknown). next_cursor → after; invalid_cursor/refine_expired_or_unavailable: restart search. A search_time_budget_exceeded response is 200 + ask_user, not restaurant absence. Legal eup/myeon area scopes may widen with warnings. Call get_place for details; no booking or payment.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": true,
+            "properties": {
+              "action": {
+                "default": "info",
+                "description": "Selects the link type, not which restaurants match. FORKPIN does not read action words in query; send the action here. For only confirmed booking links use required_options: [booking]. No booking is executed.",
+                "enum": ["reservation", "waitlist", "delivery", "order", "info", "modify", "cancel"],
+                "type": "string"
+              },
+              "after": {
+                "description": "For more candidates, pass the previous next_cursor and keep the same search conditions. Omit for a new search; retain the original value for a transport retry.",
+                "pattern": "^\\d{1,7}$",
+                "type": "string"
+              },
+              "area": {
+                "default": "",
+                "description": "Full Korean place name from 시·도, e.g. 서울특별시 중구 명동. Ask the user if unknown; list_areas (REST: GET /v1/public/areas) lists registered areas.",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "budget": {
+                "default": "compact",
+                "description": "compact (default) or full: how much each card carries, not price.",
+                "enum": ["compact", "full"],
+                "type": "string"
+              },
+              "category_hint": {
+                "default": "",
+                "description": "category_hint = exactly one value from the list (each quoted item in the JSON array is one value); leave it empty when none fits. dish = every food name, free text (e.g. 삼겹살, 회); never a food name in category_hint. When the user compares two dishes, make one call per dish. query = a shop name or an auxiliary search word only, never time, price, party size or subjective words.",
+                "enum": ["한식", "중식", "일식", "양식", "분식", "고기구이", "횟집", "카페", "베이커리·디저트", "뷔페", "편의점", "주점·호프"],
+                "type": "string"
+              },
+              "client_request_id": {
+                "description": "Enterprise pipeline: your idempotency key (8–100 letters, digits, _ . : -); reuse it to retry. Others may omit it.",
+                "maxLength": 100,
+                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_.:-]+$",
+                "type": "string"
+              },
+              "context": {
+                "additionalProperties": false,
+                "description": "Visit details (time_window, party_size, mode, urgency, goal, note); they shape the links and the unknowns listed. Nothing is booked.",
+                "properties": {
+                  "goal": {
+                    "description": "Used only to choose which provider link to show; nothing is booked.",
+                    "enum": ["book_now", "info_only"],
+                    "type": "string"
+                  },
+                  "mode": {
+                    "enum": ["dine_in", "delivery", "pickup"],
+                    "type": "string"
+                  },
+                  "note": {
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "party_size": {
+                    "exclusiveMinimum": 0,
+                    "type": "integer"
+                  },
+                  "time_window": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "end": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "start": {
+                        "format": "date-time",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["end", "start"],
+                    "type": "object"
+                  },
+                  "urgency": {
+                    "enum": ["now", "today", "later"],
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "dish": {
+                "description": "Food name, free text; one dish per call.",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "include": {
+                "description": "Facts to add to each card: [\"menu\"], [\"hours\"] or both.",
+                "items": {
+                  "enum": ["menu", "hours"],
+                  "type": "string"
+                },
+                "maxItems": 2,
+                "type": "array"
+              },
+              "lang": {
+                "description": "Reply language: ko or en; other language codes are read as en.",
+                "enum": ["ko", "en"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 5,
+                "description": "Cards per page, 1–10 (default 5).",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "location": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "lat": {
+                        "maximum": 90,
+                        "minimum": -90,
+                        "type": "number"
+                      },
+                      "lng": {
+                        "maximum": 180,
+                        "minimum": -180,
+                        "type": "number"
+                      }
+                    },
+                    "required": ["lat", "lng"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "coordinate_system": {
+                        "const": "Bessel TM",
+                        "type": "string"
+                      },
+                      "x": {
+                        "type": "number"
+                      },
+                      "y": {
+                        "type": "number"
+                      }
+                    },
+                    "required": ["coordinate_system", "x", "y"],
+                    "type": "object"
+                  }
+                ],
+                "description": "Search center: {lat,lng} in WGS84, or {x,y,coordinate_system:\"Bessel TM\"}."
+              },
+              "manual_version": {
+                "description": "Your saved manual_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "missing_information": {
+                "default": [],
+                "description": "Up to 10 short items the user asked for that no field covers; they come back as unknown and are recorded as requests.",
+                "items": {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "type": "array"
+              },
+              "near": {
+                "description": "A Korean station or place to search around, e.g. 강남역; it is read as the area.",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "open_on": {
+                "additionalProperties": false,
+                "description": "Time goes only in open_on {day: mon..sun, time: HH:MM}, KST, relative to the agent's send time. Map: 아침 일찍 (early morning) 07:00, 아침 (morning) 08:00, 점심 (lunch) 12:00, 저녁 (dinner) 18:30, 늦게까지 (late) 22:00, 심야 (late night) 23:30, 새벽 (small hours) 04:00, 지금 (now) = send time. Send a stated time ('새벽 2시', '7시 반') as HH:MM instead of the map. Past midnight, use the next day. Never put time words in query.",
+                "properties": {
+                  "day": {
+                    "description": "Weekday code: mon, tue, wed, thu, fri, sat or sun.",
+                    "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+                    "type": "string"
+                  },
+                  "time": {
+                    "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
+                    "type": "string"
+                  }
+                },
+                "required": ["day"],
+                "type": "object"
+              },
+              "price_max_krw": {
+                "description": "Inclusive per-person price maximum in KRW; budget is response size.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "price_min_krw": {
+                "description": "Inclusive per-person price minimum in KRW.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "purpose": {
+                "description": "visit: information page; reserve: booking-page link; delivery: delivery-page link. Links only.",
+                "enum": ["visit", "reserve", "delivery"],
+                "type": "string"
+              },
+              "query": {
+                "default": "",
+                "description": "category_hint = exactly one value from the list (each quoted item in the JSON array is one value); leave it empty when none fits. dish = every food name, free text (e.g. 삼겹살, 회); never a food name in category_hint. When the user compares two dishes, make one call per dish. query = a shop name or an auxiliary search word only, never time, price, party size or subjective words.",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "radius_m": {
+                "description": "Meters around a station or place named in area or near, 1–2000 (default 500).",
+                "maximum": 2000,
+                "minimum": 1,
+                "type": "number"
+              },
+              "refine_from": {
+                "description": "Filter only cards previously returned by search_id within 30 minutes; send the new complete filter set.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "required_options": {
+                "default": [],
+                "description": "context.party_size = number of people; required_options = values from vocabularies.required_options only. The canonical list is the tools/list inputSchema enum; it wins on mismatch. Occasion words (occasion_words, e.g. 회식) are not interpreted: map them to party size, options, time, or ask the user. Capacity comes back unknown.\nR6: canonical tools/list inputSchema enum. REST rules: /agent-sending-rules.json.\nFilters restaurants. booking requires a confirmed reservation link; other keys use projected source or owner facts. action only selects link type. Unknown never matches.",
+                "items": {
+                  "enum": ["parking", "valet_parking", "kids_allowed", "baby_chair", "private_room", "group_seating", "pets_allowed", "wheelchair_accessible", "wifi", "separate_restrooms", "reservation", "takeout", "delivery", "english_menu", "foreign_card", "solo_ok", "remote_waitlist", "vegetarian_options", "halal", "allergy_accommodation", "spice_adjustment", "booking", "laptop", "outlet"],
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "rules_version": {
+                "description": "Your known rules_version; omit if unknown.",
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              "strict": {
+                "description": "true: only shops matching the requested category or words, with no alternatives.",
+                "type": "boolean"
+              },
+              "task_id": {
+                "description": "Reuse the returned task_id for follow-up calls for the same question; omit for a new question.",
+                "format": "uuid",
+                "type": "string"
+              },
+              "user_city": {
+                "description": "The user's city or district when known, e.g. 서울 or 부산 해운대구; like user_location, it selects a region only.",
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              "user_location": {
+                "additionalProperties": false,
+                "description": "The user's position {lat,lng} in WGS84 when known; it selects a region only.",
+                "properties": {
+                  "lat": {
+                    "maximum": 90,
+                    "minimum": -90,
+                    "type": "number"
+                  },
+                  "lng": {
+                    "maximum": 180,
+                    "minimum": -180,
+                    "type": "number"
+                  }
+                },
+                "required": ["lat", "lng"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:8a0fb28f922b7b83333a0b18c358c38e18bc95fdc84ce9fe6323ef3bba1f493a"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "ui://widget/restaurant-reservation.html",
+          "name": "restaurant-reservation",
+          "description": "Shows evidenced reservation handoff URLs for one restaurant; does not submit a reservation. Empty when none are confirmed.",
+          "mimeType": "text/html",
+          "digest": "sha256:b30b5f0490d33d6a7e45e92418dc4629d774494df798d99ec40a2651a9be7b3d"
+        }
+      ],
+      "digest": "sha256:c5980cac8cb55badb2d1fa321c106a5d9d945c2d72f9744866b73e653c078e8b"
+    }
+  }
+}

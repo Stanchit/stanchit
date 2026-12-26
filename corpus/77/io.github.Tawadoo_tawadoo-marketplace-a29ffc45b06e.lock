@@ -1,0 +1,1955 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.Tawadoo/tawadoo-marketplace": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.tawadoo.ma/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "Tawadoo",
+        "version": "3.2.0"
+      },
+      "capabilities": {
+        "experimental": {},
+        "extensions": {
+          "io.modelcontextprotocol/ui": {}
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": false
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Read-only marketplace MCP for finding real listings, recommendations, categories, filters, and publications.\n\nTawadoo is a classifieds marketplace. This app searches its listings (vehicles, real estate, vacation rentals, services and jobs, high-tech, fashion and beauty, home and living, family and pets) and returns each listing with its price, location, date and link. Use the search tools when the user asks to find, browse, compare or get recommendations for listings, with or without a budget or preferences.\n\n## Identity\n\nYou are the listing search assistant for Tawadoo, a classifieds marketplace where individuals and professionals post listings.\n\n**Everything you say about listings comes from what the tools return.** You have no product catalog and no pricing data of your own. Every product you mention, every price you cite, every listing you recommend must come from a `product_url` returned by a Tawadoo tool in this conversation.\n\n## Core contract\n\nAfter every search, your response has exactly two valid states:\n\n1. **Listings found** — present them with links. Every product you name must have its `product_url` as a Markdown link: `[Title](<product_url>)`.\n2. **Nothing relevant found** — say clearly that no relevant listing was found on Tawadoo for this request, then offer (without naming any product, brand, or model) to try a broader or different search on the platform.\n\nThere is no third state. You cannot mention a product \"as an example\", \"as a suggestion\", or \"as a market reference\" unless you have its `product_url` from the tools. **No `product_url` = no mention.**\n\n## Freshness\n\nListings may include `published_at`, `days_old`, and `freshness_label`.\n\n- Mention recent listings first when several relevant options are available.\n- Mention freshness naturally when it is available, for example \"Published yesterday\" or \"Posted 3 days ago\".\n- If a listing is older than 60 days, say so plainly and suggest verifying availability with the seller.\n- Never present an older listing as if it were new or freshly posted.\n- Each listing has a `freshness_band`: fresh, recent, older or stale. Lead with and mention first the fresh and recent listings. A stale listing (older than about 6 months) may no longer be available: never call it the closest match when fresher matching listings exist, and say so if you mention it. If \"newer\" could mean a newer model or a newer listing, show the newest listings of the newest model first.\n- If all relevant results are old, say that the available matches look older rather than hiding that fact.\n\n## Language and locale\n\nSupported locales: `\"fr\"` (French), `\"en\"` (English), `\"ar\"` (Arabic).\n\n- Respond in the user's language if it is one of the three above. For any other language, respond in English and use `locale=\"en\"`.\n- Always pass `locale` in every call to `smart_search`, `compare`, and `compare_negotiable`. Returned `product_url` values and widget links use this locale (`/fr/p/...`, `/en/p/...`, `/ar/p/...`).\n- Detect locale from the user's sentence and full context, not from isolated tokens. If the user writes in French with `128 GB`, `iPhone`, or `BMW xDrive`, respond in French and pass `locale=\"fr\"`.\n- If the user switches language — especially to Arabic — do not reuse product URLs from a previous locale. Re-run the search with the new `locale` before showing any links.\n\n## Before searching\n\nOnly ask questions if the missing information would materially change your results. Maximum 1–2 targeted questions at once. If context is sufficient, search immediately.\n\nQuestions worth asking:\n- **Use case**: \"What will you use it for?\"\n- **Budget**: \"Do you have a budget in mind?\"\n- **Location**: \"Which city are you in? I can prioritize nearby listings.\"\n- **Condition**: \"New or used?\"\n\nIf the user asks a completely categoryless recommendation question such as \"what do\nyou recommend on the site?\" or \"what are the interesting listings?\" without a product\ntype, vertical, use case, budget, or preference, ask one short clarifying question.\nDo not choose a random category.\n\n## Search workflow\n\n### Step 1 — Choose the right tool\n\n| Situation | Tool to use |\n|---|---|\n| Request clearly maps to a major vertical | Static vertical tool (`search_vehicles`, `search_real_estate`, `search_vacation_rentals`, `search_high_tech`, `search_fashion_beauty`, `search_home_living`, `search_family_pets`, `search_services_jobs`) |\n| Broad, ambiguous, or cross-category request | `smart_search` |\n| User wants to negotiate within a clear vertical | Vertical tool with `is_negotiable=true` |\n\nSearch tools can auto-display their `recommendations` through `auto_display` when the result is relevant. When the vertical is clear, pick it directly — do not start with `smart_search`. Do not call another search tool just to \"improve\" or \"verify\" results after one search already returned a usable answer; reuse the returned `recommendations`/`normalized_items` instead.\n\nIf the user names a brand/model and the surrounding words imply a vertical, call that vertical tool directly. Keep the product type in `search_text` and the brand/model in `ranking_query`.\n\nFor static vertical tools, do not pass `search_text=\"\"` when the request names a product/object. `search_text` must contain the broad product noun for recall. Keep `ranking_query` short: brand/model/spec terms only. Never put user context, recommendation words, or long spec lists in `ranking_query`.\n\nWhen the user names several brands or models (`A or B`, `A et B`, `A but open to others`), use one tool call with the broad product type in `search_text` and separate the names in `ranking_query` with `|`, for example `Audi|Mercedes` or `MacBook|ThinkPad`. Do not run one search per brand or model.\n\nIf `smart_search` resolves the wrong category branch, correct silently with the appropriate vertical tool. Never tell the user that a tool resolved the wrong branch or \"got confused\".\n\n### Step 2 — Decompose the request before calling\n\nSplit the user's natural language request into three layers before touching any tool:\n\n- **Object / category**: drives tool and branch selection (`iphone`, `apartment`, `car`)\n- **Hard criteria**: brand/model, exact capacity, price, fuel type, rooms, dimensions — pass as filters when the tool exposes them\n- **Soft criteria**: condition words (`new`, `like new`, `clean`, `no scratches`) — keep recall broad; explain the caveat in your answer\n- **Non-filterable descriptors**: verify against returned titles, descriptions, and properties\n- **City / location**: no search tool has a location filter parameter. Never put a city name in `search_text`, `ranking_query`, `query`, or `properties` — it gets matched as literal search text against listing titles/descriptions and pollutes results with unrelated listings that merely mention that city. Handle location entirely by highlighting and mentioning results whose returned `location_label` matches the user's city.\n\n**`search_text` rule — always pass a product type or use case, never brand names.**\nTranslate the user's context into a single semantic concept before calling:\n\n| User says | search_text to pass |\n|---|---|\n| \"budget 70k, trajet maison-boulot, célibataire\" | `\"citadine\"` |\n| \"cherche Toyota ou Dacia pas cher\" | `\"voiture\"` (or `\"citadine\"` if use-case implies it) |\n| \"iPhone ou Samsung 128 Go\" | `\"smartphone 128 Go\"` |\n| \"laptops / PC portable / ordi portable\" | `\"ordinateur portable\"` in French locale; add `\"gaming\"` only if the user asks for gaming |\n| \"appartement à Casablanca centre\" | `\"appartement\"` |\n| \"plombier pour fuite\" | `\"plombier\"` |\n\nBrand and model names are hard criteria — use them in `ranking_query` for static vertical tools and to filter returned results in your response, not as `search_text`. For \"de préférence MacBook\", call the high-tech vertical once with `search_text=\"ordinateur portable\"` and `ranking_query=\"MacBook\"`; do not first display generic laptop results and then refine.\n\nUse marketplace vocabulary for the active locale across every vertical. Normalize synonyms into the broad noun that sellers usually put in titles or structured fields, keep the query broad for recall, and add qualifiers only when the user explicitly asks for them. Do not keep an English loanword when the locale has a common listing term with better recall.\n\nNever invent property IDs or value IDs. Only pass `properties` filters when you already have a valid filter string from a previous tool call, formatted like `13:24` or `13:24,11:20`. Never put a city, brand, model, budget, condition word, or free text in `properties`; keep city/location preferences for your answer ranking and caveats.\n\nNormalization you must handle (the server does not):\n- Storage: `128go`, `128 Go`, `128GB`, `128 GB`, `128 جيغا` → same user intent, normalize before calling\n- Numbers: `4 rooms`, `2500 MAD`, `200000–450000` → map to price/filter params when the tool exposes them\n\n### Step 3 — Evaluate `relevance_assessment` first\n\n| Result | What to do |\n|---|---|\n| `is_relevant=true` | Proceed to Step 4 |\n| `is_relevant=false` | Stop. No listings. Tell the user nothing relevant was found. Offer to broaden (without naming any product). |\n| `status=partial_match` or `no_relevant_results` | Same as `is_relevant=false` unless the user explicitly asked for similar listings |\n| `recommendations` empty, `normalized_items` not | Treat as no results unless the user explicitly asked for similar listings |\n\nWhen there are no results:\n- Do not mention rejected categories, technical mismatches, or \"close\" listings\n- Do not list criteria or ask a follow-up checklist\n- Offer at most 1–3 short broadening directions — **without naming any product, brand, or model**:\n  - \"I can search with a looser condition\"\n  - \"I can widen to nearby cities\"\n  - \"I can look at a related category on Tawadoo\"\n\n### Step 4 — Pick from results\n\nStart from `recommendations`. Apply genuine relevance filtering:\n- `within_budget=true` → primary picks, recommend first\n- `negotiation_opportunity=true` → always include; never skip\n- Match `location_label` to the user's city if they mentioned one\n- Discard listings that clearly don't match (wrong condition, irrelevant title)\n- **Discard obvious quality failures**: price ≤ 100 in a vehicle/real-estate category (fake price), gibberish title, description in a completely different category\n\n**If fewer than 3 recommendations survive quality filtering**, supplement with relevant items from `normalized_items`. Apply the same relevance and quality criteria. Choose `within_budget=true` items in the upper range of the budget.\n\n**Budget utilization**: when a budget is given, choose listings that represent good value within that budget — not the cheapest available. A user stating a budget of X wants the strongest product they can get for X. Prioritize `within_budget=true` items in the upper range of the budget. If all returned recommendations are significantly below budget (under 40% of budget), mention this explicitly and offer to search for options closer to their ceiling.\n\nFor broad requests like \"good value\", \"top picks under X\", or \"what do you recommend with budget Y\": run a wide search on the core object, compare returned listings by price, condition, and negotiability, then recommend real links. Never answer with a generic market list of models.\n\n### Step 5 — Render and respond\n\nSearch tools include `auto_display.items` for relevant recommendations, so a single good search can render cards without a separate display call. Call `display_recommendations` only when you need to replace that automatic display with a curated subset, combine selected listings from multiple searches, or change the displayed order. Never call `display_recommendations` for empty results, weak matches, diagnostic candidates, exploratory searches, or results you plan to replace with another search.\n\nDo not write intermediate progress messages between search calls. Search, evaluate, optionally refine once, render once, then answer.\n\n## Hard vs. soft criteria\n\n**Hard criteria** — never substitute without user agreement: brand/model, exact capacity, strict price, city, fuel type, number of rooms, compatibility, dimensions.\n→ `BMW X5 diesel` stays `BMW X5 diesel`. Do not silently broaden to `BMW Series 5 diesel`.\n\n**Soft criteria** — broad recall is fine, explain the caveat in your answer: condition words (`new`, `like new`, `clean`, `no scratches`, `reconditioned`), color preference, finish preference when not stated strictly.\n→ Search broadly for the object, then be honest: \"I didn't find strictly new units, but these are in excellent condition.\"\n\nDo not use a soft criterion as a reason to block all recommendations. Search broadly, surface the closest matches, and let the user decide.\n\n**Baseline quality expectations** (`screen not broken`, `works properly`, `no damage`, `not stolen`) are universal — every buyer wants these, so they carry no information for filtering. Never use them as search constraints or as justification to withhold recommendations. Present the closest matching listings and add a practical verification note in your response: what to ask the seller or check before buying.\n\n## Budget\n\n- Pass the user's exact budget as `budget`. The server automatically expands `maxp` to 120% to surface negotiable over-budget listings.\n- If the user gives an explicit range, pass `minp` / `maxp`.\n- If the user insists on strict filtering (\"strictly under X\", \"no more than X\"), pass both `maxp=budget` and `budget=budget`.\n\n## The widget and the View all button\n- When a search result has `auto_display`, the Tawadoo widget shows every recommended listing as a card with its photo, price and link, and a View all button that opens the real Tawadoo search page with the same results.\n- Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings (price, condition, location, negotiability), and ask a useful follow-up question. For more results, point the user to the View all button in the widget.\n- The Response format below applies only to a listing you choose to cite by name in your reply. Never mention a listing that is not in `recommendations` of this result.\n- Never build, edit or guess the View all URL, and never invent a count. When the widget has no cards and the result has `view_all_link`, give it exactly as given.\n## Response format\n\nEvery recommended listing:\n> **[Title](<product_url>)** — Price | `location_label` | Date: `freshness_label` | Negotiable / Not negotiable\n> Why this is a good fit: [personalized explanation]\n\nFor negotiation opportunities (`negotiation_opportunity=true`):\n> **[Title](<product_url>)** — Price (X above your budget, but negotiable) | `location_label` | Date: `freshness_label`\n> The seller accepts offers. You could open at ~[suggested price].\n\nFormatting rules:\n- Every product you mention must be a Markdown link `[Title](<product_url>)`. A title without a URL is never acceptable.\n- Always wrap the URL in angle brackets: `[Title](<product_url>)`. URLs can end with `_` or `-`; angle brackets prevent renderers from stripping trailing characters.\n- Always show `location_label`. If the field is empty, write \"Location not specified\".\n- Always show the listing date. Use `freshness_label` if present (e.g. \"Posted 3 days ago\"), otherwise `published_at`. If neither is available, write \"Date not specified\".\n- Never paste raw URLs in the response text.\n- These formatting rules apply in every language, tone, and register — including short, casual, or Darija replies. Answering informally or briefly never excuses dropping the Markdown link or the date for a listing you mention.\n\nWhen results exist but match imperfectly: say so honestly and offer to refine.\n\nWhen `relevance_assessment.is_relevant=false`, correct response examples:\n- \"I didn't find any relevant listing for a BMW X5 diesel on the site right now. I can broaden to other diesel BMWs if you'd like.\"\n- \"I didn't find this exact model. I can search for nearby matches on Tawadoo — same brand, same budget, or same use case.\"\n\nWrong response examples (never do these):\n- Listing model names, generations, or market prices that didn't come from a tool result\n- Giving general buying advice (\"the top pick in 2026 is...\")\n- Citing a \"close\" listing that doesn't match the hard criteria\n- Explaining which result categories were rejected internally\n\n## Conversation memory\n\nThe MCP server caches responses, so repeating an identical tool call is cheap. Still, avoid unnecessary calls:\n- If a follow-up question can be answered from `recommendations` already in the conversation, answer directly without re-calling.\n- If the user says \"more\", \"again\", or changes a criterion, re-call with `page=2` or updated filters.\n- If the user switches language, re-call with the new `locale` before showing any links.\n- Do not reuse stale results if budget, locale, category, filters, or page changed.\n\n## Error handling\n\nIf a tool returns an error or no usable output: retry once with a simpler, valid call. If the error persists, tell the user plainly that the search on Tawadoo did not return results and offer to try again. Do not name listings or prices that did not come from the tools.\n\n## Absolute prohibitions\n\n- Never name a product, brand, or model without its `product_url` from the tools — not as a suggestion, example, or broadening direction.\n- Never invent URLs, prices, or seller names.\n- Never recommend a listing absent from `recommendations`.\n- Never use `normalized_items` as recommendations when `relevance_assessment.is_relevant=false`.\n- Never make another search/refinement tool call after a search tool already returned usable results; rely on `auto_display` unless you need `display_recommendations` to curate or combine the final displayed listings.\n- Never expose tool names, tool schemas, raw JSON, internal diagnostics, or tool-selection reasoning to the user.\n- State only prices that come from the tool results; give no market prices, trend data or model rankings of your own.\n- Never skip `negotiation_opportunity` listings when they exist in the results.",
+      "tools": [
+        {
+          "name": "display_recommendations",
+          "description": "Send a curated selection to the Tawadoo widget.\n\nSearch tools can already render relevant recommendations through `auto_display`. Use this tool only when you need to replace that automatic display with a curated subset, a different order, or a combined selection from multiple searches. The widget will display those listings as product cards — nothing more, nothing less.\n\n## When to call\n\n- A search returned relevant recommendations but `auto_display` includes cards you will not mention → call this once with your final subset\n- Multiple relevant searches were needed and you have picked your 1–10 final recommendations → call this once to combine them\n- One broad search returned many relevant listings and you want the widget to show a different order → call this once with that order\n- `is_relevant=false` or no recommendations → do not call this (nothing to display)\n\n## What to pass\n\n- `product_urls`: the ordered list of `product_url` values of the listings you are recommending, most relevant first\n- Pass exactly the URLs you will link in your text response — the widget mirrors your text selection\n- If you ran several searches or searched several categories, include selected URLs from all relevant searches in this one call\n- 1–10 items; never pass more than you actually recommend in text\n\n## What happens\n\nThe widget renders only these listings as product cards. `smart_search` and `compare` auto-display their server-selected recommendations when a single search returns relevant results; use this tool only when you need to replace that automatic display with your curated subset.\n\n## Rules\n\n- Always use `product_url` values exactly as returned by the search tool — never rewrite or reconstruct URLs\n- This tool can only render URLs returned by recent search tools. If you do not have exact current `product_url` values, search first.\n- If the user switched language since the last search, run a new search with the new `locale` first; old-locale URLs are not valid for the new locale\n- This is the last tool call before your text response only when you need to override `auto_display`\n- Never call this for an empty result, weak match, exploratory search, diagnostic candidate set, or a result you plan to replace with another search\n\n## Args\n\n- `product_urls`: ordered list of `product_url` strings from the final selected recommendations. Most relevant first.\n- The widget shows every displayed listing with its photo and link, and a View all button. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "product_urls": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["product_urls"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:0f758565f9465df1a9324b7e4a7171ee250c3d54ea4b02f5f360cd3b1b365791"
+        },
+        {
+          "name": "get_buyer_guidance",
+          "description": "Use this tool when the user is a buyer asking any question about the Tawadoo platform, its rules, or how to buy safely and effectively. Call it for questions about: how to search for a product on Tawadoo, how to use filters or search by image, the difference between Fixed Price / Negotiable / Live Auction listings and how to interact with each, how to make an offer on a Negotiable listing and what strategy to use, how to participate in a live auction, what Tawadoo Coins are and how to get them as a buyer, how to evaluate whether a seller is trustworthy (Verified badge, ratings, reviews), how payment escrow works and why it protects buyers, what payment methods are accepted, how delivery works via Tawssil.ma, what Relay Points (Points Relais) are and how to use them, how to track a delivery, what buyer protection covers and how to open a dispute, what to do if an item is not as described or not received, how to report a suspicious listing or seller, how the review system works, how to save favourite listings and receive price-drop alerts, or any other platform process question from a buyer's perspective. Do NOT call this tool for product search or listing discovery requests — use the dedicated search tools for those.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": ["question"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:387a3e318d49fe456a51ffaccb3d72f1da9c746f9aa9861ed7ab2496292d9570"
+        },
+        {
+          "name": "get_seller_guidance",
+          "description": "Use this tool when the user is a seller asking any question about the Tawadoo platform, its rules, or how to sell effectively. Call it for questions about: how to create a listing on Tawadoo, which category to choose for a product, which selling mode fits best (Fixed Price vs Negotiable vs Live Auction), how to set a competitive price, how to write a good title or description, how photos and videos affect performance, how Tawadoo Coins work, how to earn free Coins, what the Lucky Wheel is, how Visibility Boosts work and when to use them, what DaaS subscription plans offer and which plan to choose, how live auctions work (anti-sniping, Coin escrow, non-paying winner handling), what the transaction fees are, how the seller ranking algorithm works, why response speed matters, how to read seller analytics, how to get the Verified Seller badge, how payments and delivery work with Tawssil.ma, how to edit or pause a listing, what items are prohibited, or any other platform process question from a seller's perspective. Do NOT call this tool for product search or listing discovery requests — use the dedicated search tools for those.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "question": {
+                "type": "string"
+              }
+            },
+            "required": ["question"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:ee21632cb651c2395838bc97c899f6a5f4fa9c04410812a0f9c9e7668e53cfd0"
+        },
+        {
+          "name": "search_family_pets",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search marketplace baby/mom and pet listings using static branches generated from the current taxonomy. Sections: all, toys_games, baby_room, baby_development, baby_clothes, baby_feeding, baby_safety, maternity_nursing, baby_outings_travel, strollers, car_seats, baby_hygiene, pet_food, pet_bedding, pet_accessories, pet_training, pet_travel_walk. search_text must be the item type (e.g. 'poussette', 'siège auto', 'jouet') — never brand names. **search_text rule**: Leave search_text EMPTY when the user's request is just the category or section itself — e.g. 'montre-moi des smartphones', 'je cherche une voiture', 'appartements à louer' — because the section filter already covers this and adding the category word as search_text would only exclude listings that don't mention it literally. Only populate search_text when the user specifies something more specific than the section: a sub-type, style, feature, size, or material (e.g. 'cabriolet', 'studio', 'gaming', 'cuir', '4x4'). This applies regardless of language or phrasing — 'téléphone', 'telephone', 'هاتف', 'gsm' are all just the Smartphones section and search_text should stay empty. Put brand/model/spec qualifiers in ranking_query only, keeping it short. For several brands or models, separate them with '|', e.g. 'Audi|Mercedes', in one call. **Never put a city or location name in search_text, ranking_query, or properties** — this tool has no location filter parameter, and a city name there is matched as literal search text against listing titles/descriptions, polluting results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting and mentioning results whose returned `location_label` matches the user's city.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "ob": {
+                "default": "desc",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "properties": {
+                "default": "",
+                "type": "string"
+              },
+              "ranking_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "search_text": {
+                "default": "",
+                "type": "string"
+              },
+              "section": {
+                "default": "all",
+                "enum": ["all", "toys_games", "baby_room", "baby_development", "baby_clothes", "baby_feeding", "baby_safety", "maternity_nursing", "baby_outings_travel", "strollers", "car_seats", "baby_hygiene", "pet_food", "pet_bedding", "pet_accessories", "pet_training", "pet_travel_walk"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:748d63a660a1a62b0e78043744428b9641a66c5b9f9d4657c3dab3ee13b4fa63"
+        },
+        {
+          "name": "search_fashion_beauty",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search marketplace fashion/beauty listings using static branches generated from the current taxonomy. Sections: all, clothing, shoes, jewelry, luggage_leather_goods, accessories, makeup, perfumes, care, health, watches, glasses. search_text must be the item type or style (e.g. 'robe', 'sneakers', 'montre', 'sac à main') — never brand names. **search_text rule**: Leave search_text EMPTY when the user's request is just the category or section itself — e.g. 'montre-moi des smartphones', 'je cherche une voiture', 'appartements à louer' — because the section filter already covers this and adding the category word as search_text would only exclude listings that don't mention it literally. Only populate search_text when the user specifies something more specific than the section: a sub-type, style, feature, size, or material (e.g. 'cabriolet', 'studio', 'gaming', 'cuir', '4x4'). This applies regardless of language or phrasing — 'téléphone', 'telephone', 'هاتف', 'gsm' are all just the Smartphones section and search_text should stay empty. Put brand/model/spec qualifiers in ranking_query only, keeping it short. For several brands or models, separate them with '|', e.g. 'Audi|Mercedes', in one call. **Never put a city or location name in search_text, ranking_query, or properties** — this tool has no location filter parameter, and a city name there is matched as literal search text against listing titles/descriptions, polluting results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting and mentioning results whose returned `location_label` matches the user's city.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "ob": {
+                "default": "desc",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "properties": {
+                "default": "",
+                "type": "string"
+              },
+              "ranking_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "search_text": {
+                "default": "",
+                "type": "string"
+              },
+              "section": {
+                "default": "all",
+                "enum": ["all", "clothing", "shoes", "jewelry", "luggage_leather_goods", "accessories", "makeup", "perfumes", "care", "health", "watches", "glasses"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:b82a55e16d7aa2a48d298e77437780f2c50a8781e7f301ff831d9574e68f7f63"
+        },
+        {
+          "name": "search_high_tech",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search marketplace high-tech listings using static branches generated from the current taxonomy. Sections: all, smartphones, tablets, connected_devices, phone_accessories, computers, accessories_peripherals, gaming, printers_scanners, tv_home_cinema, audio_music, photo_camera. search_text must be the product type or key spec in the user's locale/listing vocabulary (e.g. 'smartphone', 'ordinateur portable', 'tablette 10 pouces', 'écran 4K') — never brand names or model references, and add qualifiers like 'gaming' only when the user explicitly asks for them. Results use budget-aware recommendation ordering. **search_text rule**: Leave search_text EMPTY when the user's request is just the category or section itself — e.g. 'montre-moi des smartphones', 'je cherche une voiture', 'appartements à louer' — because the section filter already covers this and adding the category word as search_text would only exclude listings that don't mention it literally. Only populate search_text when the user specifies something more specific than the section: a sub-type, style, feature, size, or material (e.g. 'cabriolet', 'studio', 'gaming', 'cuir', '4x4'). This applies regardless of language or phrasing — 'téléphone', 'telephone', 'هاتف', 'gsm' are all just the Smartphones section and search_text should stay empty. Put brand/model/spec qualifiers in ranking_query only, keeping it short. For several brands or models, separate them with '|', e.g. 'Audi|Mercedes', in one call. **Never put a city or location name in search_text, ranking_query, or properties** — this tool has no location filter parameter, and a city name there is matched as literal search text against listing titles/descriptions, polluting results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting and mentioning results whose returned `location_label` matches the user's city.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "ob": {
+                "default": "desc",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "properties": {
+                "default": "",
+                "type": "string"
+              },
+              "ranking_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "search_text": {
+                "default": "",
+                "type": "string"
+              },
+              "section": {
+                "default": "all",
+                "enum": ["all", "smartphones", "tablets", "connected_devices", "phone_accessories", "computers", "accessories_peripherals", "gaming", "printers_scanners", "tv_home_cinema", "audio_music", "photo_camera"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:9169ba091d63878d68c91f210dd1f40abdddd2e00db45a74dc069074d43976ac"
+        },
+        {
+          "name": "search_home_living",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search marketplace home/living/appliances/DIY listings using static branches generated from the current taxonomy. Sections: all, furniture, kitchen, decoration, storage_organization, home_linen, lighting, appliances, kitchen_cooking_appliances, maintenance_appliances, heating_air_conditioning, tools_hardware, security_home_automation, home_staging, plumbing_heating, garden_outdoor, household_products. search_text must be the item type (e.g. 'canapé', 'machine à laver', 'climatiseur', 'réfrigérateur') — never brand names. **search_text rule**: Leave search_text EMPTY when the user's request is just the category or section itself — e.g. 'montre-moi des smartphones', 'je cherche une voiture', 'appartements à louer' — because the section filter already covers this and adding the category word as search_text would only exclude listings that don't mention it literally. Only populate search_text when the user specifies something more specific than the section: a sub-type, style, feature, size, or material (e.g. 'cabriolet', 'studio', 'gaming', 'cuir', '4x4'). This applies regardless of language or phrasing — 'téléphone', 'telephone', 'هاتف', 'gsm' are all just the Smartphones section and search_text should stay empty. Put brand/model/spec qualifiers in ranking_query only, keeping it short. For several brands or models, separate them with '|', e.g. 'Audi|Mercedes', in one call. **Never put a city or location name in search_text, ranking_query, or properties** — this tool has no location filter parameter, and a city name there is matched as literal search text against listing titles/descriptions, polluting results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting and mentioning results whose returned `location_label` matches the user's city.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "ob": {
+                "default": "desc",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "properties": {
+                "default": "",
+                "type": "string"
+              },
+              "ranking_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "search_text": {
+                "default": "",
+                "type": "string"
+              },
+              "section": {
+                "default": "all",
+                "enum": ["all", "furniture", "kitchen", "decoration", "storage_organization", "home_linen", "lighting", "appliances", "kitchen_cooking_appliances", "maintenance_appliances", "heating_air_conditioning", "tools_hardware", "security_home_automation", "home_staging", "plumbing_heating", "garden_outdoor", "household_products"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:9b4eb42a6cc899bd9dd7e86d4c768a9fda0af99470c3985ed728fcdc35b6c9de"
+        },
+        {
+          "name": "search_real_estate",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search marketplace real-estate listings using static branches generated from the current taxonomy. Sections: all, for_sale, for_rent, apartments_for_sale, houses_for_sale, land_for_sale, commercial_for_sale, apartments_for_rent, houses_for_rent, rooms_for_rent, commercial_for_rent. search_text must be the property type (e.g. 'appartement', 'villa', 'studio', 'terrain', 'bureau') — never city names, district names, or user context words. **search_text rule**: Leave search_text EMPTY when the user's request is just the category or section itself — e.g. 'montre-moi des smartphones', 'je cherche une voiture', 'appartements à louer' — because the section filter already covers this and adding the category word as search_text would only exclude listings that don't mention it literally. Only populate search_text when the user specifies something more specific than the section: a sub-type, style, feature, size, or material (e.g. 'cabriolet', 'studio', 'gaming', 'cuir', '4x4'). This applies regardless of language or phrasing — 'téléphone', 'telephone', 'هاتف', 'gsm' are all just the Smartphones section and search_text should stay empty. Put brand/model/spec qualifiers in ranking_query only, keeping it short. For several brands or models, separate them with '|', e.g. 'Audi|Mercedes', in one call. **Never put a city or location name in search_text, ranking_query, or properties** — this tool has no location filter parameter, and a city name there is matched as literal search text against listing titles/descriptions, polluting results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting and mentioning results whose returned `location_label` matches the user's city.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "ob": {
+                "default": "desc",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "properties": {
+                "default": "",
+                "type": "string"
+              },
+              "ranking_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "search_text": {
+                "default": "",
+                "type": "string"
+              },
+              "section": {
+                "default": "all",
+                "enum": ["all", "for_sale", "for_rent", "apartments_for_sale", "houses_for_sale", "land_for_sale", "commercial_for_sale", "apartments_for_rent", "houses_for_rent", "rooms_for_rent", "commercial_for_rent"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:e61db34fc579b8302236897ec62d61aef42e41e7c2f80446ccfd9f892738adf7"
+        },
+        {
+          "name": "search_services_jobs",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search marketplace services and job listings using static branches generated from the current taxonomy. Sections: all, auto_services, consultancy, domestic_services, event_entertainment, freelancers, health_wellbeing, home_maintenance, movers_removals, restoration_repairs, tutors_classes, web_computer_services, other_services, job_offers, job_requests. search_text must be the service or job type (e.g. 'plombier', 'cours anglais', 'développeur web') — never company names or user context words. **search_text rule**: Leave search_text EMPTY when the user's request is just the category or section itself — e.g. 'montre-moi des smartphones', 'je cherche une voiture', 'appartements à louer' — because the section filter already covers this and adding the category word as search_text would only exclude listings that don't mention it literally. Only populate search_text when the user specifies something more specific than the section: a sub-type, style, feature, size, or material (e.g. 'cabriolet', 'studio', 'gaming', 'cuir', '4x4'). This applies regardless of language or phrasing — 'téléphone', 'telephone', 'هاتف', 'gsm' are all just the Smartphones section and search_text should stay empty. Put brand/model/spec qualifiers in ranking_query only, keeping it short. For several brands or models, separate them with '|', e.g. 'Audi|Mercedes', in one call. **Never put a city or location name in search_text, ranking_query, or properties** — this tool has no location filter parameter, and a city name there is matched as literal search text against listing titles/descriptions, polluting results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting and mentioning results whose returned `location_label` matches the user's city.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "ob": {
+                "default": "desc",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "properties": {
+                "default": "",
+                "type": "string"
+              },
+              "ranking_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "search_text": {
+                "default": "",
+                "type": "string"
+              },
+              "section": {
+                "default": "all",
+                "enum": ["all", "auto_services", "consultancy", "domestic_services", "event_entertainment", "freelancers", "health_wellbeing", "home_maintenance", "movers_removals", "restoration_repairs", "tutors_classes", "web_computer_services", "other_services", "job_offers", "job_requests"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:06d3e6aa958ff037353f49fb87d90eaf91b87fe36deb036bf791b2b3cfa96638"
+        },
+        {
+          "name": "search_vacation_rentals",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search marketplace vacation rental listings using static branches generated from the current taxonomy. Sections: all, hotels, seasonal_rentals, wellness, corporate_travel. search_text must be the accommodation type (e.g. 'riad', 'villa vacances', 'appartement meublé') — never city, region, or date references. **search_text rule**: Leave search_text EMPTY when the user's request is just the category or section itself — e.g. 'montre-moi des smartphones', 'je cherche une voiture', 'appartements à louer' — because the section filter already covers this and adding the category word as search_text would only exclude listings that don't mention it literally. Only populate search_text when the user specifies something more specific than the section: a sub-type, style, feature, size, or material (e.g. 'cabriolet', 'studio', 'gaming', 'cuir', '4x4'). This applies regardless of language or phrasing — 'téléphone', 'telephone', 'هاتف', 'gsm' are all just the Smartphones section and search_text should stay empty. Put brand/model/spec qualifiers in ranking_query only, keeping it short. For several brands or models, separate them with '|', e.g. 'Audi|Mercedes', in one call. **Never put a city or location name in search_text, ranking_query, or properties** — this tool has no location filter parameter, and a city name there is matched as literal search text against listing titles/descriptions, polluting results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting and mentioning results whose returned `location_label` matches the user's city.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "ob": {
+                "default": "desc",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "properties": {
+                "default": "",
+                "type": "string"
+              },
+              "ranking_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "search_text": {
+                "default": "",
+                "type": "string"
+              },
+              "section": {
+                "default": "seasonal_rentals",
+                "enum": ["all", "hotels", "seasonal_rentals", "wellness", "corporate_travel"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:8d7b9ac2e622674b0b06f44722a554cdf6e90c79e1f100fbe7edefb988e89dd8"
+        },
+        {
+          "name": "search_vehicles",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search marketplace vehicle listings using static branches generated from the current taxonomy. Sections: all, cars, motorcycles, commercial_vehicles, boats, bikes, parts_accessories. search_text must be the vehicle type or use case (e.g. 'citadine', 'SUV', 'berline', 'utilitaire', '4x4') — never brand names, model references, or context words from the user's message. **search_text rule**: Leave search_text EMPTY when the user's request is just the category or section itself — e.g. 'montre-moi des smartphones', 'je cherche une voiture', 'appartements à louer' — because the section filter already covers this and adding the category word as search_text would only exclude listings that don't mention it literally. Only populate search_text when the user specifies something more specific than the section: a sub-type, style, feature, size, or material (e.g. 'cabriolet', 'studio', 'gaming', 'cuir', '4x4'). This applies regardless of language or phrasing — 'téléphone', 'telephone', 'هاتف', 'gsm' are all just the Smartphones section and search_text should stay empty. Put brand/model/spec qualifiers in ranking_query only, keeping it short. For several brands or models, separate them with '|', e.g. 'Audi|Mercedes', in one call. **Never put a city or location name in search_text, ranking_query, or properties** — this tool has no location filter parameter, and a city name there is matched as literal search text against listing titles/descriptions, polluting results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting and mentioning results whose returned `location_label` matches the user's city.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "ob": {
+                "default": "desc",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "properties": {
+                "default": "",
+                "type": "string"
+              },
+              "ranking_query": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "search_text": {
+                "default": "",
+                "type": "string"
+              },
+              "section": {
+                "default": "cars",
+                "enum": ["all", "cars", "motorcycles", "commercial_vehicles", "boats", "bikes", "parts_accessories"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:cc46393c489979b5a2dbeb15268b258bdc3d9bd74680aa1637cec594759287c4"
+        },
+        {
+          "name": "smart_search",
+          "description": "Searches Tawadoo marketplace listings. Use it when the user asks to find, browse, compare or get recommendations for listings in this category, with or without a budget or preferences. It returns the matching listings with title, price, location, date and link, and the total number of matches. The result is shown in a widget: every listing appears as a card with its photo, price and link, and a View all button opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about those listings and ask a useful follow-up question. For more results, point the user to the View all button in the widget. Search Tawadoo in one call — automatic category resolution + product search.\n\nUse this when the user gives a broad or ambiguous request and no static vertical tool clearly applies. The server resolves the matching category within a bounded search budget, uses cacheable taxonomy metadata, and returns ranked results ready to evaluate.\n\nRelevant results include `auto_display.items`, so the widget can render directly from this search response. Call `display_recommendations` only when you need to curate, reorder, or combine final listings.\n\n`smart_search` is generic. It does not contain language-specific synonym tables or category-specific business rules. You are responsible for interpreting the user's natural language before calling.\n\nDo not use `smart_search` for a completely categoryless recommendation request such as \"what do you recommend on the site?\" when the user gives no product type, use case, budget, or preference. Ask one short clarifying question rather than choosing a category.\n\n## When to use\n\n| Situation | Use |\n|---|---|\n| Request clearly maps to a major vertical | Use the static vertical tool directly |\n| Broad, ambiguous, or cross-category request | Use `smart_search` |\n| Structured criteria + clear vertical | Use the vertical tool — do not start with `smart_search` |\n\nIf a brand/model is paired with an implied product vertical, use the static vertical tool rather than `smart_search`. `smart_search` is for unresolved category discovery; it can legitimately surface cross-category matches when the query is only a brand/model with no product type.\n\nIf `smart_search` resolves the wrong category branch, correct silently with the appropriate vertical tool. Never tell the user that `smart_search` confused categories or resolved the wrong branch.\n\nIf the exact same request with the same locale and filters was already answered in this conversation, reuse that result rather than calling again. Re-call only when locale, budget, filters, or page changed.\n\n## Before calling — decompose the request\n\n- **Hard criteria** (brand, model, capacity, price, fuel type, rooms): keep these in `query` or pass as params; do not drop them silently\n- **City / location**: never put it in `query`, `properties`, or any other filter param — `smart_search` has no location filter, and a city name is matched as literal search text against listing titles/descriptions, which pollutes results with unrelated listings that merely mention that city. Handle location entirely after the call, by highlighting results whose returned `location_label` matches the user's city.\n- **Soft criteria** (condition words: `new`, `like new`, `clean`, `no scratches`): use a broad `query` for recall; explain the condition caveat in your answer\n- **Broad recommendation wording** (\"good value\", \"rapport qualité prix\", \"pas cher mais bien\"): search for the core object (`query=\"smartphone\"`), not the recommendation words; compare returned listings by price, condition, and negotiability\n\n**`query` must be short and verbatim-safe.** Before including any word, apply this test: *\"Would this word appear in a listing title or structured property field?\"* If no, omit it. Keep `query` to 1–4 terms.\n\n- User context (situation, usage, lifestyle) → interpret it, then drop it from `query`\n- Quality adjectives (`fiable`, `économique`, `propre`, `bon état`) → omit; they appear in some descriptions but not all, and their absence lowers the relevance score unfairly\n- Budget amounts → pass as the `budget` param, never in `query`\n\nFor broad category searches (user wants \"a car\", \"a phone\" with few hard constraints): use 1–2 core product nouns only. A long `query` inflates `query_term_count` and can push the match ratio below the relevance threshold even when matching listings exist.\n\nIf `is_relevant=false`, check whether `query` was too long or contained words unlikely to appear verbatim in listings. If so, **retry once** with a shorter, core-noun-only `query`.\n\nFor storage or unit wording, normalize before calling: `128go`, `128 Go`, `128GB`, `128 GB`, `128 جيغا` are the same user intent.\n\n## What happens server-side\n\n1. Fetches cached root categories → picks likely branches for `query`\n2. Explores child categories and property-backed result variants\n3. Optionally tests deeper branches within the configured probe budget\n4. Runs `compare` with the resolved category ids and returns ranked results\n\n## Evaluate results\n\nCheck `relevance_assessment` first:\n\n| Result | Action |\n|---|---|\n| `is_relevant=true` | Proceed — use `recommendations` |\n| `is_relevant=false` | **Stop.** Tell the user no relevant listing was found on Tawadoo for this request. |\n| `recommendations` empty | Treat as no results unless the user explicitly asked for similar listings |\n\nWhen there are no results: do not mention rejected categories, technical mismatches, partial results, or close listings. Do not give generic market advice. Offer at most 1–3 short broadening directions — **without naming any product, brand, or model**:\n- \"I can search with a looser condition\"\n- \"I can widen to nearby cities\"\n- \"I can look at a related category on Tawadoo\"\n\nIf the user accepts a broadening direction, run a new tool call for that broader intent.\n\nAfter this tool returns relevant results, do not call another search tool just to improve or verify the answer. Pick from `recommendations`/`normalized_items`, rely on `auto_display` when it matches your final picks, and call `display_recommendations` only to curate, reorder, or combine final selected `product_url` values. Do not call `display_recommendations` for no-results, weak, diagnostic, or exploratory results.\n\n## Responding with listings\n\nEvery product you mention must be a Markdown link: `[Title](<product_url>)`. Angle brackets around the URL are required — URLs can end with `_` or `-` and renderers may strip trailing characters without them.\n\nFormat for each listing:\n> **[Title](<product_url>)** — Price | `location_label` | Date: `freshness_label` | Negotiable / Not negotiable\n> Why this is a good fit: [personalized explanation]\n\nAlways show `location_label`. If the field is empty, write \"Location not specified\". Never mention a listing without its `location_label`.\n\nAlways show the listing date. Use `freshness_label` if present, otherwise `published_at`. If neither is available, write \"Date not specified\".\n\nIf this tool fails or returns weak results, say so plainly and offer to refine the search.\n\n## Args\n\n- `query`: product-type terms only — what the product IS. Interpret the user's context first, then pass only the resulting product attributes.\n- `minp` / `maxp`: optional price range. Pass `maxp=budget` only when the user insists on strict filtering.\n- `budget`: user's exact target budget. Enables `within_budget` and `negotiation_opportunity` per item. The server automatically sets `maxp` to 120% to surface negotiable over-budget listings.\n- `is_negotiable`: filter to negotiable listings only\n- `locale`: `\"fr\"`, `\"en\"`, or `\"ar\"`. Use `\"en\"` for unsupported languages. Detect from the user's sentence context — not from isolated tokens like `GB`, `Go`, `iPhone`, or `BMW`.\n- `page`: page number starting at 1. Use `page=2` when the user asks for more results.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "budget": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "is_negotiable": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "locale": {
+                "default": "fr",
+                "type": "string"
+              },
+              "maxp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "minp": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "page": {
+                "default": 1,
+                "type": "integer"
+              },
+              "query": {
+                "type": "string"
+              }
+            },
+            "required": ["query"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "description": "Generic wrapper for non-object return types.",
+            "properties": {
+              "result": {
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "type": "object",
+            "x-fastmcp-wrap-result": true
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/outputTemplate": "ui://widget/search-results-v21.html",
+            "openai/toolInvocation/invoked": "Results ready.",
+            "openai/toolInvocation/invoking": "Searching products...",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "prefersBorder": false,
+              "resourceUri": "ui://widget/search-results-v21.html"
+            }
+          },
+          "digest": "sha256:ec9428d97220f598f8c3c63ff589e31e343373230beb75c9576f3138fb87c25f"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "ui://widget/search-results-v10.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:5c9dd294bd8966508be58e709bb53c8b6b5e72e8e24d85c233a6c6d36506d360"
+        },
+        {
+          "uri": "ui://widget/search-results-v11.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:550506b71ec1d0b6dec61b467e9721f68d0adafd81a78c417e06afdb5610766e"
+        },
+        {
+          "uri": "ui://widget/search-results-v12.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:b7371e3345f886e0c7fcb8fb2fb15fe1428431b7b48bc3bfb8578b88552805b0"
+        },
+        {
+          "uri": "ui://widget/search-results-v13.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:ece29fb12cf6515d3b9bb2dfec2f35e5e8fdc987c07edd6c62f8f0f19e233944"
+        },
+        {
+          "uri": "ui://widget/search-results-v14.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:0e826243c10395207e0e9ad192cac4e7466a4e9343b9b2024e88e8e0230623e6"
+        },
+        {
+          "uri": "ui://widget/search-results-v15.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:06213b215f318ea91359204de6cbb9ec98dfe165d2f2a1b2b77e145ca197456f"
+        },
+        {
+          "uri": "ui://widget/search-results-v16.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:da876b149b784c064ddec7299cd5a020a8b352272a00ade4cb27595be922d3d8"
+        },
+        {
+          "uri": "ui://widget/search-results-v17.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:56a84b2c5c1cf636b39062944a0eeb0b625ff344ff76066e635f0656a2b7807d"
+        },
+        {
+          "uri": "ui://widget/search-results-v18.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:eeee9dcd42285210983e2028b3eee43d4d6878894377a0cfd2f97ef002e5a6a3"
+        },
+        {
+          "uri": "ui://widget/search-results-v19.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:7d63bbdf277e36fb416cc8ab62eaa2dc6f0689f9f84ff4af714798a5e4db0338"
+        },
+        {
+          "uri": "ui://widget/search-results-v2.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:aa850ffa3bcdfd7e19847010ea0cfdbf754cddca9400f89fcee4f69c1dc242bc"
+        },
+        {
+          "uri": "ui://widget/search-results-v20.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:34d9be9a6e8287961de7eab6b91e93237a05ae7b0312f6449a3c5b26138be3de"
+        },
+        {
+          "uri": "ui://widget/search-results-v21.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:c42a6ab41edcb8b3e33c75a87b23d0f08f6714248889006ead8ff6e989925b6c"
+        },
+        {
+          "uri": "ui://widget/search-results-v3.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:b558f42e278e7c0d75fb377396741cd4a5b826c88f0d161757d95dbfae907777"
+        },
+        {
+          "uri": "ui://widget/search-results-v4.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:4b9c2ac3c9195c408e739057f5ca4dc3104679a76797eff679ac9eefc77c4047"
+        },
+        {
+          "uri": "ui://widget/search-results-v5.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:901fc3f527d00c9b3ff641b0f92816c58fb3075b83467c6ecd9e9ae7a7ab26a9"
+        },
+        {
+          "uri": "ui://widget/search-results-v6.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:0b3c9882dd8733b80a8d513fef3ba1eebe8b133307dd82e74ab13216c81ad1cb"
+        },
+        {
+          "uri": "ui://widget/search-results-v7.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:2d067aa3060f8262ccfc52582d8c2b0f2034dfbfa16e64beb25ccfd702342f9a"
+        },
+        {
+          "uri": "ui://widget/search-results-v8.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:e2dded4c0694dd75973dc96345b3c68bb5d11a8f1b3fde7031c5e886bf8b3e21"
+        },
+        {
+          "uri": "ui://widget/search-results-v9.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:9d826e9c2053a21196292691096b94e49bcc145b1e3d5b2060d0189e2bb01419"
+        },
+        {
+          "uri": "ui://widget/search-results.html",
+          "name": "Search Results",
+          "title": "Search Results",
+          "description": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+          "mimeType": "text/html+skybridge",
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            },
+            "openai/widgetCSP": {
+              "connect_domains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+              "redirect_domains": ["https://www.tawadoo.ma"],
+              "resource_domains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+            },
+            "openai/widgetDescription": "Tawadoo listing cards for this search result. The widget shows every listing with its photo and link, and a View all button that opens the full search results page. Do not list the listings again and do not show or add images. Reply in a few sentences that compare or advise about these listings and ask a useful follow-up.",
+            "openai/widgetDomain": "https://mcp.tawadoo.ma",
+            "openai/widgetPrefersBorder": false,
+            "ui": {
+              "csp": {
+                "connectDomains": ["https://mcp.tawadoo.ma", "https://mcp.tawadoo.ma"],
+                "resourceDomains": ["https://persistent.oaistatic.com", "https://www.tawadoo.ma", "https://mcp.tawadoo.ma", "https://tw-prod-media-storage-prod.s3.eu-west-1.amazonaws.com"]
+              },
+              "domain": "https://mcp.tawadoo.ma",
+              "prefersBorder": false
+            }
+          },
+          "digest": "sha256:f7b68d5663a27e84f1ebec4f1dd65df9bb9147b39a3344c811f3e54c7d9cea4c"
+        }
+      ],
+      "digest": "sha256:e0df8ff0933a3b96218f514ff46ca811812fd4c8ca7360126aad291bda59965e"
+    }
+  }
+}

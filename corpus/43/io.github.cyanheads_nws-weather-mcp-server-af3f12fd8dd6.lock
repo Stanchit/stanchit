@@ -1,0 +1,2302 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.cyanheads/nws-weather-mcp-server": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://nws.caseyjhand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "nws-weather-mcp-server",
+        "title": "nws-weather-mcp-server",
+        "version": "0.13.1",
+        "description": "Get US weather forecasts, active and recent alerts, and current observations via the National Weather Service API. STDIO or Streamable HTTP."
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {
+            "directoryRead": true
+          }
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Use the nws_* tools for real-time US weather data from the National Weather Service: forecasts, active alerts and the alert messages issued in the last 7 days, single alert messages by ID, and national alert counts, current observations and up to 7 days of a station's observation history, station discovery, forecast office discussions, and zone-level text forecasts. Coverage is the 50 states, US territories, and adjacent marine areas. Point forecasts are land-only. Coastal marine zones starting AMZ, ANZ, GMZ, PHZ, or PZZ usually have a zone text forecast; for Great Lakes, most Alaska, Guam, American Samoa, and offshore zones, the text forecast is usually a zone segment of a marine product (CWF, NSH, GLF, or OFF) from nws_get_office_discussion, which nws_get_zone_forecast's error names, as it does the ZFP call for a land zone with none. Marine areas also get alerts, plus stations and observations near the coast. The API does not geocode, so resolve place names to latitude/longitude before calling. Typical chain: nws_get_forecast → office code for nws_get_office_discussion (AFD for forecaster reasoning) and forecastZone for nws_get_zone_forecast (zone text periods), fireWeatherZone for product_type FWF, usually the same office's, with sections [zone code]. From an nws_search_alerts alert: office goes to nws_get_office_discussion; forecast-typed affectedZones go to nws_get_zone_forecast, fire-typed ones to nws_get_office_discussion with that office, product_type FWF, and sections [zone code]; id or references[].identifier goes to nws_get_alert (one message, including superseded ones).",
+      "tools": [
+        {
+          "name": "nws_find_stations",
+          "title": "Nws Find Stations",
+          "description": "Find weather observation stations near a location. Returns stations sorted by proximity with distance and bearing. Use to discover station IDs for nws_get_observations.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "description": "Opaque continuation token from a previous response's nextCursor. Omit for the first page. The token carries its own page size, so limit applies to the first page only. Every call re-fetches the station list, so pages are contiguous within one response; the registry changes rarely, but a later call can window an updated list.",
+                "type": "string"
+              },
+              "latitude": {
+                "description": "Center latitude for proximity search.",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "limit": {
+                "default": 10,
+                "description": "Stations per page (default 10, at most 500). A larger limit is served at the cap and reported through requestedLimit and effectiveLimit. totalCount still reports every station near the point, so pass the returned nextCursor as cursor to reach the rest.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "longitude": {
+                "description": "Center longitude for proximity search.",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              }
+            },
+            "required": ["latitude", "longitude"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["shown", "stations", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "effectiveLimit": {
+                "description": "The page size applied instead of requestedLimit; continued pages keep it. Absent when the limit was within the cap.",
+                "type": "number"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `out_of_scope`: Coordinates fall outside US National Weather Service coverage. Other values are possible when a failure originates below the handler.",
+                        "examples": ["out_of_scope"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "nextCursor": {
+                "description": "Opaque token for the next page of stations — pass it back as `cursor`. Omitted when this is the last page.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Guidance when the requested limit exceeded the page cap, when no stations were found near the requested coordinates, when stations remain beyond this page, or when the supplied cursor points past the end of the list.",
+                "type": "string"
+              },
+              "requestedLimit": {
+                "description": "The limit asked for, when it exceeded the 500-station page cap; absent otherwise.",
+                "type": "number"
+              },
+              "shown": {
+                "description": "Number of stations returned in this page",
+                "type": "number"
+              },
+              "stations": {
+                "description": "Nearby stations sorted by distance",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Observation station record with identity, location, and zone codes",
+                  "properties": {
+                    "bearing": {
+                      "description": "Compass bearing from query point (e.g., \"NW\"); null when station coordinates are unavailable",
+                      "type": ["string", "null"]
+                    },
+                    "county": {
+                      "description": "County zone code (e.g., \"WAC033\")",
+                      "type": "string"
+                    },
+                    "distanceKm": {
+                      "description": "Distance from query point in kilometers; null when station coordinates are unavailable",
+                      "type": ["number", "null"]
+                    },
+                    "elevationM": {
+                      "description": "Elevation in meters",
+                      "type": ["number", "null"]
+                    },
+                    "forecastZone": {
+                      "description": "Forecast zone code (e.g., \"WAZ315\")",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Station name",
+                      "type": "string"
+                    },
+                    "stationId": {
+                      "description": "Station identifier (e.g., \"KSEA\")",
+                      "type": "string"
+                    },
+                    "timeZone": {
+                      "description": "IANA time zone",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["bearing", "county", "distanceKm", "elevationM", "forecastZone", "name", "stationId", "timeZone"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalCount": {
+                "description": "Total observation stations available near this location before the page limit was applied — NOT the number returned in this page, which is shown. Same value on every page of one query; compare it against shown to tell whether stations were withheld.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c2b1361be717ad707bdc767b9b24d356ef41b9cc10d58e71ebc2476022dc69ac"
+        },
+        {
+          "name": "nws_get_alert",
+          "title": "Nws Get Alert",
+          "description": "Fetch one NWS alert message by ID — a current alert, or an earlier message that an update or cancellation has since superseded and that an active-alert search no longer returns. Takes an id from nws_search_alerts or a references[].identifier from any alert, and returns the same alert fields nws_search_alerts does. The message carries its own references, newest first, so a revision chain is walked one call per message. Every reference sharing the newest sent time is an immediate predecessor (an update can merge several earlier segments), so references[0] is one of them, not always the only one. NWS serves messages for about 7 days after they are sent.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "alert_id": {
+                "description": "NWS alert message ID, e.g. \"urn:oid:2.49.0.1.840.0.654087301e4bfcbe71d24494c26a965e54d3a1ad.001.1\": the id of an alert from nws_search_alerts, or the identifier of one of its references. Pass it exactly as returned; IDs are case-sensitive.",
+                "pattern": "^\\s*(?:urn:oid:2\\.49\\.0\\.1\\.840\\.0(?:\\.[0-9a-f]{40}\\.[0-9]{3}\\.[0-9]+|-KEEPALIVE-[0-9]+))\\s*$",
+                "type": "string"
+              }
+            },
+            "required": ["alert_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["alert"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "alert": {
+                "additionalProperties": false,
+                "description": "Single alert message with event, severity, area, and timing",
+                "properties": {
+                  "affectedZones": {
+                    "description": "Affected zones, each with the zone type that decides where it can chain",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "Affected zone with its NWS zone type",
+                      "properties": {
+                        "code": {
+                          "description": "Zone code, e.g. \"WAZ315\" (forecast) or \"WAC033\" (county)",
+                          "type": "string"
+                        },
+                        "type": {
+                          "description": "NWS zone type: \"forecast\", \"county\", or \"fire\" (\"unknown\" when upstream reports a shape this server cannot type). A \"forecast\" code has a zone text forecast: pass it to nws_get_zone_forecast. A \"fire\" code has a segment in its office's Fire Weather Planning Forecast: call nws_get_office_discussion with office from this alert's office field, product_type \"FWF\", and sections [code]. All types are valid values for the nws_search_alerts zone filter.",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["code", "type"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "areaDesc": {
+                    "description": "Affected area description",
+                    "type": "string"
+                  },
+                  "certainty": {
+                    "description": "Certainty level",
+                    "type": "string"
+                  },
+                  "description": {
+                    "description": "Full alert description; null when NWS publishes the alert without one",
+                    "type": ["string", "null"]
+                  },
+                  "effective": {
+                    "description": "Message effective time (ISO 8601) — when this version of the CAP message takes effect. A property of the message, not of the hazard: distinct from onset (when the hazard begins) and from expires (when a superseding message is due). Usually equals sent.",
+                    "type": "string"
+                  },
+                  "ends": {
+                    "description": "Hazard end (ISO 8601) — when the hazard is expected to end; null when open-ended (\"until further notice\"). Distinct from expires, which is the message-refresh time.",
+                    "type": ["string", "null"]
+                  },
+                  "event": {
+                    "description": "Event type (e.g., \"Tornado Warning\")",
+                    "type": "string"
+                  },
+                  "expires": {
+                    "description": "Message expiration (ISO 8601) — when NWS will issue a superseding statement. NOT when the hazard ends; the hazard window is described in the headline.",
+                    "type": ["string", "null"]
+                  },
+                  "geometry": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "coordinates": {
+                            "description": "GeoJSON coordinates: for Polygon, an array of linear rings ([[[lon, lat], ...]]); for MultiPolygon, an array of polygon ring lists ([[[[lon, lat], ...]]]).",
+                            "items": {},
+                            "type": "array"
+                          },
+                          "type": {
+                            "description": "GeoJSON geometry type",
+                            "enum": ["Polygon", "MultiPolygon"],
+                            "type": "string"
+                          }
+                        },
+                        "required": ["coordinates", "type"],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "GeoJSON Polygon or MultiPolygon footprint for storm-based warnings; null for zone-based alerts where affectedZones is the full footprint."
+                  },
+                  "hazard": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "eventMotionDescription": {
+                            "description": "Storm time, motion, and position in NWS encoding (e.g., \"2026-10-22T17:17:00-00:00...storm...222DEG...11KT...34.0,-118.1\")",
+                            "type": "string"
+                          },
+                          "flashFloodDamageThreat": {
+                            "description": "Flash flood damage-threat tag (e.g., \"CONSIDERABLE\")",
+                            "type": "string"
+                          },
+                          "flashFloodDetection": {
+                            "description": "Flash flood detection (e.g., \"RADAR INDICATED\", \"OBSERVED\", \"RADAR AND GAUGE INDICATED\")",
+                            "type": "string"
+                          },
+                          "hailThreat": {
+                            "description": "How the hail is known (e.g., \"RADAR INDICATED\", \"OBSERVED\")",
+                            "type": "string"
+                          },
+                          "maxHailSize": {
+                            "description": "Maximum hail size in inches, as NWS states it (e.g., \"1.00\", \"Up to .75\")",
+                            "type": "string"
+                          },
+                          "maxWindGust": {
+                            "description": "Maximum wind gust, as NWS states it (e.g., \"60 MPH\", \"34 knots\")",
+                            "type": "string"
+                          },
+                          "thunderstormDamageThreat": {
+                            "description": "Thunderstorm damage-threat tag (e.g., \"CONSIDERABLE\")",
+                            "type": "string"
+                          },
+                          "tornadoDamageThreat": {
+                            "description": "Tornado damage-threat tag",
+                            "type": "string"
+                          },
+                          "tornadoDetection": {
+                            "description": "Tornado detection (e.g., \"RADAR INDICATED\", \"POSSIBLE\")",
+                            "type": "string"
+                          },
+                          "waterspoutDetection": {
+                            "description": "Waterspout detection (e.g., \"POSSIBLE\")",
+                            "type": "string"
+                          },
+                          "windThreat": {
+                            "description": "How the wind is known (e.g., \"RADAR INDICATED\", \"OBSERVED\")",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Severe-weather tags NWS attaches, under NWS key names with values verbatim (free text such as \"Up to .75\" or \"34 knots\"). Only the tags NWS sent are present; null when it sent none."
+                  },
+                  "headline": {
+                    "description": "Alert headline",
+                    "type": ["string", "null"]
+                  },
+                  "id": {
+                    "description": "Alert message ID. Pass it unchanged as alert_id to nws_get_alert to fetch this message again.",
+                    "type": "string"
+                  },
+                  "instruction": {
+                    "description": "Recommended actions",
+                    "type": ["string", "null"]
+                  },
+                  "messageType": {
+                    "description": "CAP message type: \"Alert\" for an original issuance, \"Update\" for a revision of an earlier message, \"Cancel\" for a cancellation.",
+                    "type": "string"
+                  },
+                  "nwsHeadline": {
+                    "description": "The NWS product headline (e.g., \"RED FLAG WARNING IN EFFECT FROM NOON TO 8 PM MDT FRIDAY\"), distinct from headline; null when NWS sends none.",
+                    "type": ["string", "null"]
+                  },
+                  "office": {
+                    "description": "Issuing forecast office code (e.g., \"RIW\"), from the issuing centre in the message's WMO header; pass it as office to nws_get_office_discussion. Null for tsunami warning centres and national test messages, which have no office discussion, and when NWS sends no usable WMO header.",
+                    "type": ["string", "null"]
+                  },
+                  "onset": {
+                    "description": "Expected hazard onset (ISO 8601). When the hazard is expected to begin.",
+                    "type": ["string", "null"]
+                  },
+                  "references": {
+                    "description": "Prior alert messages this one supersedes, newest first by sent instant; messages sent at the same instant keep the order NWS lists them in, and one whose sent time does not parse comes last. Empty for an original issuance — never inferred when NWS reports none. nws_get_alert fetches any of them by identifier. Every reference sharing the newest sent time is an immediate predecessor (an update can merge several earlier segments); the first is one of them.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One prior message this alert supersedes",
+                      "properties": {
+                        "identifier": {
+                          "description": "CAP identifier of the superseded message. Pass it unchanged as alert_id to nws_get_alert to read that message, which carries its own references.",
+                          "type": "string"
+                        },
+                        "sent": {
+                          "description": "When the superseded message was issued (ISO 8601)",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["identifier", "sent"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "senderName": {
+                    "description": "Issuing office name (e.g., \"NWS Riverton WY\"); the office code nws_get_office_discussion takes is in office",
+                    "type": "string"
+                  },
+                  "sent": {
+                    "description": "Message issuance time (ISO 8601) — when the office transmitted this CAP message. Describes the message, not the hazard: use it to judge how stale the report is.",
+                    "type": "string"
+                  },
+                  "severity": {
+                    "description": "Severity level",
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "This alert's own CAP status as reported by NWS (\"Actual\", \"Exercise\", \"System\", \"Test\", \"Draft\"). Distinct from the nws_search_alerts status input filter, which selects which alerts a search covers — with that filter at its default, every alert a search returns reads \"Actual\".",
+                    "type": "string"
+                  },
+                  "urgency": {
+                    "description": "Urgency level",
+                    "type": "string"
+                  },
+                  "vtec": {
+                    "description": "Raw P-VTEC strings NWS attaches (e.g., \"/O.CON.KRIW.FW.W.0031.261023T1800Z-261024T0200Z/\"), the key that tracks one event across its updates; empty when NWS sends none (e.g., Special Weather Statements).",
+                    "items": {
+                      "description": "One P-VTEC string, verbatim",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": ["affectedZones", "areaDesc", "certainty", "description", "effective", "ends", "event", "expires", "geometry", "hazard", "headline", "id", "instruction", "messageType", "nwsHeadline", "office", "onset", "references", "senderName", "sent", "severity", "status", "urgency", "vtec"],
+                "type": "object"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `alert_not_found`: alert_id is not an NWS alert ID, or NWS has no message with that ID. Other values are possible when a failure originates below the handler.",
+                        "examples": ["alert_not_found"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:613e5c1a4e91763e90d2fbabce8892b2420cd3991f61c8f6f8c2e211091c0827"
+        },
+        {
+          "name": "nws_get_alert_counts",
+          "title": "Nws Get Alert Counts",
+          "description": "Count active weather alerts nationwide, per state/territory or marine area, and per marine region, in one small response — the answer to \"how many alerts are active, and where\" without fetching the alerts themselves. Counts cover every message status, Test and Exercise included, so totalAlerts can run above the totalCount a national nws_search_alerts search reports under its default status of Actual. An alert counts once in each area its zones fall in, so the area counts can sum past totalAlerts; landAlerts plus marineAlerts equals totalAlerts. Takes no filters. For counts per zone or under a filter, call nws_search_alerts with that zone or filter and read its totalCount.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["areas", "landAlerts", "marineAlerts", "regions", "totalAlerts"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "areas": {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "description": "Active alert counts keyed by state/territory code (e.g., \"WA\", \"PR\") or marine area code (e.g., \"PZ\", \"GM\"). Only areas with an active alert appear. An alert counts once in each area its zones fall in, so these can sum past totalAlerts. Area \"AL\" is Alabama; Alaska waters are region \"AL\" in regions.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode.",
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "landAlerts": {
+                "description": "Active alerts affecting land zones.",
+                "type": "number"
+              },
+              "marineAlerts": {
+                "description": "Active alerts affecting marine zones. landAlerts + marineAlerts = totalAlerts.",
+                "type": "number"
+              },
+              "regions": {
+                "additionalProperties": {
+                  "type": "number"
+                },
+                "description": "Active marine alert counts keyed by marine region: \"AL\" (Alaska waters), \"AT\" (Atlantic Ocean), \"GL\" (Great Lakes), \"GM\" (Gulf of Mexico), \"PA\" (Eastern Pacific and US West Coast), \"PI\" (Central and Western Pacific). Only regions with an active alert appear, so the map is empty when no marine alert is active.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "totalAlerts": {
+                "description": "Active alerts nationwide across every message status (Actual, Exercise, System, Test, Draft). Can exceed the totalCount of a national nws_search_alerts search, which counts status Actual by default.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:25f66d4de3ccf28ecef681bc069d5a86a7a05f669c5d6387a746543fee79a76f"
+        },
+        {
+          "name": "nws_get_forecast",
+          "title": "Nws Get Forecast",
+          "description": "Get the weather forecast for a US location. Returns either named 12-hour periods (default) or hourly breakdowns. location.fireWeatherZone names the fire weather zone at the point: for its fire weather forecast, call nws_get_office_discussion with location.office, product_type \"FWF\", and sections set to that code; some offices file no FWF.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "description": "Opaque continuation token from a previous response's nextCursor, to retrieve the next page of periods. Omit for the first page. The token carries the mode it was issued in (hourly or 7-day) and its page size, so the next page keeps both whatever hourly and limit are set to. Every call re-fetches the forecast, so consecutive periods are contiguous within one response; NWS reissues forecasts through the day, so a later call can window a regenerated period array.",
+                "type": "string"
+              },
+              "hourly": {
+                "default": false,
+                "description": "If true, returns the hourly forecast (about 156 one-hour periods over 7 days, paged by limit) instead of 12-hour named periods (14 periods). Hourly includes dewpoint and relative humidity. Sets the mode of the first page; a cursor carries its own mode, so this is ignored when cursor is set.",
+                "type": "boolean"
+              },
+              "include_amounts": {
+                "default": false,
+                "description": "Include every native quantitativePrecipitation, snowfallAmount, and iceAccumulation interval from the NWS grid. Applies to this call only, including cursor pages; units and interval strings remain as NWS sends them. Unavailable amounts are explained in notice while the forecast remains available.",
+                "type": "boolean"
+              },
+              "include_gusts": {
+                "default": false,
+                "description": "Include each period's peak wind gust (windGustKmh) from the NWS grid's windGust layer; NWS forecast periods carry no gust field of their own. Applies to this call only, including cursor pages; one grid request serves include_amounts, include_gusts, and include_sky_cover together. Unavailable gusts are explained in notice while the forecast remains available.",
+                "type": "boolean"
+              },
+              "include_sky_cover": {
+                "default": false,
+                "description": "Include each period's duration-weighted mean sky cover percent (skyCoverPct) from the NWS grid's skyCover layer; NWS forecast periods carry no numeric sky cover field of their own. Applies to this call only, including cursor pages; one grid request serves include_amounts, include_gusts, and include_sky_cover together. Unavailable sky cover is explained in notice while the forecast remains available.",
+                "type": "boolean"
+              },
+              "latitude": {
+                "description": "Latitude in decimal degrees (e.g., 47.6062).",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "limit": {
+                "default": 48,
+                "description": "Forecast periods per page (default 48, at most 156). A larger limit is served at the cap and reported through requestedLimit and effectiveLimit. The default holds every 7-day period, or the first two days hourly; when periods remain, the response carries nextCursor; pass it back as cursor for them.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "longitude": {
+                "description": "Longitude in decimal degrees (e.g., -122.3321).",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              }
+            },
+            "required": ["latitude", "longitude"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["generatedAt", "location", "mode", "periods", "shown", "totalCount", "updateTime"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "amountsUpdateTime": {
+                "description": "Native grid updateTime, distinct from forecast updateTime; null when omitted upstream and absent when amounts were not fetched",
+                "type": ["string", "null"]
+              },
+              "effectiveLimit": {
+                "description": "The page size applied instead of requestedLimit; continued pages keep it. Absent when the limit was within the cap.",
+                "type": "number"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `out_of_scope`: Coordinates fall outside US National Weather Service coverage. `marine_forecast_unsupported`: Coordinates fall in a marine area, where NWS publishes no point forecast. `no_forecast_grid`: Coordinates are on land in a forecast zone NWS serves no forecast grid for (e.g., interior Northern Mariana Islands). Other values are possible when a failure originates below the handler.",
+                        "examples": ["out_of_scope", "marine_forecast_unsupported", "no_forecast_grid"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "generatedAt": {
+                "description": "When NWS generated this response (ISO 8601). It advances whenever NWS regenerates the response, even when the underlying data is unchanged; see updateTime for the data age.",
+                "type": "string"
+              },
+              "location": {
+                "additionalProperties": false,
+                "description": "Resolved location metadata",
+                "properties": {
+                  "bearingFromCity": {
+                    "description": "16-point compass direction from the named place to the requested point (e.g., \"ENE\"); null when distanceFromCityKm is 0 or NWS omits the distance or bearing",
+                    "type": ["string", "null"]
+                  },
+                  "city": {
+                    "description": "Nearest named place NWS gives for the point; the point can lie outside it (see distanceFromCityKm)",
+                    "type": "string"
+                  },
+                  "county": {
+                    "description": "County zone code for chaining to nws_search_alerts",
+                    "type": "string"
+                  },
+                  "distanceFromCityKm": {
+                    "description": "Distance in km (to 0.1) from the named place's boundary to the requested point; 0 when the point is inside the place, null when NWS omits it",
+                    "type": ["number", "null"]
+                  },
+                  "fireWeatherZone": {
+                    "description": "Fire weather zone code (e.g., \"CAZ288\"), numbered separately from forecastZone, so the two can differ; pass it in sections to nws_get_office_discussion with this office and product_type \"FWF\" (some offices file no FWF, and a neighboring office files a few zones), or as zone to nws_search_alerts for fire weather alerts (county finds every kind). Null when NWS names none for the point",
+                    "type": ["string", "null"]
+                  },
+                  "forecastZone": {
+                    "description": "Forecast zone code for chaining to nws_search_alerts",
+                    "type": "string"
+                  },
+                  "gridElevationM": {
+                    "description": "Elevation in whole meters of the NWS forecast grid cell the periods describe, which can differ from the named place and the requested point; null when NWS omits it",
+                    "type": ["number", "null"]
+                  },
+                  "office": {
+                    "description": "NWS Weather Forecast Office code",
+                    "type": "string"
+                  },
+                  "state": {
+                    "description": "State or territory code of the named place (e.g., WA)",
+                    "type": "string"
+                  },
+                  "timeZone": {
+                    "description": "IANA time zone",
+                    "type": "string"
+                  }
+                },
+                "required": ["bearingFromCity", "city", "county", "distanceFromCityKm", "fireWeatherZone", "forecastZone", "gridElevationM", "office", "state", "timeZone"],
+                "type": "object"
+              },
+              "mode": {
+                "description": "Forecast mode: \"hourly\" or \"7-day\"",
+                "type": "string"
+              },
+              "nextCursor": {
+                "description": "Opaque token for the next page of periods — pass it back as `cursor`; it carries this forecast mode (hourly or 7-day). Omitted when this is the last page.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Guidance when the requested limit exceeded the page cap, forecast data was last updated more than 24 hours ago, periods remain or the cursor points past the end, requested amount data or layers are unavailable, requested wind gusts are unavailable, or requested sky cover is unavailable.",
+                "type": "string"
+              },
+              "periods": {
+                "description": "Forecast periods",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Single forecast period with time range, conditions, and narrative",
+                  "properties": {
+                    "detailedForecast": {
+                      "description": "Full narrative forecast",
+                      "type": "string"
+                    },
+                    "dewpointC": {
+                      "description": "Dewpoint in Celsius (hourly only)",
+                      "type": ["number", "null"]
+                    },
+                    "endTime": {
+                      "description": "Period end (ISO 8601)",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Period name (e.g., \"Today\", \"Tonight\"); in hourly mode, the weekday and start time in the location time zone (e.g., \"Fri 6:00 AM\")",
+                      "type": "string"
+                    },
+                    "precipChancePct": {
+                      "description": "Probability of precipitation in percent (0-100)",
+                      "type": ["number", "null"]
+                    },
+                    "relativeHumidityPct": {
+                      "description": "Relative humidity in percent (0-100, hourly only)",
+                      "type": ["number", "null"]
+                    },
+                    "shortForecast": {
+                      "description": "Brief forecast (e.g., \"Mostly Sunny\")",
+                      "type": "string"
+                    },
+                    "skyCoverPct": {
+                      "description": "Duration-weighted mean sky cover in whole percent across overlapping non-null NWS grid skyCover intervals, so a 12-hour period's value is its duration-weighted mean across those intervals, not the sky cover at every hour. Null when no overlapping interval has a value; absent unless include_sky_cover is true and the grid's skyCover layer was usable (notice names why not)",
+                      "type": ["number", "null"]
+                    },
+                    "startTime": {
+                      "description": "Period start (ISO 8601)",
+                      "type": "string"
+                    },
+                    "temperature": {
+                      "description": "Temperature value",
+                      "type": "number"
+                    },
+                    "temperatureUnit": {
+                      "description": "Temperature unit (F or C)",
+                      "type": "string"
+                    },
+                    "windDirection": {
+                      "description": "Wind direction (e.g., \"NW\")",
+                      "type": "string"
+                    },
+                    "windGustKmh": {
+                      "description": "Peak wind gust in whole km/h: the highest NWS grid windGust among the grid intervals overlapping this period, so a 12-hour period's value is its peak, not the gust at every hour. Null when no overlapping interval has a value; absent unless include_gusts is true and the grid's gust layer was usable (notice names why not)",
+                      "type": ["number", "null"]
+                    },
+                    "windSpeed": {
+                      "description": "Wind speed (e.g., \"10 mph\")",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["detailedForecast", "dewpointC", "endTime", "name", "precipChancePct", "relativeHumidityPct", "shortForecast", "startTime", "temperature", "temperatureUnit", "windDirection", "windSpeed"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "precipitationAmounts": {
+                "description": "Present grid amount layers when requested and fetched successfully; missing layers are named in notice",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One present quantitative amount layer",
+                  "properties": {
+                    "layer": {
+                      "description": "Native grid amount layer name",
+                      "enum": ["quantitativePrecipitation", "snowfallAmount", "iceAccumulation"],
+                      "type": "string"
+                    },
+                    "uom": {
+                      "description": "Native NWS layer unit, or null when omitted",
+                      "type": ["string", "null"]
+                    },
+                    "values": {
+                      "description": "Every interval in this layer, including null measurements; empty when NWS publishes no intervals",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One native accumulation interval",
+                        "properties": {
+                          "validTime": {
+                            "description": "Native ISO 8601 interval string, unchanged",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "Native amount, or null when unreported",
+                            "type": ["number", "null"]
+                          }
+                        },
+                        "required": ["validTime", "value"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["layer", "uom", "values"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "requestedLimit": {
+                "description": "The limit asked for, when it exceeded the 156-period page cap; absent otherwise.",
+                "type": "number"
+              },
+              "shown": {
+                "description": "Number of forecast periods in this page, at most the page's limit.",
+                "type": "number"
+              },
+              "totalCount": {
+                "description": "Total forecast periods available upstream before the page window was applied — NOT the number in this page, which is shown. Compare it against shown to tell whether periods were withheld.",
+                "type": "number"
+              },
+              "updateTime": {
+                "description": "When the data this forecast was generated from was last updated (ISO 8601, as NWS sends it). A grid that stops updating keeps this time while generatedAt keeps advancing. Null when NWS omits it.",
+                "type": ["string", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:b2438ed84c07b343a4a3f98d08d92aa14950780358e64eb94cafb5b131b3cdc1"
+        },
+        {
+          "name": "nws_get_observation_history",
+          "title": "Nws Get Observation History",
+          "description": "Get a station's recent observation history, newest first — the trend behind the single latest reading nws_get_observations returns (is pressure falling, is the wind picking up). NWS keeps about the last 7 days per station, and a busy airport station reports as often as every 5 minutes, so a day can run past 100 observations: narrow with start (inclusive) and end (exclusive), and page back to older observations with nextCursor. Takes a station ID; use nws_find_stations to find one near a coordinate.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "description": "Opaque continuation token from a previous response's nextCursor. Omit for the first page. It carries that query's start, end, and applied limit, so those inputs apply to the first page only. Each page continues from just before the oldest observation of the one before it, so pages neither repeat nor skip an observation.",
+                "type": "string"
+              },
+              "end": {
+                "description": "Time to stop before (exclusive), in the same format as start. Omit to start from the most recent observation.",
+                "pattern": "^\\s*(?:\\d{4}-\\d{2}-\\d{2}[Tt]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:[Zz]|[+-]\\d{2}:?\\d{2})\\s*)?$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 24,
+                "description": "Observations per page, newest first (default 24, at most 499). A larger limit is served at the cap and reported through requestedLimit and effectiveLimit. When older observations remain in the window, the response carries nextCursor; pass it back as cursor for them.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "start": {
+                "description": "Earliest observation time to include (inclusive), as an ISO 8601 date-time with seconds and an offset (e.g., \"2026-09-30T00:00:00Z\" or \"2026-09-29T17:00:00-07:00\"). Omit to reach back as far as NWS keeps, about 7 days; an earlier start returns what is left of the window, and notice says so.",
+                "pattern": "^\\s*(?:\\d{4}-\\d{2}-\\d{2}[Tt]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:[Zz]|[+-]\\d{2}:?\\d{2})\\s*)?$",
+                "type": "string"
+              },
+              "station_id": {
+                "description": "Observation station ID (e.g., \"KSEA\"), case-insensitive. Use nws_find_stations to discover station IDs near a coordinate.",
+                "minLength": 1,
+                "pattern": "^\\s*[A-Za-z0-9]+\\s*$",
+                "type": "string"
+              }
+            },
+            "required": ["station_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["observations", "shown", "stationId", "stationName", "timeZone"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "The page limit this page holds, when truncated is true",
+                "type": "number"
+              },
+              "effectiveLimit": {
+                "description": "The page size applied instead of requestedLimit; continued pages keep it. Absent when the limit was within the cap.",
+                "type": "number"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `station_not_found`: Station ID is malformed or does not exist in the NWS network. `invalid_time_window`: start or end is not a valid ISO 8601 date-time with seconds and an offset, or start is not before end. Other values are possible when a failure originates below the handler.",
+                        "examples": ["station_not_found", "invalid_time_window"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "nextCursor": {
+                "description": "Opaque token for the next, older page — pass it back as cursor. Present only when older observations remain in the window; omitted on the last page.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Guidance when the requested limit exceeded the page cap, when the window starts before the 7 days or so NWS keeps and earlier observations may be missing from it, when the window held no observations, or when older observations remain beyond this page.",
+                "type": "string"
+              },
+              "observations": {
+                "description": "Observations in the window, newest first",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One observation; a measurement the station did not report is null, never 0",
+                  "properties": {
+                    "barometricPressurePa": {
+                      "description": "Altimeter setting in Pascals: on METAR stations the A group, in hundredths of inHg (A3013 → 102030 Pa); stations in other networks, such as CWOP, fill it with their own reading. Not sea-level pressure (seaLevelPressurePa) — the two differ by several hPa at high-elevation stations.",
+                      "type": ["number", "null"]
+                    },
+                    "cloudLayers": {
+                      "description": "Cloud layer information",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "Single cloud layer with cover amount and base height",
+                        "properties": {
+                          "amount": {
+                            "description": "Cloud cover (e.g., \"FEW\", \"SCT\", \"BKN\", \"OVC\")",
+                            "type": "string"
+                          },
+                          "baseM": {
+                            "description": "Cloud base height in meters",
+                            "type": ["number", "null"]
+                          }
+                        },
+                        "required": ["amount", "baseM"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "dewpointC": {
+                      "description": "Dewpoint in Celsius, to one decimal",
+                      "type": ["number", "null"]
+                    },
+                    "heatIndexC": {
+                      "description": "Heat index in Celsius, to one decimal",
+                      "type": ["number", "null"]
+                    },
+                    "precipitationLast3HoursMm": {
+                      "description": "Precipitation in the past 3 hours in mm, to 0.1 mm, carried by the hourly reports nearest 03, 09, 15, and 21 UTC. 0 is a trace (under 0.01 in); null means no amount was reported.",
+                      "type": ["number", "null"]
+                    },
+                    "precipitationLast6HoursMm": {
+                      "description": "Precipitation in the past 6 hours in mm, to 0.1 mm, carried by the hourly reports nearest 00, 06, 12, and 18 UTC. 0 is a trace (under 0.01 in); null means no amount was reported.",
+                      "type": ["number", "null"]
+                    },
+                    "precipitationLastHourMm": {
+                      "description": "Precipitation in the past hour in mm, to 0.1 mm. 0 is a trace (under 0.01 in), not a dry hour; null means no amount was reported, the usual value for a dry hour and on 5-minute reports.",
+                      "type": ["number", "null"]
+                    },
+                    "rawMessage": {
+                      "description": "Raw report exactly as NWS received it from the station, a METAR on airport stations; empty when NWS sends none. It can carry values NWS did not decode, which the fields above report as null.",
+                      "type": "string"
+                    },
+                    "relativeHumidityPct": {
+                      "description": "Relative humidity in percent (0-100)",
+                      "type": ["number", "null"]
+                    },
+                    "seaLevelPressurePa": {
+                      "description": "Sea-level pressure in Pascals, from the SLP remark of an hourly METAR (SLP129 → 1012.9 hPa, 101290 Pa). Null on 5-minute records and whenever NWS sends none. Read a pressure trend from one of the two fields, never a mix.",
+                      "type": ["number", "null"]
+                    },
+                    "temperatureC": {
+                      "description": "Temperature in Celsius, to one decimal (e.g., 8.3)",
+                      "type": ["number", "null"]
+                    },
+                    "textDescription": {
+                      "description": "Conditions summary (e.g., \"Mostly Cloudy\"); empty when not reported",
+                      "type": "string"
+                    },
+                    "timestamp": {
+                      "description": "Observation time (ISO 8601)",
+                      "type": "string"
+                    },
+                    "visibilityM": {
+                      "description": "Visibility in meters",
+                      "type": ["number", "null"]
+                    },
+                    "windChillC": {
+                      "description": "Wind chill in Celsius, to one decimal",
+                      "type": ["number", "null"]
+                    },
+                    "windDirectionDeg": {
+                      "description": "Wind direction in degrees (0-360)",
+                      "type": ["number", "null"]
+                    },
+                    "windGustKmh": {
+                      "description": "Wind gust in km/h",
+                      "type": ["number", "null"]
+                    },
+                    "windSpeedKmh": {
+                      "description": "Wind speed in km/h",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["barometricPressurePa", "cloudLayers", "dewpointC", "heatIndexC", "precipitationLast3HoursMm", "precipitationLast6HoursMm", "precipitationLastHourMm", "rawMessage", "relativeHumidityPct", "seaLevelPressurePa", "temperatureC", "textDescription", "timestamp", "visibilityM", "windChillC", "windDirectionDeg", "windGustKmh", "windSpeedKmh"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "requestedLimit": {
+                "description": "The limit asked for, when it exceeded the 499-observation page cap; absent otherwise.",
+                "type": "number"
+              },
+              "shown": {
+                "description": "Number of observations returned in this page",
+                "type": "number"
+              },
+              "stationId": {
+                "description": "Observation station ID, uppercased",
+                "type": "string"
+              },
+              "stationName": {
+                "description": "Station name",
+                "type": "string"
+              },
+              "timeZone": {
+                "description": "Station time zone when known",
+                "type": ["string", "null"]
+              },
+              "truncated": {
+                "description": "True when older observations remain in the window past this page; continue with nextCursor.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:4db1c1a7719dfa9f261c4add967f09d9d1d457ceff7a082c4ef0c30aeab5dc99"
+        },
+        {
+          "name": "nws_get_observations",
+          "title": "Nws Get Observations",
+          "description": "Get current weather observations (actual measured conditions). Accepts coordinates (resolves nearest station automatically) or a station ID directly (e.g., \"KSEA\").",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "latitude": {
+                "description": "Latitude for automatic station resolution. Use with longitude. Ignored if station_id is provided.",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "longitude": {
+                "description": "Longitude for automatic station resolution. Use with latitude. Ignored if station_id is provided.",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              },
+              "station_id": {
+                "description": "Station identifier directly (e.g., \"KSEA\", \"KORD\"). Use nws_find_stations to discover station IDs.",
+                "pattern": "^\\s*(?:[A-Za-z0-9]+\\s*)?$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["barometricPressurePa", "cloudLayers", "dewpointC", "heatIndexC", "observedAt", "precipitationLast3HoursMm", "precipitationLast6HoursMm", "precipitationLastHourMm", "rawMessage", "relativeHumidityPct", "seaLevelPressurePa", "station", "stationElevationM", "stationId", "stationName", "temperatureC", "textDescription", "timeZone", "timestamp", "visibilityM", "windChillC", "windDirectionDeg", "windGustKmh", "windSpeedKmh"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "barometricPressurePa": {
+                "description": "Altimeter setting in Pascals: on METAR stations the A group, in hundredths of inHg (A3013 → 102030 Pa); stations in other networks, such as CWOP, fill it with their own reading. Not sea-level pressure (seaLevelPressurePa) — the two differ by several hPa at high-elevation stations.",
+                "type": ["number", "null"]
+              },
+              "cloudLayers": {
+                "description": "Cloud layer information",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Single cloud layer with cover amount and base height",
+                  "properties": {
+                    "amount": {
+                      "description": "Cloud cover (e.g., \"FEW\", \"SCT\", \"BKN\", \"OVC\")",
+                      "type": "string"
+                    },
+                    "baseM": {
+                      "description": "Cloud base height in meters",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["amount", "baseM"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "dewpointC": {
+                "description": "Dewpoint in Celsius, to one decimal",
+                "type": ["number", "null"]
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `missing_input`: Neither station_id nor a (latitude, longitude) pair was provided. `station_not_found`: Station ID does not exist in the NWS network. `no_observations`: Station has no recent observations available. `no_stations_nearby`: No observation stations exist near the requested coordinates. `out_of_scope`: Coordinates fall outside US National Weather Service coverage. Other values are possible when a failure originates below the handler.",
+                        "examples": ["missing_input", "station_not_found", "no_observations", "no_stations_nearby", "out_of_scope"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "heatIndexC": {
+                "description": "Heat index in Celsius, to one decimal",
+                "type": ["number", "null"]
+              },
+              "notice": {
+                "description": "Guidance when the latest observation is more than 2 hours old or most measurements are unavailable from this station; the latter points to rawMessage when the station sent a raw report.",
+                "type": "string"
+              },
+              "observedAt": {
+                "description": "Observation timestamp (ISO 8601)",
+                "type": "string"
+              },
+              "precipitationLast3HoursMm": {
+                "description": "Precipitation in the past 3 hours in mm, to 0.1 mm, carried by the hourly reports nearest 03, 09, 15, and 21 UTC. 0 is a trace (under 0.01 in); null means no amount was reported.",
+                "type": ["number", "null"]
+              },
+              "precipitationLast6HoursMm": {
+                "description": "Precipitation in the past 6 hours in mm, to 0.1 mm, carried by the hourly reports nearest 00, 06, 12, and 18 UTC. 0 is a trace (under 0.01 in); null means no amount was reported.",
+                "type": ["number", "null"]
+              },
+              "precipitationLastHourMm": {
+                "description": "Precipitation in the past hour in mm, to 0.1 mm. 0 is a trace (under 0.01 in), not a dry hour; null means no amount was reported, the usual value for a dry hour and on 5-minute reports.",
+                "type": ["number", "null"]
+              },
+              "rawMessage": {
+                "description": "Raw report exactly as NWS received it from the station, a METAR on airport stations (e.g., \"PHNL 111153Z 06013G24KT 10SM … 25/17 A3012 RMK AO2 SLP199 T02500172\"); empty when NWS sends none. It can carry values NWS did not decode, which the fields above report as null.",
+                "type": "string"
+              },
+              "relativeHumidityPct": {
+                "description": "Relative humidity in percent (0-100)",
+                "type": ["number", "null"]
+              },
+              "seaLevelPressurePa": {
+                "description": "Sea-level pressure in Pascals, from the SLP remark of an hourly METAR (SLP129 → 1012.9 hPa, 101290 Pa). Null on 5-minute records and whenever NWS sends none.",
+                "type": ["number", "null"]
+              },
+              "station": {
+                "description": "Station ID that served the observation (e.g., \"KSEA\")",
+                "type": "string"
+              },
+              "stationDistanceKm": {
+                "description": "Distance in km, to 0.1 km, from the requested latitude/longitude to the station that served the observation. Present only when the station was resolved from coordinates; absent with station_id.",
+                "type": "number"
+              },
+              "stationElevationM": {
+                "description": "Station elevation in whole meters, from the observation record; null when NWS sends none. A reading taken far above or below the place you care about is not conditions there.",
+                "type": ["number", "null"]
+              },
+              "stationId": {
+                "description": "Observation station ID",
+                "type": "string"
+              },
+              "stationName": {
+                "description": "Station name",
+                "type": "string"
+              },
+              "temperatureC": {
+                "description": "Temperature in Celsius, to one decimal (e.g., 8.3)",
+                "type": ["number", "null"]
+              },
+              "textDescription": {
+                "description": "Conditions summary (e.g., \"Mostly Cloudy\")",
+                "type": "string"
+              },
+              "timeZone": {
+                "description": "Station time zone when known",
+                "type": ["string", "null"]
+              },
+              "timestamp": {
+                "description": "Observation time (ISO 8601)",
+                "type": "string"
+              },
+              "visibilityM": {
+                "description": "Visibility in meters",
+                "type": ["number", "null"]
+              },
+              "windChillC": {
+                "description": "Wind chill in Celsius, to one decimal",
+                "type": ["number", "null"]
+              },
+              "windDirectionDeg": {
+                "description": "Wind direction in degrees (0-360)",
+                "type": ["number", "null"]
+              },
+              "windGustKmh": {
+                "description": "Wind gust in km/h",
+                "type": ["number", "null"]
+              },
+              "windSpeedKmh": {
+                "description": "Wind speed in km/h",
+                "type": ["number", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:d8b675edf2b36348559501404c4e96a427c676cc59885ba5efc1cfb0860c90f8"
+        },
+        {
+          "name": "nws_get_office_discussion",
+          "title": "Nws Get Office Discussion",
+          "description": "Get the latest narrative forecast product from a Weather Forecast Office (WFO) or a marine forecast center. The default product is AFD (Area Forecast Discussion), which explains the meteorological reasoning behind the forecast — synoptic setup, model guidance, and forecaster confidence. Other types: HWO (Hazardous Weather Outlook, 1-7 day severe/flood/winter outlook), ZFP (Zone Forecast Product, zone-by-zone text), SPS (Special Weather Statement, short-fuse advisory), FWF (Fire Weather Planning Forecast, one segment per fire weather zone), and the marine text forecasts, one segment per marine zone: CWF (Coastal Waters Forecast), NSH (Nearshore Marine Forecast, Great Lakes waters within 5 NM of shore), GLF (Great Lakes Open Lakes Forecast), and OFF (Offshore Waters Forecast). The office code is usually the 3-letter WFO identifier returned as the \"office\" field by nws_get_forecast; GLF is filed under lake codes and OFF under marine center codes instead, and nws_get_zone_forecast names the product and code for a land or marine zone it serves no zone forecast for. A product over 24,000 bytes (most ZFPs and FWFs, and the largest OFFs) comes back as an outline of its sections — AFD section names, or zone segments with their area names — with each section's size, instead of the text; re-call with sections to get the ones you need. sections also works on a product of any size, to read one AFD section or one zone's forecast. For a fire weather zone, pass product_type \"FWF\", the zone code in sections, and as office the \"office\" field that came with the code: the alert's, for an alert zone typed \"fire\" (Red Flag Warning, Fire Weather Watch), or the one nws_get_forecast returns, for its \"fireWeatherZone\" at a coordinate. The newest product on file can be past its expiry time, and a notice then names it: an SPS usually is, so for statements in effect now use nws_search_alerts with event [\"Special Weather Statement\"].",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "office": {
+                "description": "Product location code of 2–3 letters or digits, case-insensitive — usually the 3-letter Weather Forecast Office (WFO) code (e.g., \"SEW\" for Seattle, \"LOX\" for Los Angeles), returned as the \"office\" field in nws_get_forecast output. Some offices file a product under other codes: Anchorage files its ZFP under \"AER\" (Anchorage East) and \"ALU\" (Anchorage West), the codes nws_get_forecast returns there, not \"AFC\", which its AFD is under; San Juan files its ZFP under \"PR\", Fairbanks files some of its ZFP zones under \"WCZ\" and \"NSB\" instead of \"AFG\", and Guam its SPS under \"PQ1\". Marine products have codes of their own: GLF is filed under lake codes (\"LS\", \"LM\", \"LH\", \"LE\", \"LO\", \"SC\", \"SL\"), OFF under marine center codes (e.g., \"NT4\" for the Gulf of America), and some CWFs under area codes (e.g., \"PPG\" for American Samoa); nws_get_zone_forecast names the code for a land or marine zone it serves no zone forecast for.",
+                "minLength": 1,
+                "pattern": "^\\s*[A-Za-z0-9]{2,3}\\s*$",
+                "type": "string"
+              },
+              "product_type": {
+                "default": "AFD",
+                "description": "Product type code. AFD (Area Forecast Discussion) — meteorological reasoning, model analysis, forecaster confidence. HWO (Hazardous Weather Outlook) — 1-7 day outlook for severe weather, flooding, winter weather. ZFP (Zone Forecast Product) — detailed zone-by-zone text forecast. SPS (Special Weather Statement) — short-fuse advisory for notable non-warning weather. FWF (Fire Weather Planning Forecast) — fire weather discussion plus a forecast segment per fire weather zone (e.g., humidity and wind); select a zone with sections, by its fire zone code, which can differ from the public zone's. CWF (Coastal Waters Forecast) — wind and seas per coastal marine zone. NSH (Nearshore Marine Forecast) — Great Lakes waters within 5 NM of shore, per zone; an office can suspend it while nearshore waters are frozen. GLF (Great Lakes Open Lakes Forecast) — open lake waters per zone, filed under a lake code. OFF (Offshore Waters Forecast) — offshore marine zones, filed under a marine center code. Select the forecast of one marine zone with sections.",
+                "enum": ["AFD", "HWO", "ZFP", "SPS", "FWF", "CWF", "NSH", "GLF", "OFF"],
+                "type": "string"
+              },
+              "sections": {
+                "description": "Sections to return instead of the whole product: AFD section names, case-insensitive (e.g., \"DISCUSSION\", \"AVIATION\"), or zone codes for every other type (e.g., \"WAZ315\" in a ZFP, \"LMZ742\" in an NSH; a code inside a listed range such as FLZ076>078 selects that segment). Take names from the outline. Returns the product header plus every matching section verbatim, in product order, followed by the product's closing lines (forecaster credits, links). Omit for the whole product, or its outline when it is too large.",
+                "items": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              }
+            },
+            "required": ["office"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["issuanceTime", "issuingOffice", "productCode", "productName", "wmoCollectiveId"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `no_products`: Office code is unknown, or no product of the requested type is filed under it: episodic types (SPS, HWO) are commonly empty, some offices file AFD or ZFP under other location codes, some offices issue no FWF, and the marine types are filed under their own location codes (lake codes for GLF, marine center codes for OFF), with an NSH suspended while nearshore waters are frozen. `unknown_section`: A sections entry matches no section of the latest product. Other values are possible when a failure originates below the handler.",
+                        "examples": ["no_products", "unknown_section"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "issuanceTime": {
+                "description": "When the product was issued (ISO 8601), e.g., \"2026-05-30T10:33:00+00:00\".",
+                "type": "string"
+              },
+              "issuingOffice": {
+                "description": "Issuing office call sign (e.g., \"KSEW\"). Includes the K/P prefix, unlike the input office code.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Set when the product is outlined (with a worked sections re-call), when sections selected part of it (how many of how many sections came back), or when the zone segments returned have all passed their expiry time, which it names: the product is no longer in effect, and for SPS it names the nws_search_alerts call for statements in effect now. AFD has no expiry time.",
+                "type": "string"
+              },
+              "outline": {
+                "description": "Sections of a product too large to inline, largest first. Present only in place of productText.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One section of the product",
+                  "properties": {
+                    "bytes": {
+                      "description": "Size of the section text in bytes.",
+                      "type": "number"
+                    },
+                    "label": {
+                      "description": "Area name line of a zone segment (e.g., \"City of Seattle\"); absent for a segment with none, such as a marine synopsis.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "AFD section name (e.g., \"AVIATION\"), or a zone segment's zone codes as issued, ranges written NNN>MMM (e.g., \"FLZ076>078, IDZ001\"). Pass it, or any one zone code it covers, in sections.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["bytes", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "productCode": {
+                "description": "Product type code (e.g., \"AFD\").",
+                "type": "string"
+              },
+              "productName": {
+                "description": "Full product name (e.g., \"Area Forecast Discussion\").",
+                "type": "string"
+              },
+              "productText": {
+                "description": "Narrative product text as issued by the forecaster: the whole product, or the product header followed by each selected section when sections was given. Absent when outline is returned.",
+                "type": "string"
+              },
+              "wmoCollectiveId": {
+                "description": "WMO collective identifier (e.g., \"FXUS66\"). Identifies the product family in international message routing.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:14de3376d9b4885326f5b3ca2348fd0c97586a8b092f776b1580fba57809eb0e"
+        },
+        {
+          "name": "nws_get_zone_forecast",
+          "title": "Nws Get Zone Forecast",
+          "description": "Get the text forecast for an NWS forecast zone. Returns named forecast periods (e.g., \"Today\", \"Tonight\", \"Monday\") with detailed narrative text — the human-readable, zone-level forecast written by local forecasters. Completes the alert-to-forecast chain: nws_search_alerts returns each affected zone in \"affectedZones\" as a code plus a type, and nws_find_stations returns codes in the \"forecastZone\" column. Only affectedZones entries with type \"forecast\" work here; entries typed \"county\" have no text forecast upstream and will not resolve. An entry typed \"fire\", like the \"fireWeatherZone\" nws_get_forecast returns, has its forecast in a segment of the office's Fire Weather Planning Forecast: call nws_get_office_discussion with office set to the alert's \"office\" field (or the one nws_get_forecast returned), product_type \"FWF\", and sections set to the zone code; a fire zone code that is also a public zone code (e.g., \"NDZ040\") returns that public zone's forecast here, not the fire weather forecast. Marine zones vary by family: coastal zones on an ocean coast, bay, or sound (codes starting AMZ, ANZ, GMZ, PHZ, or PZZ, e.g., \"PZZ251\") usually serve a text forecast of wind and seas here, while Great Lakes, most Alaska, Guam, American Samoa, and offshore zones (e.g., \"GMZ056\") have no zone forecast: their text forecast is usually a segment of a marine product (CWF, NSH, GLF, or OFF), and the error names the nws_get_office_discussion call that returns it. A land zone NWS serves no zone forecast for (e.g., \"PRZ001\", some Alaska zones) usually still has its text forecast as a segment of its office's Zone Forecast Product (ZFP), and the error names that call and a point inside the zone for nws_get_forecast. Zone codes follow the pattern XXZ### (e.g., \"WAZ315\" for the City of Seattle). Each forecast is checked against the newest ZFP (CWF for a coastal zone) on file for the zone's office: when that product has expired for the zone, a notice names it and its expiry time, since the first periods may already have elapsed, and when the check cannot answer, a notice says why.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "zone_id": {
+                "description": "NWS forecast zone code (e.g., \"WAZ315\" for the City of Seattle, or a marine zone such as \"PZZ251\"). Returned as \"forecastZone\" by nws_get_forecast and nws_find_stations, or as the \"code\" of an \"affectedZones\" entry with type \"forecast\" in nws_search_alerts. Format: two-letter state or marine area code + \"Z\" + three-digit number.",
+                "minLength": 1,
+                "pattern": "^\\s*[A-Za-z]{2}[Zz]\\d{3}\\s*$",
+                "type": "string"
+              }
+            },
+            "required": ["zone_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["periodCount", "periods", "updated", "zoneId"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `zone_not_found`: Zone code is not a valid NWS forecast zone. `zone_forecast_unavailable`: Zone is a valid land forecast zone, but the NWS zone forecast endpoint serves none for it (HTTP 404, or HTTP 500 on every attempt); its text forecast is usually still a segment of its office's Zone Forecast Product (ZFP). `marine_forecast_unsupported`: Zone is a marine forecast zone NWS serves no zone forecast for; its text forecast is usually a segment of a marine product (CWF, NSH, GLF, or OFF). Other values are possible when a failure originates below the handler.",
+                        "examples": ["zone_not_found", "zone_forecast_unavailable", "marine_forecast_unsupported"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Set when updated differs from the value NWS sent (12 hours off, which it names); when NWS sent a time later than the response, returned as sent and not to be trusted; when the newest ZFP (CWF for a coastal zone) on file for the zone's office has expired for this zone, which it names with the product's issuance and expiry times, so the first periods may already have elapsed; or when that expiry could not be checked, with the reason. Several conditions are joined into one notice. With no notice, updated is as NWS sent it and the zone's segment of the newest product is in effect.",
+                "type": "string"
+              },
+              "periodCount": {
+                "description": "Number of forecast periods returned.",
+                "type": "number"
+              },
+              "periods": {
+                "description": "Forecast periods in chronological order, typically covering 7 days.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Single forecast period with name and narrative",
+                  "properties": {
+                    "detailedForecast": {
+                      "description": "Full narrative forecast for this period, written by local forecasters (e.g., \"Partly cloudy. Highs in the upper 60s. Southwest winds 10 to 15 mph.\").",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Period name (e.g., \"Today\", \"Tonight\", \"Monday\").",
+                      "type": "string"
+                    },
+                    "number": {
+                      "description": "Period sequence number, starting at 1.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["detailedForecast", "name", "number"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "updated": {
+                "description": "When the zone forecast was last updated (ISO 8601 with NWS's timezone offset): the issuance time of the product it comes from. A value NWS sent 12 hours off is corrected, and notice names the value NWS sent; a value later than the response that cannot be corrected is returned as sent, with a notice.",
+                "type": "string"
+              },
+              "zoneId": {
+                "description": "Zone ID, uppercased (e.g., \"WAZ315\" for input \"waz315\").",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0ce2f44e005ac650dc88c6b474947c0182046ce1546773fbd92beaff3e22ac28"
+        },
+        {
+          "name": "nws_list_alert_types",
+          "title": "Nws List Alert Types",
+          "description": "List all valid NWS alert event type names. Use to discover valid values for the event filter in nws_search_alerts, or to browse alert categories. No parameters required.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["count", "eventTypes"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "count": {
+                "description": "Number of event types",
+                "type": "number"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode.",
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "eventTypes": {
+                "description": "Alert event type names sorted alphabetically",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:2496ed90446bd60de30ef8d3974e2f6847cbc4a5aaabbcf274c5a98ad7dc36d7"
+        },
+        {
+          "name": "nws_search_alerts",
+          "title": "Nws Search Alerts",
+          "description": "Search weather alerts (watches, warnings, advisories) across the US: the alerts active now, or — with start and/or end — every alert message issued in that window within the last 7 days, updates and cancellations included, to answer whether a place was under a warning at a past time. Filter by one or more states or zones, coordinates, land/marine region, event type, severity, urgency, certainty, or message type. The location filters — area, areas, point, zone, zones, region_type, and region — are mutually exclusive: provide at most one. Omit all filters for a national search.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "area": {
+                "description": "US state/territory code (e.g., \"WA\", \"OK\", \"PR\") or marine area code (e.g., \"GM\"). Use areas for several. Mutually exclusive with every other location filter.",
+                "pattern": "^\\s*(?:[A-Za-z]{2}\\s*)?$",
+                "type": "string"
+              },
+              "areas": {
+                "description": "Area codes to search together, each as area takes it (e.g., [\"MA\", \"ME\", \"RI\"]). An alert affecting several is returned and counted once. Mutually exclusive with every other location filter.",
+                "items": {
+                  "pattern": "^\\s*(?:[A-Za-z]{2}\\s*)?$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "certainty": {
+                "description": "Filter by certainty level.",
+                "items": {
+                  "enum": ["Observed", "Likely", "Possible", "Unlikely", "Unknown"],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cursor": {
+                "description": "Opaque continuation token from a previous response's nextCursor; send it on its own. Omit for the first page. It carries that query's filters, window, and page size, so the filter inputs, start, end, and limit apply to the first page only. An active search re-fetches the active-alert feed on every call, so alerts are contiguous within one response but not across calls — the active set changes continuously as alerts are issued and expire, so a continued page covers the collection as it stands at that moment. A windowed search continues from the oldest message already returned, so its pages neither repeat nor skip a message; a continued page holds fewer than its page size, with more still remaining, when the walk has already returned many messages sent at the instant it resumes from, since one NWS request serves at most 500.",
+                "type": "string"
+              },
+              "end": {
+                "description": "Latest issuance time to include (inclusive), in the same format as start. On its own it searches every message NWS still keeps that was issued at or before it; equal to start, it searches that one instant. Omit start and end to search active alerts.",
+                "pattern": "^\\s*(?:\\d{4}-\\d{2}-\\d{2}[Tt]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:[Zz]|[+-]\\d{2}:?\\d{2})\\s*)?$",
+                "type": "string"
+              },
+              "event": {
+                "description": "Filter to specific event types (e.g., [\"Tornado Warning\"]). Matches are case-insensitive and partial, so \"tornado\" matches both \"Tornado Warning\" and \"Tornado Watch\". Use nws_list_alert_types to discover valid names.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Alerts per page (default 25, at most 499). A larger limit is served at the cap and reported through requestedLimit and effectiveLimit. On an active search totalCount still reports the full number of distinct matches, so a small limit returns a digest of broad or national searches without dropping the total; pass the returned nextCursor as cursor to reach the rest.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "message_type": {
+                "description": "Filter by CAP message type: \"Alert\" for an original issuance, \"Update\" for a revision of an earlier message, \"Cancel\" for a cancellation. Applies to active and windowed searches alike.",
+                "enum": ["Alert", "Update", "Cancel"],
+                "type": "string"
+              },
+              "point": {
+                "description": "Coordinates as \"lat,lon\" (e.g., \"47.6,-122.3\"). Returns alerts whose geometry contains this point. Mutually exclusive with every other location filter.",
+                "pattern": "^\\s*(?:(?:-\\s*)?\\d(?:\\s*\\d)*(?:\\s*\\.\\s*\\d(?:\\s*\\d)*)?\\s*,\\s*(?:-\\s*)?\\d(?:\\s*\\d)*(?:\\s*\\.\\s*\\d(?:\\s*\\d)*)?\\s*)?$",
+                "type": "string"
+              },
+              "region": {
+                "description": "Restrict to NWS marine region groups: \"AL\" (Alaska waters), \"AT\" (Atlantic Ocean), \"GL\" (Great Lakes), \"GM\" (Gulf of Mexico), \"PA\" (Eastern Pacific and US West Coast), \"PI\" (Central and Western Pacific). Marine alerts only — a land alert never matches. Mutually exclusive with every other location filter.",
+                "items": {
+                  "enum": ["AL", "AT", "GL", "GM", "PA", "PI"],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "region_type": {
+                "description": "Restrict to land-based or marine alerts. Mutually exclusive with every other location filter.",
+                "enum": ["Land", "Marine"],
+                "type": "string"
+              },
+              "severity": {
+                "description": "Filter by severity level.",
+                "items": {
+                  "enum": ["Extreme", "Severe", "Moderate", "Minor", "Unknown"],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "start": {
+                "description": "Search the alert messages issued at or after this time instead of the alerts active now, as an ISO 8601 date-time with seconds and an offset (e.g., \"2026-11-10T00:00:00Z\" or \"2026-11-09T18:00:00-06:00\"). The window bounds when each message was sent, inclusive at both ends, not when its hazard was in effect: a warning issued before start is missed even while it was still in effect. A windowed search returns every message issued in the window, updates and cancellations included. NWS keeps alert messages for 7 days. Combines with every filter; omit start and end to search active alerts.",
+                "pattern": "^\\s*(?:\\d{4}-\\d{2}-\\d{2}[Tt]\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,6})?(?:[Zz]|[+-]\\d{2}:?\\d{2})\\s*)?$",
+                "type": "string"
+              },
+              "status": {
+                "default": "Actual",
+                "description": "Alert status filter. Default \"Actual\". Use a different value only when you specifically need non-live alerts.",
+                "enum": ["Actual", "Exercise", "System", "Test", "Draft"],
+                "type": "string"
+              },
+              "urgency": {
+                "description": "Filter by urgency level.",
+                "items": {
+                  "enum": ["Immediate", "Expected", "Future", "Past", "Unknown"],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "zone": {
+                "description": "NWS forecast zone (e.g., \"WAZ315\"), fire zone (e.g., \"CAZ288\"), or county zone (e.g., \"WAC033\"). A county code finds alerts issued by county, forecast zone, and fire zone alike; a forecast zone code misses those issued by county (e.g., a Flood Warning), and a fire zone code that is not also a forecast zone code (e.g., \"CAZ288\") finds fire weather alerts alone. A code NWS has no zone for returns no alerts, and the notice says so. Use zones for several. Mutually exclusive with every other location filter.",
+                "pattern": "^\\s*(?:[A-Za-z]{2}[CcZz]\\d{3}\\s*)?$",
+                "type": "string"
+              },
+              "zones": {
+                "description": "Zone codes to search together, at most 400, each as zone takes it (e.g., [\"PZZ131\", \"PZZ135\"]). An alert affecting several is returned and counted once, with every zone it affects. The notice names the codes NWS has no zone for. Mutually exclusive with every other location filter.",
+                "items": {
+                  "pattern": "^\\s*(?:[A-Za-z]{2}[CcZz]\\d{3}\\s*)?$",
+                  "type": "string"
+                },
+                "maxItems": 400,
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["alerts", "appliedFilters", "shown"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "alerts": {
+                "description": "Matching alerts for this page — on a windowed search, the alert messages issued in the window, newest first (at most the applied limit)",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Single alert message with event, severity, area, and timing",
+                  "properties": {
+                    "affectedZones": {
+                      "description": "Affected zones, each with the zone type that decides where it can chain",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "Affected zone with its NWS zone type",
+                        "properties": {
+                          "code": {
+                            "description": "Zone code, e.g. \"WAZ315\" (forecast) or \"WAC033\" (county)",
+                            "type": "string"
+                          },
+                          "type": {
+                            "description": "NWS zone type: \"forecast\", \"county\", or \"fire\" (\"unknown\" when upstream reports a shape this server cannot type). A \"forecast\" code has a zone text forecast: pass it to nws_get_zone_forecast. A \"fire\" code has a segment in its office's Fire Weather Planning Forecast: call nws_get_office_discussion with office from this alert's office field, product_type \"FWF\", and sections [code]. All types are valid values for the nws_search_alerts zone filter.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["code", "type"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "areaDesc": {
+                      "description": "Affected area description",
+                      "type": "string"
+                    },
+                    "certainty": {
+                      "description": "Certainty level",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "Full alert description; null when NWS publishes the alert without one",
+                      "type": ["string", "null"]
+                    },
+                    "effective": {
+                      "description": "Message effective time (ISO 8601) — when this version of the CAP message takes effect. A property of the message, not of the hazard: distinct from onset (when the hazard begins) and from expires (when a superseding message is due). Usually equals sent.",
+                      "type": "string"
+                    },
+                    "ends": {
+                      "description": "Hazard end (ISO 8601) — when the hazard is expected to end; null when open-ended (\"until further notice\"). Distinct from expires, which is the message-refresh time.",
+                      "type": ["string", "null"]
+                    },
+                    "event": {
+                      "description": "Event type (e.g., \"Tornado Warning\")",
+                      "type": "string"
+                    },
+                    "expires": {
+                      "description": "Message expiration (ISO 8601) — when NWS will issue a superseding statement. NOT when the hazard ends; the hazard window is described in the headline.",
+                      "type": ["string", "null"]
+                    },
+                    "geometry": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "coordinates": {
+                              "description": "GeoJSON coordinates: for Polygon, an array of linear rings ([[[lon, lat], ...]]); for MultiPolygon, an array of polygon ring lists ([[[[lon, lat], ...]]]).",
+                              "items": {},
+                              "type": "array"
+                            },
+                            "type": {
+                              "description": "GeoJSON geometry type",
+                              "enum": ["Polygon", "MultiPolygon"],
+                              "type": "string"
+                            }
+                          },
+                          "required": ["coordinates", "type"],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "GeoJSON Polygon or MultiPolygon footprint for storm-based warnings; null for zone-based alerts where affectedZones is the full footprint."
+                    },
+                    "hazard": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "eventMotionDescription": {
+                              "description": "Storm time, motion, and position in NWS encoding (e.g., \"2026-10-22T17:17:00-00:00...storm...222DEG...11KT...34.0,-118.1\")",
+                              "type": "string"
+                            },
+                            "flashFloodDamageThreat": {
+                              "description": "Flash flood damage-threat tag (e.g., \"CONSIDERABLE\")",
+                              "type": "string"
+                            },
+                            "flashFloodDetection": {
+                              "description": "Flash flood detection (e.g., \"RADAR INDICATED\", \"OBSERVED\", \"RADAR AND GAUGE INDICATED\")",
+                              "type": "string"
+                            },
+                            "hailThreat": {
+                              "description": "How the hail is known (e.g., \"RADAR INDICATED\", \"OBSERVED\")",
+                              "type": "string"
+                            },
+                            "maxHailSize": {
+                              "description": "Maximum hail size in inches, as NWS states it (e.g., \"1.00\", \"Up to .75\")",
+                              "type": "string"
+                            },
+                            "maxWindGust": {
+                              "description": "Maximum wind gust, as NWS states it (e.g., \"60 MPH\", \"34 knots\")",
+                              "type": "string"
+                            },
+                            "thunderstormDamageThreat": {
+                              "description": "Thunderstorm damage-threat tag (e.g., \"CONSIDERABLE\")",
+                              "type": "string"
+                            },
+                            "tornadoDamageThreat": {
+                              "description": "Tornado damage-threat tag",
+                              "type": "string"
+                            },
+                            "tornadoDetection": {
+                              "description": "Tornado detection (e.g., \"RADAR INDICATED\", \"POSSIBLE\")",
+                              "type": "string"
+                            },
+                            "waterspoutDetection": {
+                              "description": "Waterspout detection (e.g., \"POSSIBLE\")",
+                              "type": "string"
+                            },
+                            "windThreat": {
+                              "description": "How the wind is known (e.g., \"RADAR INDICATED\", \"OBSERVED\")",
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Severe-weather tags NWS attaches, under NWS key names with values verbatim (free text such as \"Up to .75\" or \"34 knots\"). Only the tags NWS sent are present; null when it sent none."
+                    },
+                    "headline": {
+                      "description": "Alert headline",
+                      "type": ["string", "null"]
+                    },
+                    "id": {
+                      "description": "Alert message ID. Pass it unchanged as alert_id to nws_get_alert to fetch this message again.",
+                      "type": "string"
+                    },
+                    "instruction": {
+                      "description": "Recommended actions",
+                      "type": ["string", "null"]
+                    },
+                    "messageType": {
+                      "description": "CAP message type: \"Alert\" for an original issuance, \"Update\" for a revision of an earlier message, \"Cancel\" for a cancellation.",
+                      "type": "string"
+                    },
+                    "nwsHeadline": {
+                      "description": "The NWS product headline (e.g., \"RED FLAG WARNING IN EFFECT FROM NOON TO 8 PM MDT FRIDAY\"), distinct from headline; null when NWS sends none.",
+                      "type": ["string", "null"]
+                    },
+                    "office": {
+                      "description": "Issuing forecast office code (e.g., \"RIW\"), from the issuing centre in the message's WMO header; pass it as office to nws_get_office_discussion. Null for tsunami warning centres and national test messages, which have no office discussion, and when NWS sends no usable WMO header.",
+                      "type": ["string", "null"]
+                    },
+                    "onset": {
+                      "description": "Expected hazard onset (ISO 8601). When the hazard is expected to begin.",
+                      "type": ["string", "null"]
+                    },
+                    "references": {
+                      "description": "Prior alert messages this one supersedes, newest first by sent instant; messages sent at the same instant keep the order NWS lists them in, and one whose sent time does not parse comes last. Empty for an original issuance — never inferred when NWS reports none. nws_get_alert fetches any of them by identifier. Every reference sharing the newest sent time is an immediate predecessor (an update can merge several earlier segments); the first is one of them.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One prior message this alert supersedes",
+                        "properties": {
+                          "identifier": {
+                            "description": "CAP identifier of the superseded message. Pass it unchanged as alert_id to nws_get_alert to read that message, which carries its own references.",
+                            "type": "string"
+                          },
+                          "sent": {
+                            "description": "When the superseded message was issued (ISO 8601)",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["identifier", "sent"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "senderName": {
+                      "description": "Issuing office name (e.g., \"NWS Riverton WY\"); the office code nws_get_office_discussion takes is in office",
+                      "type": "string"
+                    },
+                    "sent": {
+                      "description": "Message issuance time (ISO 8601) — when the office transmitted this CAP message. Describes the message, not the hazard: use it to judge how stale the report is.",
+                      "type": "string"
+                    },
+                    "severity": {
+                      "description": "Severity level",
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "This alert's own CAP status as reported by NWS (\"Actual\", \"Exercise\", \"System\", \"Test\", \"Draft\"). Distinct from the nws_search_alerts status input filter, which selects which alerts a search covers — with that filter at its default, every alert a search returns reads \"Actual\".",
+                      "type": "string"
+                    },
+                    "urgency": {
+                      "description": "Urgency level",
+                      "type": "string"
+                    },
+                    "vtec": {
+                      "description": "Raw P-VTEC strings NWS attaches (e.g., \"/O.CON.KRIW.FW.W.0031.261023T1800Z-261024T0200Z/\"), the key that tracks one event across its updates; empty when NWS sends none (e.g., Special Weather Statements).",
+                      "items": {
+                        "description": "One P-VTEC string, verbatim",
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["affectedZones", "areaDesc", "certainty", "description", "effective", "ends", "event", "expires", "geometry", "hazard", "headline", "id", "instruction", "messageType", "nwsHeadline", "office", "onset", "references", "senderName", "sent", "severity", "status", "urgency", "vtec"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "appliedFilters": {
+                "description": "Summary of applied search filters, the start and end of a window included",
+                "type": "string"
+              },
+              "effectiveLimit": {
+                "description": "The page size applied instead of requestedLimit; continued pages keep it. Absent when the limit was within the cap.",
+                "type": "number"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `mutually_exclusive_filters`: More than one of area, areas, point, zone, zones, region_type, or region provided. `invalid_area_code`: An area or areas code is not a recognized US state, territory, or marine area. `invalid_point`: Point coordinates are malformed, outside valid bounds, or outside NWS coverage (US states, territories, and adjacent marine areas). `invalid_zone`: A zone or zones code does not match the NWS zone-code shape. `invalid_time_window`: start or end is not a valid ISO 8601 date-time with seconds and an offset, or start is after end. Other values are possible when a failure originates below the handler.",
+                        "examples": ["mutually_exclusive_filters", "invalid_area_code", "invalid_point", "invalid_zone", "invalid_time_window"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "nextCursor": {
+                "description": "Opaque token for the next page of matches — pass it back as `cursor` on its own; it carries this query's filters, window, and page size. Omitted when this is the last page.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Guidance when the requested limit exceeded the page cap, when no alerts matched (echoes applied filters and suggests how to broaden), when NWS has no current zone with a searched code or the code could not be checked (the result is then no all-clear for it), when matches remain beyond this page, when the supplied cursor points past the end of the match set, or when a window starts before the 7 days NWS keeps alert messages for.",
+                "type": "string"
+              },
+              "requestedLimit": {
+                "description": "The limit asked for, when it exceeded the 499-alert page cap; absent otherwise.",
+                "type": "number"
+              },
+              "shown": {
+                "description": "Number of alerts included in this response",
+                "type": "number"
+              },
+              "totalCount": {
+                "description": "Total distinct alerts matching the filters in this fetch, before the page window is applied. NWS repeats some alerts verbatim within one response; the copies are collapsed on id, so this counts each alert once. Compare against shown to tell whether matches were withheld from this page. Reported on every search of the active alerts; absent on a windowed search, for which NWS gives no total.",
+                "type": "number"
+              },
+              "window": {
+                "additionalProperties": false,
+                "description": "The issuance window a windowed search covered, as sent to NWS; absent on a search of the alerts active now",
+                "properties": {
+                  "end": {
+                    "description": "Latest issuance time searched (inclusive)",
+                    "type": "string"
+                  },
+                  "start": {
+                    "description": "Earliest issuance time searched (inclusive)",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:de7fa13ca2f25014910311c407d3260f0b8f875a06b8240a17d861b61869e856"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "nws://alert-types",
+          "name": "NWS Alert Event Types",
+          "title": "NWS Alert Event Types",
+          "description": "Static list of all valid NWS alert event type names. Useful reference when constructing event filters for nws_search_alerts.",
+          "mimeType": "application/json",
+          "digest": "sha256:806f510b6b08a331812706aa6a5b310f6b34f7dd990867734af5b8ef1f662b9c"
+        },
+        {
+          "uri": "skill://nws-weather-guide/SKILL.md",
+          "name": "nws-weather-guide",
+          "description": "Reconcile nws_* forecasts, active and recent alerts, station trends, and forecaster discussions for a time-and-location weather decision. Use when planning outdoor activity, checking a claimed all-clear, asking whether a place was under a warning at a past time, comparing an alert update, or explaining changing conditions across these sources.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:5466b3e726a71b0a6d0508e323df1609ccc6b7cd9e58022567604076c8229674"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "skill://{+path}",
+          "name": "io.modelcontextprotocol/skills",
+          "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
+        }
+      ],
+      "digest": "sha256:c4b18142deff7a692e112c09fa21bf557be335aa1c5baa4963bef6c2a7417164"
+    }
+  }
+}

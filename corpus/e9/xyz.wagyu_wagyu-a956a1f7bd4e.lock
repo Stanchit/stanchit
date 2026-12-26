@@ -1,0 +1,423 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "xyz.wagyu/wagyu": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.wagyu.xyz/"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "wagyu",
+        "version": "1.0.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Wagyu swaps any supported asset (including Monero) across chains. Flow:\n1. list_chains, then search_tokens to find the exact token address on each chain.\n2. get_quote to show the user what they would receive. Amounts are human decimals (\"0.5\"), never atomic units.\n   To split the output across up to the quote's payees.maxCount addresses, pass payeeSharesBps to get_quote:\n   integer basis points, 10000 = 100%, each at least 100, summing to 10000, one per address in\n   order (e.g. [5000, 5000], [3334, 3333, 3333]); then send create_swap the same shares with their addresses as payees\n   instead of toAddress. To pay at a random time later, set create_swap's delivery.windowSeconds to one of the\n   quote's delivery.windowsSeconds. The windows do not overlap: each pays between the next-shorter one and itself\n   (the shortest from 0), so with [900, 1800, 3600] choosing 3600 pays 30 min to 1 h later. Toward a token a delay\n   exists only with a split, and only where its quote has payees.maxCount 2 or more: there a quote with two shares or\n   more names its windows; anywhere else pay one address, at once. If a split is refused with reason\n   split_token_unsupported, this token is paid to one address only: offer the user one address, or another token.\n   Read every address, share and window back to the user before creating.\n3. create_swap only after the user confirms. It returns a deposit address and exact amount; no money moves until\n   that deposit is sent from a wallet the user controls. Never call create_swap again after a timeout or error\n   without asking the user: a second call creates a second order. Without an approved integrator key (header\n   x-integrator-key on this connection) it can be refused with code \"forbidden\": then the user creates the order on\n   https://wagyu.xyz.\n4. Keep the returned sessionId private: it is the owner's credential for the full get_swap read, set_refund_address\n   and set_payout_address. Never give it to a payee: a payee gets only the orderId and reads get_swap with\n   verify set to its own address, which shows its own payment alone.\n5. Poll get_swap (every 30 s or slower) until status is completed or refunded: nothing else is final.\n   failed and expired are not final: a recovery or a late deposit can still complete or refund the order, so keep\n   reading it every 10 minutes for 7 days before telling the user it is over.\n   Once the user's deposit was seen the order reads processing until it is completed or refunded, however long\n   that takes: never tell the user it failed, and never ask them to send again.\n   With a delivery window the order reads processing until it pays by delivery.sendBy: do not report it as stuck.\ncustomerState is the only authority for what the user must do next. Branch on error \"code\", never on prose.",
+      "tools": [
+        {
+          "name": "create_swap",
+          "title": "Create a swap order",
+          "description": "Create a durable order that spends `amount` of fromToken. Returns the deposit address and exact amount to send. Confirm with the user first. Never retry after a timeout or error: another call creates another order.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "amount": {
+                "description": "Human decimal amount, e.g. \"0.5\". Not atomic units.",
+                "pattern": "^\\d+(\\.\\d+)?$",
+                "type": "string"
+              },
+              "delivery": {
+                "additionalProperties": false,
+                "description": "Pay the output at a random time within this window once the swap has run, instead of as soon as it can be. The windows offered do not overlap: a window starts where the next-shorter one ends. Only where the quote offers `delivery`; omit it to be paid as soon as possible.",
+                "properties": {
+                  "windowSeconds": {
+                    "description": "One of the quote's `delivery.windowsSeconds`: the output is paid at a random time between the next-shorter window the route offers (0 for the shortest) and this one.",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  }
+                },
+                "required": ["windowSeconds"],
+                "type": "object"
+              },
+              "fromChainId": {
+                "description": "Chain id from list_chains.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "fromToken": {
+                "description": "Token address from search_tokens, or \"native\" for the chain coin.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "payees": {
+                "description": "Split the output between several addresses, each with its share (the shares sum to 10000). Send this or toAddress, exactly one. A route that pays a single address (any route whose quote answers `payees.maxCount: 1`, or none) refuses more than one payee; toward a token, a token that cannot be split refuses them with `reason: split_token_unsupported`. A route pays only as many addresses as its `payees.maxCount` says now, and never more than 15. The list may hold up to 100 entries so that a longer one is refused by name: `invalid_request` with `reason: too_many_payees` and the route's limit in `maxPayees`.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "address": {
+                      "description": "A payout address. Its chain-specific validity is checked by the API.",
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "shareBps": {
+                      "description": "This address's share of the output, in basis points (10000 is 100%). At least 100 (1%).",
+                      "maximum": 10000,
+                      "minimum": 100,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["address", "shareBps"],
+                  "type": "object"
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "type": "array"
+              },
+              "refundAddress": {
+                "description": "Only for a Monero source (fromChainId 0), as a Monero address. Omit it otherwise: every other source is refunded to the wallet that paid, and sending it is refused.",
+                "type": "string"
+              },
+              "toAddress": {
+                "description": "Destination address. Its chain-specific validity is checked by the API. Send this or payees, exactly one.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "toChainId": {
+                "description": "Chain id from list_chains.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "toToken": {
+                "description": "Token address from search_tokens, or \"native\" for the chain coin.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["amount", "fromChainId", "fromToken", "toChainId", "toToken"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f03b5f8ca2a50c48cf364265c622d94e570e28d969fea7025479f3c27ed6b1ec"
+        },
+        {
+          "name": "get_quote",
+          "title": "Quote a swap",
+          "description": "Estimate a swap. side \"from\" (default) quotes spending `amount`; side \"to\" quotes receiving `amount`. A quote is an estimate, not a funding instruction. Pass payeeSharesBps to price a split; the answer's payees.maxCount says how many addresses this route pays (absent: one), delivery.windowsSeconds the windows it may be paid within, each starting where the shorter one before it ends (absent: paid at once; toward a token, answered only to a quote with two shares or more), and payees.expectedDecimal gives each address its amount.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "amount": {
+                "description": "Human decimal amount, e.g. \"0.5\". Not atomic units.",
+                "pattern": "^\\d+(\\.\\d+)?$",
+                "type": "string"
+              },
+              "fromChainId": {
+                "description": "Chain id from list_chains.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "fromToken": {
+                "description": "Token address from search_tokens, or \"native\" for the chain coin.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "payeeSharesBps": {
+                "description": "The shares, in basis points, a create naming several payees will split the output by (summing to 10000): the answer's `payees.expected` splits the quoted output by them. A route pays only as many addresses as its `payees.maxCount` says now, and never more than 15. The list may hold up to 100 entries so that a longer one is refused by name: `invalid_request` with `reason: too_many_payees` and the route's limit in `maxPayees`.",
+                "items": {
+                  "maximum": 10000,
+                  "minimum": 100,
+                  "type": "integer"
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "type": "array"
+              },
+              "side": {
+                "enum": ["from", "to"],
+                "type": "string"
+              },
+              "toAddress": {
+                "description": "Recipient address; improves the estimate.",
+                "type": "string"
+              },
+              "toChainId": {
+                "description": "Chain id from list_chains.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "toToken": {
+                "description": "Token address from search_tokens, or \"native\" for the chain coin.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["amount", "fromChainId", "fromToken", "toChainId", "toToken"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:edc82612c5f441670b4c6f8607740ec3ada808cb888f16559816a5fc9a6e0040"
+        },
+        {
+          "name": "get_swap",
+          "title": "Read a swap order",
+          "description": "Current status and customerState of an order. Amounts are atomic; *Decimals fields give scale. Pass exactly one of sessionId or verify.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "orderId": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "sessionId": {
+                "description": "The sessionId create_swap returned.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "verify": {
+                "description": "Instead of sessionId: the payout address you are paid at; on a split order you see only your own payment.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["orderId"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f7607717d2b446cfec16ff5eb4733bdd6a346569a31887fa8edbdc9d2cc5ab67"
+        },
+        {
+          "name": "list_chains",
+          "title": "List supported chains",
+          "description": "Chains available right now, which ids can be a source or a destination, and featured tokens.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:031ff3b146ebcc49bdc94347bcdfbb4ae166db8595ec638f2010c346b6dd9729"
+        },
+        {
+          "name": "search_tokens",
+          "title": "Search tokens",
+          "description": "Find a token address and decimals by symbol, name or address.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "chainId": {
+                "description": "Chain id from list_chains.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "direction": {
+                "description": "\"from\" = you send it, \"to\" = you receive it.",
+                "enum": ["from", "to"],
+                "type": "string"
+              },
+              "limit": {
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "query": {
+                "description": "Symbol, name or address, e.g. \"USDC\".",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["direction"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:fd11eda7278a6b18c53c7b53c16912466d169888f8e192f2d66159ab6caffb9e"
+        },
+        {
+          "name": "set_payout_address",
+          "title": "Replace a payout address",
+          "description": "Only when get_swap shows customerState { kind: \"action_required\", action: \"payout_address\" }. On a split order pass its payeePosition as position. A replacement is saved once.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "orderId": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "payoutAddress": {
+                "description": "The replacement payout address, on the order's destination chain.",
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "position": {
+                "description": "For an order split between several addresses: the position in `payees` of the address being replaced. Optional: the order names the one it is waiting on, and a different position is refused.",
+                "maximum": 14,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "sessionId": {
+                "description": "The sessionId create_swap returned.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["orderId", "payoutAddress", "sessionId"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e17d8bdd5e6e3542927aab30549db861126c1c453893fc340c79c78af9a21825"
+        },
+        {
+          "name": "set_refund_address",
+          "title": "Save a refund address",
+          "description": "Only when get_swap shows customerState { kind: \"action_required\", action: \"refund_address\" }. Saves one immutable destination; it does not start a transfer by itself.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "orderId": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "refundAddress": {
+                "maxLength": 256,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sessionId": {
+                "description": "The sessionId create_swap returned.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["orderId", "refundAddress", "sessionId"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ef3141d890370e69a3fcb5ff7e360e6acd81c6d6832ec7cc53ce2faf7bfaf3ba"
+        }
+      ],
+      "digest": "sha256:7f2c7ae98f1065c5655fc2630531edb26a5f2749b7ed4dd2579616166d3b88ea"
+    }
+  }
+}

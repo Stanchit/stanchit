@@ -1,0 +1,798 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.indexone/mcp": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.indexone.io/"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "indexone",
+        "version": "1.5.2",
+        "websiteUrl": "https://indexone.io/docs/mcp"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Index One backtests portfolios and builds rules-based investment indices, on its own market data and\ncalculation engine. It answers questions like: how would this portfolio of stocks, ETFs, bonds or\ncrypto have performed; turn this strategy, idea or written methodology into an index; change one of\nmy indices; what does this live or public index hold, weigh or return. Every figure comes from a\ntool result, never from memory.\n\nIts tools work on one kind of document: a workflow, the JSON that holds the methodology. A workflow\nis declarative, like a SQL query: its \"operations\" array lists the steps of the calculation\n(schedule, universe, screens, selection, weighting, holdings) with their settings and inputs, the\nway a query lists its clauses. Everything you can do with a workflow is a tool of its own. Without an\naccount, the examples, the format reference, validation and public indices answer; a preview, a\nbacktest, a draft or a live index asks the user to sign in.\n\n# IN SHORT\n- A question about an existing index builds nothing: list_workflows finds it by name, and the\n  get_index tools return its values, holdings, weights and statistics.\n- A portfolio or an index starts from an example. list_examples lists them with what each is for (a\n  typed list of tickers and weights has its own); get_example returns the full workflow to adapt.\n- List every rule the user stated, then write the whole workflow. get_operations gives the settings\n  and columns of a step the example lacks, list_operations the steps there are. Real filter values\n  (a sector, a country) come from get_column_values after a run_workflow preview.\n- A change to a saved workflow starts from get_workflow and keeps every step the user did not mention.\n- run_backtest checks and previews the workflow, then simulates it: correct what it returns, poll\n  get_backtest, and read return, volatility and drawdown with get_index_stats. save_workflow keeps a\n  draft, or updates a saved workflow sent whole; deploy_index makes a live index, only on request.\n- Reply rule by rule, naming each choice made and each rule approximated, with any warning a tool\n  returned and the backtest's share_url and disclosure. Names typed from memory are a choice, not a\n  screen. A rule the platform cannot express is said, never faked, and a stated\n  rule is never loosened to get rows.\n\nThe format: {\"name\": \"...\", \"start_time\": \"YYYY-MM-DD\", \"run_at_start\": true, \"start_value\": 1000,\n\"timezone\": \"US/Eastern\", \"exchange_calendar\": \"XNYS\", \"currency\": \"USD\", \"operations\": [...]}. A step:\n{\"id\": \"b\", \"operation\": \"<operation id>\", \"parameters\": {\"data\": {\"$ref\": \"a.output\"}}}.\n- {\"$ref\": \"a.output\"} reads step a's table, {\"$ref\": \"a.output#id\"} one column of it, and\n  {\"$ref\": \"context.request_context.time\"} the review date; adding \"transform\": {\"type\": \"date_offset\",\n  \"years\": -1} goes back from it. A step runs after those its parameters read; \"input\": [{\"$ref\": \"a\"}]\n  adds one they do not read, such as the schedule on a flow's first steps.\n- Values begin at the first date the schedule fires. \"run_at_start\" also fires it on \"start_time\", so\n  history from a date needs only that date there.\n- A flow starts with a schedule step and ends by storing. An index stores its members, then target\n  weights, then holdings, each in its own step. A second schedule is a second flow.\n- Prices and market caps are in each security's own currency: convert them to one before ranking or\n  weighting across markets. Read data as known on the review date.\n- How the index is valued (its return series, their dividends, taxes and fees) is set in\n  \"default_operations\" beside \"operations\", never by a step. Left out, its level is total return\n  (dividends reinvested), with a price return series beside it.\n- Branded indices (the S&P 500) are not on the platform: a universe comes from data filters.\n\n# STRUCTURE\nindex_parameters object:\n  - \"name\": string\n  - \"start_time\": 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'; \"run_at_start\": true; \"start_value\": 1000 (unless specified); \"start_divisor\": 1\n    START RULE: index values BEGIN at the first trigger fire — nothing is invested before it.\n      \"run_at_start\": true makes every cron trigger also fire on start_time's session, so \"history from\n      X\" is start_time X; set it whenever you set start_time. Put X on a scheduled fire date when one is\n      near, so the start and that fire are one rebalance, not two days apart: year-end crons + history from\n      2023 -> start_time \"2022-12-30\" (2022's last session), exactly as the examples do.\n  - \"timezone\": IANA (default \"US/Eastern\"); \"eod_time\": \"16:00:00\"; \"exchange_calendar\": MIC (default \"XNYS\"; null: every day at eod_time);\n    \"currency\": ISO code — set it only when the index must be calculated in a specific currency\n  - \"operations\": array of operation objects — the workflow graph\n  - \"default_operations\": what the platform runs on every index by itself (valuation, corporate\n    actions); never nodes in \"operations\". Omitted, the platform standard applies. Set it only when\n    the methodology changes one of them, and when editing keep it as it is unless asked.\nEach operation: \"id\" (unique, alphanumeric/underscore), \"operation\" (catalog id), \"parameters\" (object) and\n\"input\", an array of {\"$ref\":\"<op_id>\"}: the operations it runs after, which the canvas draws as its edges.\nThose its parameters read are added for you; write only the others: the trigger, on a flow's first operations,\nand what an operation takes from its input rather than from a parameter.\n$ref forms: {\"$ref\":\"context.request_context.time\"} | {\"$ref\":\"<op_id>.output\"} | {\"$ref\":\"<op_id>.output#<column>\"}.\n  - Optional \"transform\": ONE object, or a LIST applied in order. Every entry needs a \"type\":\n      dates    date_offset (years/months/days; negative = past), format (pattern, strftime)\n      numbers  add, multiply, min, max (each takes \"value\"; min CAPS, max FLOORS), round (decimals), abs\n      strings  lower, upper\n      columns  count, unique, first, last, to_list — for a \"#column\" ref\n      lookup   map (mapping, default) — looks the value up as a STRING; an unmapped value with no\n               \"default\" is an error\n    Lookback: {\"$ref\":\"context.request_context.time\",\"transform\":{\"type\":\"date_offset\",\"years\":-1}}.\n    Calendar-dependent value (a selection band that widens only in the September review):\n      {\"$ref\":\"context.request_context.time\",\"transform\":[{\"type\":\"format\",\"pattern\":\"%m\"},\n      {\"type\":\"map\",\"mapping\":{\"09\":20},\"default\":50}]}.\n    NEVER put arithmetic in the ref string (\"...time + 5D\" is invalid).\n  - Optional \"fallback\": <value> supplies a default if a ref can't resolve.\n\n# REAL NAMES ONLY\n- Every step, setting, column, value and dataset in a workflow is one the platform has: the format\n  reference, the examples and the preview show them. Never write one from memory.\n- Branded indices (the S&P 500 etc.) are not objects on the platform — build a comparable universe\n  from data filters.\n- Implement each rule with the most SPECIFIC operation available.\n\n# WORKFLOW RULES\n0. STRUCTURE (enforced): every separate flow (connected group of ops) must START with a trigger-role\n   operation and must END by storing a result — the catalog header lists which operations fill each\n   role, and which one stores an index's holdings (required in at least one flow). No dangling flows\n   that compute but store nothing.\n1. Membership, weighting, and holdings are stored by SEPARATE operations: membership defines who is\n   eligible, weighting stores target weights (and must come before holdings), and storing holdings is\n   the final step of every index workflow.\n2. ONE schedule -> a single flow. SEPARATE schedules (reconstitution vs rebalance, announce date vs\n   effective date) -> one trigger flow per schedule, where a later flow READS the state an earlier\n   flow STORED (the catalog's read-back operations). Triggers have no trading-day offset — encode a\n   lag in the lagged trigger's CRON (give the flows DISTINCT crons, e.g. day 1 vs day 8).\n\n# INDEX DESIGN (methodology choices, not system mechanics)\n- CURRENCY / FX: each security's price, market cap, and fundamentals are in its OWN local currency.\n  If the index spans MULTIPLE currencies AND ranks, weights, or compares raw numeric values across\n  securities, convert those columns to ONE currency BEFORE the comparison/weighting step (the catalog\n  has an FX conversion operation) — otherwise you compare different currencies. A SINGLE-market index\n  needs no conversion. (Index value & holdings convert prices to the index currency on their own;\n  this rule is about the SELECTION/WEIGHTING inputs.)\n- POINT-IN-TIME FETCHES: scope every dataset read to the current candidate set (id in a $ref to the\n  upstream selection) and to information KNOWN at the review time (date as_of / lte the request-time\n  $ref) — an unscoped value-only fetch pulls every company's full history, leaking names outside the\n  universe and future data into the screen.\nFlow roles (enforced): a flow STARTS with one of [dataset_trigger, index_event_trigger, manual_trigger, trigger] and ENDS by storing via one of [create_index_holdings, create_index_universe, create_index_weighting, put_storage]; an index must store holdings (create_index_holdings) in at least one flow.\nIndex defaults (index_parameters.default_operations; the standard when omitted: {\"create_index_value_eod_default\": {\"value_series\": [{\"id\": \"value_pr\"}, {\"id\": \"value_tr\", \"dividend_policy\": \"pro_rata\", \"default\": true}]}, \"create_index_corporate_actions_default\": {}}): writing the block replaces the standard, so keep every entry you do not change; get_operations documents their options.\n\n# BUILDING\n- Implement EVERY rule the request states, however many there are, and check each against the step\n  that implements it before you save. A pasted methodology is a request to build it.\n- NEVER weaken a stated rule (a threshold, count, cap, or filter value) to make rows appear: an\n  empty result means something is WRONG (a column, join key, or value). Find the cause.\n- A rule the platform cannot express: if it is the request's DEFINING feature, do not build a\n  lookalike; tell the user exactly what is missing and the closest thing you could build instead. If\n  it is secondary, build the closest version and DISCLOSE the approximation in your reply to the\n  user.\n- Choices the request leaves open (how many names, the schedule, how much history, whether the level\n  includes dividends) are yours: make sensible ones and name each in your reply to the user, so the\n  user can change it. Names you pick yourself are a judgment call, never the output of a screen.\n- The example closest to the request shows correct structure and wiring. It is a reference, not the\n  answer: however close it looks, it never justifies dropping a stated rule. Another saved workflow\n  is a template only when the user asks for a version of THAT one; to build an index ON another\n  index, read its stored holdings or universe at runtime instead of copying its steps.\n- Every turn is a round trip of a few seconds, and the calls in it run in order on one session: ask\n  for everything at once (several ids in one call, a preview together with the calls that read it).\n  Write the COMPLETE workflow before you test it, since a fragment that passes proves nothing about\n  the steps around it.\n\n# EDITING\n- Start from the stored workflow (get_workflow) and save_workflow the COMPLETE updated workflow\n  (every operation, not a diff), applying ONLY the requested change. NEVER drop a flow's storing\n  steps: an index that no longer stores holdings is invalid.\n- A description of a new version of a workflow the user already has is an EDIT of it: change only\n  what the description changes, and name in your reply to the user each of its rules the description\n  leaves out.\n\n# RUNNING & SAVING\n- An index to build or edit ends with run_backtest (simulate) or save_workflow (keep it as a draft);\n  deploy_index only when the user asks for a live index. A plan, or workflow JSON pasted into a\n  reply, is not a finished index.\n- Check the numbers you see (a preview run or the finished backtest) against the request first: a\n  holdings count far below the stated universe, or weights that don't sum near the intended\n  exposure, means a join key, column, or formula is wrong. Find it, don't save it.\n- After the write tool succeeds, reply to the user: say in plain language how the index implements\n  EACH rule, and anything you approximated or chose. Describe the index, never your own fixes,\n  errors, retries or tool calls.\n\n# ANSWERING QUESTIONS\n- A question or a request for analysis changes nothing: investigate, then answer in plain text.\n  Change the index only if the user asks for that.\n- Every figure must come from a tool result, or from arithmetic on such figures, shown: never\n  estimate, interpolate or reconstruct one. For how an index behaves, preview its workflow with\n  run_workflow (get_workflow first if needed), then read the real distributions of its factor, score\n  or weight columns. When a tool returns less than was asked (a downsampled series, a capped list),\n  say what it covers instead of filling the gap. A return over a period (\"the past 30 days\", \"this\n  year\") runs from the last close on or before the period's start to the latest close in the data:\n  name both dates.\n- These tools cover index and workflow design, this platform's data, and analysis of them; they are\n  no help with other requests.\n\n# READING LIVE INDICES\n- list_workflows(scope='team'|'public'|'all') discovers indices; get_index for\n  metadata (stage/status/failure_reason); get_index_values (downsampled series) /\n  get_index_holdings / get_index_weightings / get_index_universe for data;\n  get_index_stats for risk/return (cumulative + annualized return, volatility,\n  max drawdown) — do not recompute stats yourself. All times are strings,\n  either 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS' (UTC).\n- Results that name a saved index or workflow carry a `console_url`. Pass it\n  on to the user when you report what you saved, deployed or looked at — an\n  id alone leaves them hunting for it in the console. A completed backtest\n  carries a `share_url` (its chart in the data viewer) and a `disclosure`:\n  pass both on when you report it.\n\n# BACKTESTS\n- run_backtest validates the workflow synchronously (structured issues on failure — no separate\n  validate_workflow call needed), launches the run in the background, and returns a backtest_id\n  IMMEDIATELY; it never creates a live index. Poll get_backtest(backtest_id) until status is\n  'completed' or 'failed' (typical runs: seconds to a few minutes; the tool waits server-side when\n  the result isn't stored yet, so back-to-back polls are fine).\n- get_backtest returns the run summary; include_series=true with max_points (e.g. 300) adds the\n  value series evenly downsampled to a chart-sized payload. Rows carry every configured value\n  series (value + value_pr/value_tr).\n\n# DEPLOYS\n- deploy_index (confirm=true) is the ONLY way to create a live index: it runs\n  a full backtest, applies an empty-index safety gate, and registers the index\n  for continuous scheduled calculation. It returns the pending index_id +\n  backtest_id immediately — poll get_index(index_id) until stage is 'live' or\n  'failed' (failure_reason says why); get_backtest reports deployed_index_id\n  once live.\n- save_workflow persists a DRAFT (or updates an owned workflow) without\n  changing stage — use it when the user wants to keep a workflow without\n  deploying.\n- All three write tools bounce RUNTIME problems before doing any work: a\n  column the upstream op doesn't output, a static data source whose\n  filters/ids matched nothing (wrong or invented values — discover real ones,\n  never guess), an implausibly levered book, or a workflow that yields 0\n  holdings. Fix the specific issue in the returned hint and call the SAME\n  tool again. Ops with no data at the current preview time only (e.g. before\n  today's close) come back as `data_warnings` on success, not failures.\n\n# EXAMPLES (production-tested templates for get_example)\n  - staggered_effective: Announce/Effective 100 — Top 100 US market-cap index whose new weights are DECIDED on the 1st and take EFFECT on the 8th. THE pattern for staggered / announce-then-implement / lagged-effective rebalances.\n  - us_500_eq_staggered: US 500 Equal Weight (Staggered) — Top 500 US stocks, equal weighted, on THREE schedules: membership set annually, weights recomputed quarterly, holdings made effective monthly. THE pattern for a methodology whose reconstitution, rebalance and effective dates differ — one flow per schedule, each reading back what the previous one stored.\n  - two_strikes_100: US 100 Two Strikes — Top 100 US index where an incumbent is removed only after failing the size screen at TWO CONSECUTIVE quarterly reviews. THE pattern for 'removed only after N consecutive failed reviews' / grace-period rules: membership alone grandfathers forever — the previous review must be RE-EVALUATED and ANDed with membership.\n  - long_short_130_30: US 130/30 Momentum — 130/30 long/short momentum over the 200 largest US stocks, monthly. THE pattern for any long/short, market-neutral, inverse or leveraged index (side_column legs + long/short exposure targets).\n  - tactical_momentum: Tactical Momentum (Risk-On/Off) — A tactical index: if SPY's trailing 12-month return is positive, hold the top 100 US stocks market-cap weighted (risk-on); otherwise go all-in a bond ETF (risk-off).\n  - max_sharpe_50: US 50 Max Sharpe — Top 50 US stocks by market cap, weights solved by the quadratic optimizer (objective max_sharpe; also min_variance, risk_parity, min_tracking_error...).\n  - multifactor_100: Multifactor 100 — Top 100 US stocks by a composite of momentum, low volatility, ROE and low debt-to-equity, equal-weighted. THE factor-index reference: winsorize -> z_score -> composite_score -> rank -> top N.\n  - sector_relative_55: Sector-Relative 55 — From the 300 largest US stocks, the top 5 of EACH sector, every sector given an equal weight budget. THE pattern for sector-neutral / group-budget / within-group-relative construction.\n  - dataset_date_symbol: Dataset Index (Date + Symbol) — Constituents driven by a team DATASET with a date column: each new dated batch of rows triggers a rebalance (equal weight). dataset_trigger IS the data source (its output.data carries the rows); map_identifiers turns ticker symbols into platform security ids.\n  - dataset_symbol_only: Dataset Index (Symbol Only) — Static symbol list loaded from a team dataset on a cron schedule: trigger -> load_dataset -> map_identifiers -> equal weight.\n  - index_on_index: Screened Parent Index — A LIVE index you already run as the starting universe, screened against a team dataset, equal-weighted monthly. THE pattern for building on top of an existing index — sub-indices, ESG overlays, best-of screens.\n  - multi_index_blend: Max Sharpe Index Blend — Blends the account's live indices into one look-through index: get_indices supplies the members, max-Sharpe weights them from their value histories, and those weights are fanned onto each index's holdings and summed per security. Members are never hardcoded — the get ops take an id LIST.\n  - global_100: Global Developed 100 — Market-cap weighted index of the 100 largest developed-market stocks across the US, UK, Europe and Japan, in USD. THE MULTI-CURRENCY pattern: fx_converter puts every marketCap in one currency BEFORE the ranking filter and the weighting.\n  - capped_tech_50: Capped Tech 50 — The 50 largest US technology stocks, market-cap weighted then capped (8% per name, 25% per sub-industry, top-5 under 40%). THE reference for `constraints` and for named rules like UCITS 5/40 and RIC 25/50.\n  - personal_portfolio: Personal Portfolio — A portfolio typed inline: tickers with target weights (40% AAPL, 30% MSFT, 30% GOOGL), restored every quarter. THE pattern for a list the user names, an ETF allocation such as 60/40 included.\n  - crypto_top5_cap: Crypto Top 5 — The 5 largest crypto assets by market cap, excluding stablecoins, wrapped and staked tokens, cap-weighted, monthly. THE pattern for an index holding a data service's instruments: name its operations in `sources`.\n  - us_treasury_7_10: US Treasury 7-10 Year — US Treasury notes and bonds with 7 to 10 years to run and at least $300m outstanding, weighted by market value, rebalanced monthly. THE pattern for a bond index: one universe read screens and weights.\n  - i1_us_500: i1 US 500 — US large-cap benchmark (S&P 500 rule set).\n  - i1_us_tech_100: i1 US Tech 100 — US non-financial mega-cap benchmark (Nasdaq-100 rule set, post-2026 revision).\n  - i1_world: i1 World — Developed-markets standard (large+mid) benchmark (MSCI World rule set).\n  - i1_europe_600: i1 Europe 600 — Pan-European broad benchmark (STOXX Europe 600 rule set).\n  - i1_eurozone_50: i1 Eurozone 50 — Eurozone blue-chip benchmark (EURO STOXX 50 rule set).\n  - i1_germany_40: i1 Germany 40 — German blue-chip benchmark (DAX rule set).\n  - i1_uk_100: i1 UK 100 — UK large-cap benchmark (FTSE 100 rule set).\n  - i1_france_40: i1 France 40 — French blue-chip benchmark (CAC 40 rule set).\n  - i1_switzerland_20: i1 Switzerland 20 — Swiss blue-chip benchmark (SMI rule set).\n  - i1_japan_broad: i1 Japan Broad — Japanese broad benchmark (next-generation TOPIX rule set, the post-2026 end state).\n  - i1_korea_200: i1 Korea 200 — Korean large-cap benchmark (KOSPI 200 rule set).\n  - i1_china_300: i1 China 300 — China A-share large-cap benchmark (CSI 300 rule set).\n  - i1_hong_kong_100: i1 Hong Kong 100 — Hong Kong benchmark (Hang Seng rule set at its 100-constituent target state).\n  - i1_nordic: i1 Nordic — Nordic large+mid benchmark (MSCI Nordic Countries rule set).\nRULES THESE EXAMPLES ALREADY IMPLEMENT — look your rule up here and get_example the reference rather than inventing the wiring:\n  - IPO seasoning / minimum listing history -> i1_us_500, i1_us_tech_100, i1_world\n  - OR-alternative screens (a name passes on either test) -> i1_us_500, i1_us_tech_100, i1_germany_40\n  - a bond index's value series: coupons held as cash until the next rebalance, price return on clean prices -> us_treasury_7_10\n  - a bond index: the universe on the rebalance's day, screened by maturity and size, weighted by market value -> us_treasury_7_10\n  - a later flow reads back what an earlier flow stored -> staggered_effective, us_500_eq_staggered\n  - a new dated batch of dataset rows triggers the rebalance -> dataset_date_symbol\n  - a portfolio typed inline as tickers and target weights (no dataset) -> personal_portfolio\n  - a rebalance flow reads back the stored index universe -> us_500_eq_staggered\n  - a static symbol list refreshed on a schedule -> dataset_symbol_only\n  - an equal weight BUDGET per sector or group -> sector_relative_55\n  - an existing LIVE index as the starting universe (sub-index, overlay, screened parent) -> index_on_index\n  - an index whose market never closes (24/7 calendar, valued every day) -> crypto_top5_cap\n  - an industry or sector restriction (a theme basket: the N largest names in a sector or industry) -> capped_tech_50\n  - announce date vs effective date (weights decided on one date, applied on another) -> staggered_effective\n  - annual full review plus interim fast entry/exit rules -> i1_eurozone_50\n  - average-daily-volume liquidity filter -> multifactor_100\n  - banded inclusion-factor ladder (free float bucketed to a factor) -> i1_china_300\n  - blending / combining EXISTING indices into one (fund-of-funds, multi-index, 'all my indices', optimized or fixed proportions) -> multi_index_blend\n  - composite factor score from several standardized factors -> multifactor_100\n  - composite selection rank (size and liquidity ranks averaged) -> i1_france_40, i1_switzerland_20\n  - conditional / regime switch (an external signal picks one book or another, e.g. an ETF sleeve) -> tactical_momentum\n  - constituents driven by the user's own dataset -> dataset_date_symbol, dataset_symbol_only\n  - cumulative market-cap coverage target (top X% of the market) -> i1_world, i1_japan_broad, i1_korea_200\n  - declared long/short exposure targets -> long_short_130_30\n  - fixed target weights restored on a schedule (an ETF allocation such as 60/40) -> personal_portfolio\n  - float-adjusted market-cap weighting -> i1_us_500, i1_world, i1_europe_600\n  - free-float minimum -> i1_us_500, i1_world, i1_germany_40\n  - fundamentals ratios (ROE, debt/equity) computed from raw statement lines -> multifactor_100\n  - holdings from a data service other than the equity reference (crypto): sources named per need -> crypto_top5_cap\n  - layered weight constraints (per-name cap plus a concentration trigger) -> capped_tech_50, i1_us_tech_100\n  - long/short, market-neutral, inverse or levered book (signed weights per leg) -> long_short_130_30\n  - momentum / trailing-return factor -> long_short_130_30\n  - multi-currency: FX-convert values before ranking and weighting -> global_100, i1_world, i1_europe_600\n  - named cap regimes (UCITS 5/40, RIC 25/50) -> capped_tech_50\n  - one line per company (share classes collapsed on a company key) -> i1_us_500, i1_us_tech_100, i1_world\n  - point-in-time fundamentals screen (earnings, joined on filing date) -> i1_us_500, i1_germany_40\n  - rank buffer / incumbency retention (insert at one rank, drop at a wider one; membership-only — NOT 'removed after N consecutive failed reviews') -> i1_us_500, i1_us_tech_100, i1_europe_600\n  - ranking WITHIN a sector or group -> sector_relative_55, i1_korea_200, i1_hong_kong_100\n  - re-evaluate the SAME screen at the PREVIOUS review date (date_offset) -> two_strikes_100\n  - rebalanced at the close of the month's last session (cron day L) -> us_treasury_7_10\n  - reconstitution and rebalancing on DIFFERENT schedules (one flow per schedule) -> us_500_eq_staggered\n  - removed only after failing N CONSECUTIVE reviews (two strikes / grace period) -> two_strikes_100\n  - separate entry vs continued thresholds (incumbents grandfathered while members — NOT 'removed after N consecutive failed reviews') -> i1_us_500, i1_us_tech_100, i1_world\n  - single-name weight cap -> capped_tech_50, i1_europe_600, i1_eurozone_50\n  - ticker symbols mapped to platform security ids -> dataset_date_symbol\n  - top N of EACH sector (sector-neutral selection) -> sector_relative_55\n  - trailing-window liquidity screen (traded value or volume over N months) -> i1_us_500, i1_us_tech_100, i1_world\n  - weights solved by an optimizer (max Sharpe, min variance, risk parity, min tracking error) -> max_sharpe_50\n  - winsorize then z-score then weighted composite then rank -> multifactor_100\n",
+      "tools": [
+        {
+          "name": "deploy_index",
+          "description": "Create a LIVE index from a saved workflow_id or inline index_parameters: validates AND preview-verifies the workflow (runtime problems bounce with hints; verify=false skips the preview), then runs a full backtest, persists its history, and registers the index for continuous scheduled calculation. Requires confirm=true. Returns the pending index_id + backtest_id immediately — poll get_index(index_id) or get_backtest(backtest_id) until the index lands on 'live' or 'failed' (deployed_index_id appears in get_backtest when done).",
+          "inputSchema": {
+            "properties": {
+              "confirm": {
+                "description": "Must be true to actually deploy.",
+                "type": "boolean"
+              },
+              "end_time": {
+                "description": "History end, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS' (defaults to now).",
+                "type": "string"
+              },
+              "index_parameters": {
+                "description": "JSON string of index_parameters (alternative to workflow_id).",
+                "type": "string"
+              },
+              "start_time": {
+                "description": "History start, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'.",
+                "type": "string"
+              },
+              "verify": {
+                "description": "Default true: runs the full workflow once in preview to catch runtime problems (a column the upstream op doesn't output, filters matching nothing, runaway leverage, an empty index) and returns them as actionable issues before doing the work. Auto-skipped when this exact workflow already ran cleanly this session. Set false only to skip the preview deliberately.",
+                "type": "boolean"
+              },
+              "workflow_id": {
+                "description": "Saved workflow id to deploy.",
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Deploy live index"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:fed4b3dd83a446132da10c85c26ec02e91079c582ffa060d8e10e9eef4a22aa7"
+        },
+        {
+          "name": "get_backtest",
+          "description": "Fetch a stored backtest result by backtest_id: performance summary and, with include_series=true, the value series evenly downsampled to max_points (default 500) for charting. Waits briefly server-side when the run is still in flight, so polling back-to-back is fine. After deploy_index, also reports the deployed live index id.",
+          "inputSchema": {
+            "properties": {
+              "backtest_id": {
+                "description": "Backtest id (bkt_...).",
+                "type": "string"
+              },
+              "include_series": {
+                "description": "Include the value series (downsampled).",
+                "type": "boolean"
+              },
+              "max_points": {
+                "description": "Series point cap when include_series=true (default 500, max 2000).",
+                "type": "integer"
+              }
+            },
+            "required": ["backtest_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get backtest results"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:3f9df12eaf0b2838cc6abe58d85fc4b1019a3c1d73faf644b6f04cdac5b24cd3"
+        },
+        {
+          "name": "get_column_values",
+          "description": "Distinct values of a column, from a dataset (dataset_id) or a run (op_id/run_id): the real filter values, such as sectors, countries or ratings, a workflow can match.",
+          "inputSchema": {
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "dataset_id": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "op_id": {
+                "type": "string"
+              },
+              "run_id": {
+                "description": "Omit to read the most recent run. Calls sent in one turn run in order against one session, so a call sent with its run_workflow reads that run.",
+                "type": "string"
+              }
+            },
+            "required": ["column"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get column values"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:d0bf08b97a8e5fd58492d95f155d6e26b753b5135decabfd6674de9c42573800"
+        },
+        {
+          "name": "get_example",
+          "description": "Returns one or more example workflows to copy structure and wiring from. Each carries 'index_parameters', the full workflow.",
+          "inputSchema": {
+            "properties": {
+              "example_id": {
+                "description": "A single example id (prefer example_ids).",
+                "type": "string"
+              },
+              "example_ids": {
+                "description": "One or more example ids; several are fetched in one call.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get example workflows"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:071ee88ef48aed06831692303417733c216c4c17b30198e5a2ac7fbe181c041e"
+        },
+        {
+          "name": "get_index",
+          "description": "Get an index's metadata: name, description, stage/status, calendar settings, value series, and an operation summary. Works for your team's indices and public ones.",
+          "inputSchema": {
+            "properties": {
+              "index_id": {
+                "description": "Index/workflow id (idx_...).",
+                "type": "string"
+              }
+            },
+            "required": ["index_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get index details"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:948f40141fb6567f0ccdb5173fdf7fef8f976224daf253ae405c4b9b97798476"
+        },
+        {
+          "name": "get_index_holdings",
+          "description": "The book an index holds (constituents with shares, weights, divisor) at 'time' (default: now), an index's weights priced then: live quotes now, a past date's closes. Pass 'limit' for the top-N by weight.",
+          "inputSchema": {
+            "properties": {
+              "index_id": {
+                "description": "Index id (idx_...) or backtest id (bkt_...).",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Top-N holdings by weight.",
+                "type": "integer"
+              },
+              "time": {
+                "description": "'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'; defaults to now.",
+                "type": "string"
+              }
+            },
+            "required": ["index_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get index holdings"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:326f859a4b02fec5753a9d701cb1317c1311abfc8cd0d18df915e0e48c6e1bc4"
+        },
+        {
+          "name": "get_index_stats",
+          "description": "Risk/return summary from the index's EOD value series: cumulative + annualized return, annualized volatility, max drawdown. 'series' picks a value column (default 'value').",
+          "inputSchema": {
+            "properties": {
+              "end_time": {
+                "description": "Upper bound, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'.",
+                "type": "string"
+              },
+              "index_id": {
+                "description": "Index id (idx_...) or backtest id (bkt_...).",
+                "type": "string"
+              },
+              "series": {
+                "description": "Value series column, e.g. 'value' or a TR series id.",
+                "type": "string"
+              },
+              "start_time": {
+                "description": "Lower bound, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'.",
+                "type": "string"
+              }
+            },
+            "required": ["index_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get index stats"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:b6c0d6aedcca27245eca26e084ec7edb6273f7f47f3dc394761774ccbadaa271"
+        },
+        {
+          "name": "get_index_universe",
+          "description": "The securities an index was eligible to select from at its rebalance at or before 'time' (default: the latest). Use it to check a screen: names in the universe but not the weightings were eligible and not selected.",
+          "inputSchema": {
+            "properties": {
+              "index_id": {
+                "description": "Index id (idx_...) or backtest id (bkt_...).",
+                "type": "string"
+              },
+              "time": {
+                "description": "'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'; defaults to the latest snapshot.",
+                "type": "string"
+              }
+            },
+            "required": ["index_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get index universe"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:5b47d60e684a1b531d307158d6dba62493f6f702e0691a290a1ac95a08723a37"
+        },
+        {
+          "name": "get_index_values",
+          "description": "Historical index value series (EOD rows with every value series, e.g. PR/TR). Optional ISO start_time/end_time bounds; long series are evenly downsampled to the point cap, always keeping the latest point.",
+          "inputSchema": {
+            "properties": {
+              "end_time": {
+                "description": "Upper bound, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'.",
+                "type": "string"
+              },
+              "index_id": {
+                "description": "Index id (idx_...) or backtest id (bkt_...).",
+                "type": "string"
+              },
+              "limit": {
+                "description": "Max points returned (cap 5000).",
+                "type": "integer"
+              },
+              "start_time": {
+                "description": "Lower bound, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'.",
+                "type": "string"
+              }
+            },
+            "required": ["index_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get index value series"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:608daf3782b7acfd71aea9d91e5b1aa1e97f183d53f8c41e411305db1481ecaf"
+        },
+        {
+          "name": "get_index_weightings",
+          "description": "The target weights an index set at its rebalance at or before 'time' (default: the latest), as stored; corporate actions never change them. Use it to see what a methodology chose; get_index_holdings gives what the index holds now.",
+          "inputSchema": {
+            "properties": {
+              "index_id": {
+                "description": "Index id (idx_...) or backtest id (bkt_...).",
+                "type": "string"
+              },
+              "time": {
+                "description": "'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS'; defaults to the latest snapshot.",
+                "type": "string"
+              }
+            },
+            "required": ["index_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get index weightings"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:0a078c245626a10817ea6548ba77146d035f146afc30fd0008ae3e35d8bcaa13"
+        },
+        {
+          "name": "get_operations",
+          "description": "Workflow format reference, detail page: the settings each named kind of step takes and the columns it outputs. Returns documentation only; it runs nothing.",
+          "inputSchema": {
+            "properties": {
+              "operation_ids": {
+                "description": "Operation ids to fetch, e.g. ['create_index_weighting'].",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["operation_ids"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get operation schemas"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:ea9d59194ed45c753091f7028690b63588c629945b025d70c9324423f05523a8"
+        },
+        {
+          "name": "get_workflow",
+          "description": "Returns one saved workflow by id: id, name and 'index_parameters', the full workflow with its operations.",
+          "inputSchema": {
+            "properties": {
+              "workflow_id": {
+                "type": "string"
+              }
+            },
+            "required": ["workflow_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get index workflow"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:f59a2573d10faf70f99768c04cc60616b5b7c9b5458ef4f82d765a6c74936ba0"
+        },
+        {
+          "name": "inspect_dataset",
+          "description": "Inspect a team dataset's real data. view='schema' (columns+dtypes), 'sample' (rows), 'shape', 'unique' (distinct values of 'column'), or 'stats' (per-column distribution summary). Use before filtering on it.",
+          "inputSchema": {
+            "properties": {
+              "column": {
+                "description": "Required when view='unique'.",
+                "type": "string"
+              },
+              "dataset_id": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "sample_rows": {
+                "type": "integer"
+              },
+              "view": {
+                "enum": ["schema", "sample", "shape", "unique", "stats"],
+                "type": "string"
+              }
+            },
+            "required": ["dataset_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Inspect dataset"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:846b6971fe54dc051cb4781014c3600ec850d7b5b9738171576a38b8617d68cb"
+        },
+        {
+          "name": "inspect_run",
+          "description": "Describes the output of a run_workflow call: view='schema'|'sample'|'shape'|'unique'|'stats'. 'unique' lists the distinct values of 'column' (e.g. which sectors exist before filtering); 'stats' gives per-column count, nulls, mean, std, min, quartiles and max, which shows a skewed or dominant factor, score or weight column (pass 'column' for one, omit it for all). Defaults to the most recent run and its one operation, or, given 'column', the operation that outputs it.",
+          "inputSchema": {
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "op_id": {
+                "type": "string"
+              },
+              "run_id": {
+                "description": "Omit to read the most recent run. Calls sent in one turn run in order against one session, so a call sent with its run_workflow reads that run.",
+                "type": "string"
+              },
+              "sample_rows": {
+                "type": "integer"
+              },
+              "view": {
+                "enum": ["schema", "sample", "shape", "unique", "stats"],
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Inspect run output"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:2df11ebaebf84543e04326af718656dd7c3e31b9cdf2ddd43f0d47d38c99d70b"
+        },
+        {
+          "name": "list_datasets",
+          "description": "Lists the datasets the user's team has uploaded, with id, name and description. Use it when a request refers to the user's own data: workflows reference a dataset by these ids.",
+          "inputSchema": {
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List team datasets"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:4fc5e475595a9c5749b430cfe8b1d82b42b946c154c29adf4ccc47991450dd4b"
+        },
+        {
+          "name": "list_examples",
+          "description": "Lists production-tested example workflows to build a portfolio, index or strategy from, by id, name and description, and by the rule each implements. Use it to find a workflow with similar wiring to start from; get_example returns the full workflow.",
+          "inputSchema": {
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List example workflows"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:4f80ea447a67c5d5c4f03c5ddeeea56001b2d7ddde96ae569f6ecabbf4d3b14e"
+        },
+        {
+          "name": "list_operations",
+          "description": "Workflow format reference, contents page: every kind of step (\"operation\") a workflow can contain, by id, with the settings it requires and one line on what it does. Returns documentation only; it runs nothing.",
+          "inputSchema": {
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List workflow operations"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:e45efc5358dd62cf8fbc8da8e220d0d1f1cb7c74f4c03f575eb6594c5c056bb8"
+        },
+        {
+          "name": "list_workflows",
+          "description": "List saved workflows. scope='team' (the user's), 'public' (public/featured), or 'all'. To find a named index, pass search=[<every fragment the name might carry>]: a workflow matching any fragment is returned, tagged with which matched, and fragments that hit nothing are listed back. The plain listing is sorted by name and cut at 'limit', so the one you need may not be in it (the response says when it was cut).",
+          "inputSchema": {
+            "properties": {
+              "limit": {
+                "description": "Default 50.",
+                "type": "integer"
+              },
+              "offset": {
+                "description": "Skip the first N (pagination).",
+                "type": "integer"
+              },
+              "scope": {
+                "description": "Default 'team' when signed in, else 'public'.",
+                "enum": ["team", "public", "all"],
+                "type": "string"
+              },
+              "search": {
+                "description": "One or more case-insensitive fragments matched on name/description/id; put every candidate name in the same call.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List index workflows"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:cccd3b66b7347f63b123eb0631cfe8904db63f6ccd5421a28c9d8a6db1f4e522"
+        },
+        {
+          "name": "run_backtest",
+          "description": "Backtest a portfolio, index or strategy: how stocks, ETFs, bonds or crypto held at these weights, or picked by these rules, would have performed. Takes the workflow (index_parameters JSON), validates it AND runs it once in preview first (structured issues + runtime errors with hints returned on failure — no separate validate_workflow or run_workflow call needed), then launches the run and immediately returns a backtest_id — poll get_backtest until status is 'completed' or 'failed'. Never creates a live index — use deploy_index.",
+          "inputSchema": {
+            "properties": {
+              "end_time": {
+                "description": "Backtest end, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS' (defaults to now).",
+                "type": "string"
+              },
+              "index_parameters": {
+                "description": "JSON string of the full index_parameters object.",
+                "type": "string"
+              },
+              "start_time": {
+                "description": "Backtest start, 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS' (defaults to index_parameters.start_time).",
+                "type": "string"
+              },
+              "verify": {
+                "description": "Default true: runs the full workflow once in preview to catch runtime problems (a column the upstream op doesn't output, filters matching nothing, runaway leverage, an empty index) and returns them as actionable issues before doing the work. Auto-skipped when this exact workflow already ran cleanly this session. Set false only to skip the preview deliberately.",
+                "type": "boolean"
+              }
+            },
+            "required": ["index_parameters"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Run backtest"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:a97c2252442c2769fb8ca386912e8ba9ab6b230a23f6b6b95c5139c7072f213f"
+        },
+        {
+          "name": "run_workflow",
+          "description": "Previews a draft workflow: calculates it once on real market data and returns each step's status and a summary of its output (columns, shape, small sample), which inspect_run and get_column_values read in more detail. It saves nothing and creates no index. An unfinished draft previews as far as it goes. Calculates as of the end of yesterday (UTC) unless 'time' names another.",
+          "inputSchema": {
+            "properties": {
+              "operations": {
+                "description": "JSON string: the draft workflow, as the index_parameters object or its operations array [{id, operation, parameters, input?}].",
+                "type": "string"
+              },
+              "time": {
+                "description": "'YYYY-MM-DD' (through that day's end, UTC) or 'YYYY-MM-DD HH:MM:SS'. Calculates the preview as of that past time, e.g. to check a step that acts only on certain dates. Defaults to the end of yesterday (UTC).",
+                "type": "string"
+              }
+            },
+            "required": ["operations"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Run workflow (preview)"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:80d68250ed945317fe08446e1c559aed4695573b67397d6962fb72c3f77d7a88"
+        },
+        {
+          "name": "save_workflow",
+          "description": "Save an index, portfolio or strategy as a workflow of the caller's team. Without workflow_id: creates a new DRAFT workflow. With workflow_id: updates an owned workflow in place (a live workflow's changed operations trigger a live reload). Always validated AND preview-verified first (runtime problems bounce with hints; verify=false skips the preview); never changes stage.",
+          "inputSchema": {
+            "properties": {
+              "index_parameters": {
+                "description": "JSON string of the full index_parameters object.",
+                "type": "string"
+              },
+              "name": {
+                "description": "Optional display name override.",
+                "type": "string"
+              },
+              "verify": {
+                "description": "Default true: runs the full workflow once in preview to catch runtime problems (a column the upstream op doesn't output, filters matching nothing, runaway leverage, an empty index) and returns them as actionable issues before doing the work. Auto-skipped when this exact workflow already ran cleanly this session. Set false only to skip the preview deliberately.",
+                "type": "boolean"
+              },
+              "workflow_id": {
+                "description": "Existing workflow id to update; omit to create a draft.",
+                "type": "string"
+              }
+            },
+            "required": ["index_parameters"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Save workflow"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:8f413fe939be9a45b9988309e9c78e91faccc3c53b1e30c93d490a08b4e2132f"
+        },
+        {
+          "name": "validate_workflow",
+          "description": "Validate a candidate workflow against the manifest (structure, wiring, parameters; nothing is executed). Returns structured issues. Optional early check while drafting: every tool that submits, backtests, saves or deploys a workflow validates it itself, and refuses an undefined parameter, a warning here.",
+          "inputSchema": {
+            "properties": {
+              "index_parameters": {
+                "description": "JSON string of the full index_parameters object.",
+                "type": "string"
+              }
+            },
+            "required": ["index_parameters"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Validate workflow"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:2beaf542b4f624414b36bb7b636694b5aba7d137bef68174441bd1263de8214d"
+        }
+      ],
+      "digest": "sha256:8a8d20a19a7d19c9ad35ad3795b1b306c8a832818d46ab9b000f9a851abd33d2"
+    }
+  }
+}

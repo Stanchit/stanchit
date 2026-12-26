@@ -32,14 +32,25 @@
           "listChanged": false
         }
       },
+      "instructions": "L2WS provides 17 MCP tools over verified Binance spot and USD-M perpetual market microstructure (BTC/USDT, ETH/USDT, SOL/USDT across 42 streams), sandboxed spot L2 backtesting, 4-layer AI price levels, and public AI Trader exam/decision records.\n\nACCESS & AUTH (M01/M02):\n- Anonymous M01 read-only demo mode works immediately without a key on 7 public/delayed tools: get_contract_docs, get_frame_features, catalog_streams, get_schema (core), get_quality (public days), get_ai_levels (delayed), and get_ai_trader (24h delayed).\n- For SQL queries, strategy saving, backtesting, and live/paid access, authenticate via OAuth 2.1 PKCE (/.well-known/oauth-protected-resource) or a Bearer/X-API-Key from /account#mcp-tab.\n\nMARKET DATA SQL RULES:\n- Call catalog_streams() and get_schema(stream) before writing sql_query.\n- Always filter by virtual column `day`: WHERE day = 'YYYY-MM-DD' or WHERE day IN ('...'). `day BETWEEN` is NOT supported. On free plans use the demo hour day = '2026-08-18' (12:00-13:00 UTC).\n- Check get_quality(day) for Q-index, quality_state, book-rebuild, book_replay_caveat, and tape-vs-exchange checks; never hide gaps.\n\nBACKTEST WORKFLOW (Strategy Contract v1.2 — Spot Long-Only):\n1. Call get_contract_docs() and get_frame_features() BEFORE writing code (~125+ flat keys in `data`: 1m price, 15m TA, L2 order-book metrics like spread_pct/book_imbalance/cvd_local/squeeze_on, 1h/4h/1d trends, and strictly causal per-minute order-book quality flags: book_gap, book_stale, book_age_ms, book_quality_reason, book_valid_from).\n2. Prefer relative tp_pct / sl_pct (e.g. tp_pct=0.015, sl_pct=0.008) over raw custom_tp/custom_sl unless computing absolute prices. Simulator models spot long-only fills with 0.075% fee per side (0.15% round-trip) and 0.03% half-spread slippage, plus a 10-day indicator warmup.\n3. Always save_strategy(name, code) and verify lint.ok == true BEFORE calling run_backtest(). Use explicit symbols like ['SOL/USDT'], capital (default 1000), optional skip_gap_minutes (default False), and optional idempotency_key so retries never create duplicates or double-charge minutes.\n4. Runs execute asynchronously in a compute queue. Wait politely and poll backtest_status(run_id) every 10-15s (never tight-loop). Use cancel_backtest(run_id) to abort (100% minute refund while queued; actual elapsed time >=0.1m if running).\n5. Always call backtest_report(run_id, summary_only=True) first (~6-8 KB: FARM, net PnL, profit_factor, avg_mae_pct, avg_mfe_pct, regimes, per-minute book_quality, reproducibility receipt, data_gaps, overfit_warnings). Use get_strategy(strategy_id) to inspect v1..vN versions and compare_runs([id1, id2, ...]) to compare up to 8 runs side-by-side.\n\nGUARDRAILS:\n- Never print or expose API keys or OAuth tokens. Respect per-plan concurrency caps (free: 1 active & 5/24h; daypack/starter: 2; pro: 5; team: 12).\n- Report UTC timestamps and free-plan delays transparently. Research only, not financial advice.",
       "tools": [
         {
           "name": "backtest_report",
-          "description": "Full report of a finished run: FARM, PnL, WR, DD, regimes, trades.",
+          "description": "Report of a finished run: FARM, PnL, WR, DD, Profit Factor, MAE/MFE, regimes, per-minute book_quality, receipt, data gaps & overfit warnings.\n    summary_only=True (default) keeps output compact (~3-6KB) for LLM context; set summary_only=False for all raw trades.",
           "inputSchema": {
             "properties": {
               "run_id": {
                 "title": "Run Id",
+                "type": "integer"
+              },
+              "summary_only": {
+                "default": true,
+                "title": "Summary Only",
+                "type": "boolean"
+              },
+              "trades_limit": {
+                "default": 20,
+                "title": "Trades Limit",
                 "type": "integer"
               }
             },
@@ -53,11 +64,11 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:7546d22652a0d32c810ee41c0d5762747e7cc3a3ce9bcb4df19de8aebdfdc01f"
+          "digest": "sha256:e4f3f9538f1f178969e97f10eac0cba181c2ebdea79de654e68adb6c21077f0c"
         },
         {
           "name": "backtest_status",
-          "description": "Run status: queued | running (+progress) | done | failed.",
+          "description": "Run status: queued | running (+stage, progress_pct, day) | done | failed | cancelled.",
           "inputSchema": {
             "properties": {
               "run_id": {
@@ -75,11 +86,33 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:e108036e266410037bf46cbce4700e3238d9603b00c86f304035b5df822dc12e"
+          "digest": "sha256:9895a1b9c14994f3464090ba0419d9ad0b795d5f20adc66a6b89ad85d28d6070"
+        },
+        {
+          "name": "cancel_backtest",
+          "description": "Cancel a queued or running backtest. Queued runs refund estimated minutes in full; running runs stop shortly.",
+          "inputSchema": {
+            "properties": {
+              "run_id": {
+                "title": "Run Id",
+                "type": "integer"
+              }
+            },
+            "required": ["run_id"],
+            "title": "cancel_backtestArguments",
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:01cb6eccd3e58cd2a809c3c2a3a82ec73969361674b344f2be9b7e1b7176f8d1"
         },
         {
           "name": "catalog_streams",
-          "description": "List of data streams: name, tier, kind, day range, description.\n    all=True also lists streams outside your plan, marked `available_on`.",
+          "description": "List of data streams: name, tier, kind, day range, description.\n    all=True also lists streams outside your plan, marked `available_on`. Works without a key in M01 demo mode.",
           "inputSchema": {
             "properties": {
               "all": {
@@ -112,11 +145,36 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:ec9ced1713f4efa88969583a126d8c900dd6aadf714bd4d43c8a41199ea6e67c"
+          "digest": "sha256:37563c94144f2a26ba326ff1809317ad560c4092337c0671848d1bfc5c167247"
+        },
+        {
+          "name": "compare_runs",
+          "description": "Compare up to 8 finished runs side-by-side: FARM, PnL, WR, DD, Profit Factor, MAE/MFE, worst regime, warnings.",
+          "inputSchema": {
+            "properties": {
+              "run_ids": {
+                "items": {
+                  "type": "integer"
+                },
+                "title": "Run Ids",
+                "type": "array"
+              }
+            },
+            "required": ["run_ids"],
+            "title": "compare_runsArguments",
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:bfdc5a8f49ae6ea911695c4eff1a803d72ed937ca2c775808c5e1980e9122db8"
         },
         {
           "name": "get_ai_levels",
-          "description": "Recorded AI v2 cascade levels (1W macro, 1D daily swing, 4H operational, 1H tactical events, invalidation, scenarios, confluence), history and observed outcomes. Free access is delayed by layer (8h/36h/96h).",
+          "description": "Recorded AI v2 levels (1W macro, 1D daily swing, 4H operational, 1H tactical events, invalidation, scenarios, confluence), history and observed outcomes. Pass summary_only=True for a compact agent-friendly payload without full history. Delayed public view works without a key in M01 demo mode (8h on 4H/1H, 96h on 1D, 168h on 1W).",
           "inputSchema": {
             "properties": {
               "layer": {
@@ -143,6 +201,11 @@
                 "default": null,
                 "title": "Model"
               },
+              "summary_only": {
+                "default": false,
+                "title": "Summary Only",
+                "type": "boolean"
+              },
               "symbol": {
                 "default": "BTCUSDT",
                 "title": "Symbol",
@@ -158,11 +221,11 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:41efe5d01c421e45b5124a98acb77c86856c568b0813bad8136b146138407e87"
+          "digest": "sha256:6f0ef607201188f12727767f42d46e7fb5643e29bdf67acc0d7e595070752d10"
         },
         {
           "name": "get_ai_trader",
-          "description": "Our AI trader: training status, latest exam on held-out weeks after fees, released decisions (free: 24 h delay).",
+          "description": "Our AI trader: training status, latest exam on held-out weeks after fees, released decisions (24 h delayed public view works without a key in M01 demo mode).",
           "inputSchema": {
             "properties": {},
             "title": "get_ai_traderArguments",
@@ -174,11 +237,11 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:3f8938cbff630c8320c5ba529bed0376d3dfda1330e59d868dbf3e034fb1eee6"
+          "digest": "sha256:213c03d9ca8aed27131b7a1b801d45e80fe9c2c1396d5c459f88bf67b8f94fb3"
         },
         {
           "name": "get_contract_docs",
-          "description": "Strategy contract and sandbox rules (the same text as on /docs-contract).",
+          "description": "Strategy Contract v1.2 and sandbox rules (the same text as on /docs-contract). Readable without a key in M01 demo mode.",
           "inputSchema": {
             "properties": {},
             "title": "get_contract_docsArguments",
@@ -201,11 +264,27 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:9cceec1331e37fa3b9d32fa4dc3db60e97cbc6bf22b8a26d629e5da618f1dd51"
+          "digest": "sha256:0633c4eba7f563e27bae31053bd188152ad87529b0acff189a52673bb04bf2f1"
+        },
+        {
+          "name": "get_frame_features",
+          "description": "Complete catalog of all ~125+ keys available in `data` inside Strategy.analyze(symbol, data),\n    including 15m TA indicators, L2 order-book microstructure, per-minute book_gap/book_stale flags,\n    and multi-timeframe (_1h/_4h/_1d) features. Readable without a key in M01 demo mode.",
+          "inputSchema": {
+            "properties": {},
+            "title": "get_frame_featuresArguments",
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:eb7f4f37d8ca580c950470b31665baaf2b24c4e8a1f40f4c2e38d73f2ade8b9b"
         },
         {
           "name": "get_quality",
-          "description": "Q index and data-quality metrics of a day (day as YYYY-MM-DD).",
+          "description": "Q index, quality_state, book_replay_caveat and tape-vs-exchange checks of a day (YYYY-MM-DD).\n    Public sealed quality reports are readable without a key in M01 demo mode.",
           "inputSchema": {
             "properties": {
               "day": {
@@ -223,11 +302,11 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:e0402b4a42ced7b24a049b38dcbc948238a959f76526cb2c9eb81799c27f3966"
+          "digest": "sha256:b12400790f8e3866b338b55ee59391f6b1e8fba0bed023aaab5c714e81a4b4ee"
         },
         {
           "name": "get_schema",
-          "description": "Columns and types of a stream.",
+          "description": "Columns and types of a stream. Core stream schemas are readable without a key in M01 demo mode.",
           "inputSchema": {
             "properties": {
               "stream": {
@@ -245,11 +324,33 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:d28d3b11adc129067d8cd47fec4f97c358791a637d08550c2936b98239c867db"
+          "digest": "sha256:f47f9a411cca7e104023f83e60097408547353478270d3a846b4d437b150c8bd"
+        },
+        {
+          "name": "get_strategy",
+          "description": "Read back the source code and version history (v1..vN) of one of your saved strategies.",
+          "inputSchema": {
+            "properties": {
+              "strategy_id": {
+                "title": "Strategy Id",
+                "type": "integer"
+              }
+            },
+            "required": ["strategy_id"],
+            "title": "get_strategyArguments",
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:455333d9694303854adbc96e9e3906489e604c5d829886eaa7bff6e6d52e4a33"
         },
         {
           "name": "list_runs",
-          "description": "Latest runs: id, status, FARM, parameters, queue time.",
+          "description": "Latest runs: id, status, stage, FARM, trades, parameters, queue time.",
           "inputSchema": {
             "properties": {
               "limit": {
@@ -282,7 +383,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:d9b7c23c69401a676b2dfc4b791fef9cf9a1ea102e39471902466e784c112462"
+          "digest": "sha256:02a27e19614bb5f2f5129da06c739b624fa8a08eeaddfdcbf58a6486ffb87e90"
         },
         {
           "name": "list_strategies",
@@ -317,11 +418,11 @@
         },
         {
           "name": "run_backtest",
-          "description": "Queue a backtest. Needs strategy_id OR code (a one-off strategy).\n    Minutes are charged at queue time.",
+          "description": "Queue an asynchronous backtest on our dedicated compute cluster (needs strategy_id OR code).\n    Set skip_gap_minutes=True to skip new entries on book_gap/book_stale minutes (default False).\n    Pass idempotency_key so retries return the existing run without creating duplicates or double-charging minutes.\n    Runs execute in a queue — please wait politely and poll backtest_status every 10-15s until done.",
           "inputSchema": {
             "properties": {
               "capital": {
-                "default": 236,
+                "default": 1000,
                 "title": "Capital",
                 "type": "number"
               },
@@ -345,9 +446,26 @@
                 "title": "Date To",
                 "type": "string"
               },
+              "idempotency_key": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Idempotency Key"
+              },
               "regime_report": {
                 "default": true,
                 "title": "Regime Report",
+                "type": "boolean"
+              },
+              "skip_gap_minutes": {
+                "default": false,
+                "title": "Skip Gap Minutes",
                 "type": "boolean"
               },
               "strategy_id": {
@@ -380,7 +498,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:73be1d3b56f679524630c2fe7f957222b150079676b3e0a695bb8839117f5c18"
+          "digest": "sha256:f82737cdea33818b2b7b0e79e090fb0cd2e7dffe6e3a9b2f991c5ea20af4e610"
         },
         {
           "name": "save_strategy",
@@ -410,7 +528,7 @@
         },
         {
           "name": "sql_query",
-          "description": "SELECT/WITH over the streams (the day is a virtual column `day`).\n    The result holds at most min(limit, 50000) rows.",
+          "description": "SELECT/WITH over registered streams (filter with virtual column `day = 'YYYY-MM-DD'` or `day IN (...)`; `day BETWEEN` is not supported).\n    The result holds at most min(limit, 50000) rows.",
           "inputSchema": {
             "properties": {
               "limit": {
@@ -433,10 +551,10 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:87b31932af62049b6cca673656aa15001f228a850ab399ec05a87a1a0b78ac76"
+          "digest": "sha256:55f8936fe4ceadea1c3c6eb53ef3b53f27a0ce18c757942e6ed06a2ee4a1797f"
         }
       ],
-      "digest": "sha256:8b22b9859af3df53ba09865c5473158bc8ca2b29dfc3eb5bb4666a4f5bd713ca"
+      "digest": "sha256:2bf9b352b7737db3058f25cf44c7620593ecae31058122949a71cc38d8752da8"
     }
   }
 }

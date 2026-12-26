@@ -1,0 +1,372 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "jp.ekiten.eapi/ekiten-reservation": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://eapi.ekiten.jp/mcp/reservation"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "ekiten-reservation",
+        "version": "0.1.0"
+      },
+      "capabilities": {
+        "completions": {},
+        "logging": {},
+        "prompts": {},
+        "resources": {
+          "subscribe": true
+        },
+        "tools": {}
+      },
+      "instructions": "エキテンのネット予約機能を利用するためのMCPサーバーです。\n\n【推奨フロー】\n1. get_genres：ユーザー指定のジャンルから largeGenreId / smallGenreId を特定する\n2. search_shops：業種・地域に加え、日時・人数の大まかな条件を指定して店舗を検索し、候補となる shopId を取得する\n3. ユーザーにログインを促す（start_loginでログインURLを取得しユーザーに提示する。ログインするとキャンセルが可能。未ログインはキャンセル不可）\n4. get_availability：候補店舗ごとに shopId を渡し、日時・人数・メニュー・スタッフ・禁煙喫煙・クーポン等の詳細条件で予約可能な空き枠を確認する\n5. create_reservation：確認した条件をもとにユーザーへ情報を質問しながら予約を登録する。実行前にユーザーへ最終確認を求めること\n6. cancel_reservation：ログイン済みユーザーのみ利用可能。実行前にユーザーへ最終確認を求めること\n\n【reservationType による分岐】\nget_availability のレスポンス reservationType によって create_reservation の必須パラメータが変わる。\n・timeUnit（全ジャンル向け）：headcount不要、staffId指定可、smokingPreference不要\n・tableUnit（グルメ向け）：headcountBreakdownEnabled: false なら headcount 必須、true なら headcountBreakdown（内訳）必須。smokingSetting: separate（分煙）なら smokingPreference 必須。staffId は指定不可\n\n【ログイン・認証について】\nログインはOpenID Connectを使用。ログイン必須なのは cancel_reservation。予約登録(create_reservation)はログイン任意で、未ログインの場合は email（メールアドレス）指定で予約できる（認証メール送信・キャンセル不可）。\nログインが必要な操作（cancel_reservation、または email 未指定の create_reservation）を未ログインで呼ぶと、サーバーは 401 と WWW-Authenticate を返す。AIチャット内では start_login を呼び、返されたloginUrlをユーザーに提示してブラウザでログインを完了してもらい、完了後に同じ操作を再実行する。\nユーザーがログアウトしたい場合や、間違ったアカウントでログインしてしまった場合は logout を呼ぶ（ログイン状態を即時解除する。再度ログインするには start_login からやり直す）。",
+      "tools": [
+        {
+          "name": "cancel_reservation",
+          "description": "ログイン済みユーザーの予約をキャンセルする。未ログインユーザーはキャンセル不可（ログインしていない場合は start_login を呼び、返されたloginUrlをユーザーに提示してログインを案内すること）。キャンセルする reservationNo は create_reservation（予約登録ツール）のレスポンスで取得した値を使用する。実行前に必ずユーザーにキャンセル対象の予約内容を確認し、最終確認を求めること。",
+          "inputSchema": {
+            "properties": {
+              "reservationNo": {
+                "description": "キャンセルする予約番号。必須。create_reservation（予約登録ツール）のレスポンスで取得した reservationNo。",
+                "pattern": "^[TMSR][0-9a-f]{8}[A-Z0-9]{3}$",
+                "type": "string"
+              }
+            },
+            "required": ["reservationNo"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:b4b4c9d1ed17384f022e91b3397af885b116928fa5b86a368be71eae48aea1aa"
+        },
+        {
+          "name": "create_reservation",
+          "description": "エキテンのネット予約を登録する。事前に get_availability（予約在庫状況取得ツール）で店舗の予約可能な空き枠（reservationType・空席スロット・メニュー・スタッフ・クーポン・人数設定等）を取得してから使用すること。tableUnit（グルメ向け）かつ headcountBreakdownEnabled: true（内訳あり）の場合、headcountBreakdown の合計人数は get_availability の該当 slots[].headcountBreakdownMax を上限とする。予約方法は2通り。(1)ログインして予約する場合: email を付けずに呼び出す。未ログインなら 401 認証要求が返るので start_login を呼び、返されたloginUrlをユーザーに提示してログインを完了してもらい、完了後に再実行する（ログインすると会員情報が反映され、予約後のキャンセルも可能）。(2)ログインせず予約する場合: email（メールアドレス）を指定する。予約後に認証メールが送信される（キャンセル不可）。ユーザーにどちらで進めるか確認し、実行前に予約内容の最終確認を求めること。",
+          "inputSchema": {
+            "properties": {
+              "couponId": {
+                "default": null,
+                "description": "クーポンID。省略可",
+                "type": ["null", "string"]
+              },
+              "email": {
+                "default": null,
+                "description": "メールアドレス。未ログイン時は必須。ログイン済みの場合は省略可（会員登録済みアドレスを使用）",
+                "type": ["null", "string"]
+              },
+              "firstName": {
+                "description": "予約者の名。必須。",
+                "type": "string"
+              },
+              "firstNameKana": {
+                "description": "予約者の名（ふりがな）。必須。",
+                "type": "string"
+              },
+              "headcount": {
+                "default": null,
+                "description": "予約人数。tableUnit（グルメ向け）かつ headcountBreakdownEnabled: false（内訳なし）の場合のみ必須。それ以外（timeUnit、または内訳ありの場合）はトルツメ",
+                "type": ["null", "integer"]
+              },
+              "headcountBreakdown": {
+                "default": null,
+                "description": "来店人数の内訳。tableUnit かつ headcountBreakdownEnabled: true（内訳あり）の場合のみ必須。キーは headcountBreakdownItems[].itemKey、値は各内訳の人数（integer）。合計人数は get_availability の headcountBreakdownMax が上限。それ以外はトルツメ。例：{\"adult\": 2, \"child\": 1}",
+                "items": {},
+                "type": ["array", "null"]
+              },
+              "lastName": {
+                "description": "予約者の姓。必須。",
+                "type": "string"
+              },
+              "lastNameKana": {
+                "description": "予約者の姓（ふりがな）。必須。",
+                "type": "string"
+              },
+              "menuId": {
+                "default": null,
+                "description": "メニューID。予約在庫状況取得ツール（get_availability）で取得した menus[] から選択したメニューの menuId を指定する。同ツールの menuSelectionRequired が true の場合は必須（false の場合は省略可）",
+                "type": ["null", "string"]
+              },
+              "note": {
+                "default": null,
+                "description": "お店へのご要望。省略可（上限2000文字）",
+                "type": ["null", "string"]
+              },
+              "phone": {
+                "description": "電話番号。必須。ハイフンなし。携帯・IP電話(070/080/090/050等)は11桁、固定電話(03/06等)は10桁。形式: ^(0[5-9]0[0-9]{8}|0[1-9][1-9][0-9]{7})$",
+                "type": "string"
+              },
+              "reservationDate": {
+                "description": "予約日。必須。YYYY-MM-DD 形式。",
+                "type": "string"
+              },
+              "reservationTime": {
+                "description": "予約時間。必須。HH:MM 形式。",
+                "type": "string"
+              },
+              "shopId": {
+                "description": "エキテン店舗ID。必須。",
+                "pattern": "^[0-9]+$",
+                "type": "string"
+              },
+              "smokingPreference": {
+                "default": null,
+                "description": "禁煙/喫煙希望。reservationType が tableUnit（グルメ向け）かつ smokingSetting が separate（分煙）の場合のみ有効・必須。それ以外の場合はトルツメ",
+                "enum": ["noSmoking", "smoking", "noPreference"],
+                "type": ["null", "string"]
+              },
+              "staffId": {
+                "default": null,
+                "description": "スタッフID。reservationType が timeUnit（全ジャンル向け）のみ有効。省略可（指名なし）。tableUnit（グルメ向け）の場合はトルツメ",
+                "type": ["null", "string"]
+              }
+            },
+            "required": ["firstName", "firstNameKana", "lastName", "lastNameKana", "phone", "reservationDate", "reservationTime", "shopId"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:5b8c3c2c1427d2d834048d015cac053ce4ded8010b29d33f04b53454ad0b2f65"
+        },
+        {
+          "name": "get_availability",
+          "description": "指定した店舗の予約可能な空き枠を、日時・人数・メニュー・スタッフ・禁煙喫煙・クーポン等の条件で取得する。事前に search_shops（店舗検索ツール）で取得した shopId を指定すること。予約方式（timeUnit/tableUnit）によって返却項目が異なる。フィルタ条件を指定した場合、条件に合致しない空き枠は除外（canReserve: falseに更新）され、選択できないメニュー・スタッフ・クーポンには isSelectable: false と unselectableReason（選択不可の理由コード）が付与される。AIがユーザーに予約条件を提示し、条件を確定するための情報として使用する。【reservationType による create_reservation への影響】取得した reservationType によって次ステップ create_reservation の必須パラメータが変わる。timeUnit（全ジャンル向け）：headcount不要・staffId指定可・smokingPreference不要。tableUnit（グルメ向け）：headcountBreakdownEnabled が false なら headcount 必須、true なら headcountBreakdown（内訳）必須。smokingSetting が separate（分煙）なら smokingPreference 必須。staffId はトルツメ。menuSelectionRequired が true の場合は menuId 必須。【人数上限の確認】tableUnit（グルメ向け）で headcountBreakdownEnabled が true の場合、各 slots[] の headcountBreakdownMax が日時・禁煙喫煙・選択済みメニューの限定数・連結可能なテーブルの最大定員数を反映した合計人数の動的な上限値。ユーザーに人数を提示・確認する際はこの値を上限として使用すること。【選択不可の判定に含まれる要素】menuId・staffId を指定した場合、限定条件（利用可能時間・曜日・日・1日の限定数）に加えて、メニューの同時対応可能件数・スタッフの同時担当可能件数が該当時間枠で上限に達していないかも判定される。staffId・couponId を先に指定した場合、対応不可・併用不可のメニューも isSelectable: false となる（メニュー側の判定はスタッフ・クーポン起点でも双方向に働く）。【tableUnit のテーブル割り当て】tableUnit で headcount または smokingPreference を指定した場合の canReserve 判定は、実際の予約確定時にテーブルを割り当てるアルゴリズムと同一のロジックで判定される（最少人数を満たす単独テーブル優先→連結テーブル→最少人数未満の単独テーブルの順、禁煙/喫煙は同属性同士のみ連結可）。【初回呼び出しの注意】menuId・staffId・couponId・headcountBreakdownの有効な値は店舗ごとに異なり事前にはわからないため、初回呼び出し時はこれらを指定せず、レスポンスのmenus/staffs/coupons/headcountBreakdownItemsから選択肢を取得すること。ユーザーが選択した後、必要であればその値を指定して再度呼び出す。【次のステップ】取得した条件をもとにユーザーへ日時・人数・メニュー等を質問し、create_reservation を呼び出す。",
+          "inputSchema": {
+            "properties": {
+              "couponId": {
+                "default": null,
+                "description": "クーポンID。指定した場合、そのクーポンの限定条件に合致する枠のみ canReserve: true とする。省略可",
+                "type": ["null", "string"]
+              },
+              "headcount": {
+                "default": null,
+                "description": "予約人数。tableUnit（グルメ向け予約）かつ内訳なしの場合に指定。省略可",
+                "type": ["null", "integer"]
+              },
+              "headcountBreakdown": {
+                "default": null,
+                "description": "来店人数の内訳。tableUnit かつ内訳ありの場合に指定。キーは headcountBreakdownItems[].itemKey、値は各内訳の人数。省略可",
+                "items": {},
+                "type": ["array", "null"]
+              },
+              "menuId": {
+                "default": null,
+                "description": "メニューID。指定した場合、そのメニューの限定条件（利用可能時間・曜日・日・1日の限定数）および該当時間枠の同時対応可能件数に合致する枠のみ canReserve: true とする。省略可",
+                "type": ["null", "string"]
+              },
+              "reservationDate": {
+                "default": null,
+                "description": "予約希望日（単一日）。YYYY-MM-DD 形式。指定した場合 since / until より優先し、その日の空き枠のみ返す。省略可",
+                "type": ["null", "string"]
+              },
+              "reservationTime": {
+                "default": null,
+                "description": "予約希望時間。HH:MM 形式。指定した場合、該当時間の枠のみ返す。省略可",
+                "type": ["null", "string"]
+              },
+              "shopId": {
+                "description": "店舗ID。必須。店舗検索ツールで取得した shopId を指定",
+                "pattern": "^[0-9]+$",
+                "type": "string"
+              },
+              "since": {
+                "default": null,
+                "description": "空席情報の取得開始日。YYYY-MM-DD 形式。省略時は当日。reservationDate を指定した場合はそちらが優先される。until との期間（until - since）は14日以内とすること",
+                "type": ["null", "string"]
+              },
+              "smokingPreference": {
+                "default": null,
+                "description": "禁煙/喫煙希望。tableUnit（グルメ向け）かつ分煙店舗の場合に指定。省略可 noSmoking / smoking / noPreference",
+                "type": ["null", "string"]
+              },
+              "staffId": {
+                "default": null,
+                "description": "スタッフID。timeUnit（全ジャンル向け）のみ有効。指定した場合、そのスタッフの受付可能時間および該当時間枠の同時担当可能件数に合致する枠のみ canReserve: true とする。省略可",
+                "type": ["null", "string"]
+              },
+              "until": {
+                "default": null,
+                "description": "空席情報の取得終了日。YYYY-MM-DD 形式。省略時は当日から2週間後。reservationDate を指定した場合はそちらが優先される。since との期間（until - since）は14日以内とすること",
+                "type": ["null", "string"]
+              }
+            },
+            "required": ["shopId"],
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:aff4c1fc7ebdb1b36134dd72a370a319498e3eb10cdc28b1b4fa1d046c7bbc79"
+        },
+        {
+          "name": "get_genres",
+          "description": "エキテンの大ジャンル・小ジャンルの全件一覧を取得する。ジャンルはキーワード検索ではなく一覧から選ぶ方式。引数は不要。AIはユーザーの入力（「美容」「グルメ」等）とレスポンス内の largeGenreName / smallGenreName を照合し、該当する largeGenreId / smallGenreId を選択すること。曖昧または複数該当する場合はユーザーに確認すること。取得したIDを店舗検索ツールに渡す。【次のステップ】選択した largeGenreId / smallGenreId を使って search_shops を呼び出す。",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:19675d169adda346a4501f6b3ac8be78852c243f1c74e6dc46c227e8d0bbf4d3"
+        },
+        {
+          "name": "logout",
+          "description": "現在のセッションのログイン状態を解除する。",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:bca4fe71bad5059ecd96e8d52fcbea24d847fadff131920d2d966057e507b888"
+        },
+        {
+          "name": "search_shops",
+          "description": "エキテンのネット予約に対応した店舗を検索する。店舗名・住所・大ジャンル・小ジャンルに加え、日時・人数の大まかな条件で絞り込み可能。取得した shopId を予約在庫状況取得・予約登録ツール（get_availability）で使用する。keyword / address / prefecture / city / prefectureCode / cityCode / largeGenreId / smallGenreId のいずれか1つ以上を必ず指定すること。日時・人数条件は任意。メニュー・スタッフ・禁煙喫煙等の詳細条件は search_shops では絞り込めないため、候補店舗ごとに予約在庫状況取得・予約登録ツール（get_availability）を使用すること。",
+          "inputSchema": {
+            "properties": {
+              "address": {
+                "default": null,
+                "description": "住所。住所をフリーワードで絞り込み(都道府県名・市区町村名・町名等)。省略可",
+                "type": ["null", "string"]
+              },
+              "city": {
+                "default": null,
+                "description": "市区町村名。市区町村名で絞り込み。省略可。(例: 渋谷区)",
+                "type": ["null", "string"]
+              },
+              "cityCode": {
+                "default": null,
+                "description": "市区町村JISコード。市区町村JISコードで絞り込み。city・prefectureより優先。prefectureCode より優先。省略可。(例: \"13113\"＝渋谷区)",
+                "type": ["null", "string"]
+              },
+              "headcount": {
+                "default": null,
+                "description": "予約人数。指定した場合、その人数を受け入れ可能な店舗のみに絞り込む。グルメ予約(tableUnit)の店舗のみ判定対象。グルメ予約以外(timeUnit)の店舗は人数条件を無視して結果に含める。省略可",
+                "type": ["null", "integer"]
+              },
+              "keyword": {
+                "default": null,
+                "description": "店舗名。店舗名または店舗名のキーワードで検索(部分一致)。省略可",
+                "type": ["null", "string"]
+              },
+              "largeGenreId": {
+                "default": null,
+                "description": "大ジャンルID。大ジャンルIDで絞り込み。省略可",
+                "type": "string"
+              },
+              "page": {
+                "default": 1,
+                "description": "ページ数。1始まり。省略時は1",
+                "type": "integer"
+              },
+              "perPage": {
+                "default": 10,
+                "description": "1ページあたりの取得件数(最大20)。省略時は10",
+                "maximum": 20,
+                "type": "integer"
+              },
+              "prefecture": {
+                "default": null,
+                "description": "都道府県名。都道府県名で絞り込み。省略可。(例: 東京都)",
+                "type": ["null", "string"]
+              },
+              "prefectureCode": {
+                "default": null,
+                "description": "都道府県JISコード。都道府県JISコードで絞り込み。prefecture より優先。省略可。(例: \"13\"＝東京都)",
+                "type": ["null", "string"]
+              },
+              "reservationDate": {
+                "default": null,
+                "description": "予約日(YYYY-MM-DD形式)。指定した場合、その日に予約枠(即予約またはリクエスト予約)がある店舗のみに絞り込む。省略可",
+                "type": ["null", "string"]
+              },
+              "reservationTime": {
+                "default": null,
+                "description": "予約時間(HH:MM形式)。reservationDateとの同時指定が必須(単独指定はエラー)。指定した場合、その日時に予約枠がある店舗のみに絞り込む。省略時はreservationDate当日のいずれかの時間に空きがあれば対象とする",
+                "type": ["null", "string"]
+              },
+              "smallGenreId": {
+                "default": null,
+                "description": "小ジャンルID。小ジャンルIDで絞り込み。省略可 largeGenreId と組み合わせて使用、親子関係が不一致の場合はsmallGenreIdを優先",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0dc292d03cbdf79d5054b969c0e57a85f2f6a5c12f227a5cc20c0f1c9df5aba1"
+        },
+        {
+          "name": "start_login",
+          "description": "ネット予約のログインを開始する。返されたloginUrlをユーザーに提示し、ブラウザで開いてログインを完了するよう案内すること。このURLは短命かつ一度きりの使い切りであり、他人と共有しないようユーザーに必ず注意喚起すること。ログイン完了後、AIは同じチャット内で予約操作（cancel_reservation等）を再実行してよい。",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:9ed9282f726b7c3d541c7cac3a2864c9ec6f3d1dd44d6c9e1120f015ee573596"
+        }
+      ],
+      "digest": "sha256:bffd7915b48bfae6bdc175c15a77a966e6704078a6796c4747d1fdc553c0b545"
+    }
+  }
+}

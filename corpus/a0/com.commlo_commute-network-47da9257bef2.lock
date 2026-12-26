@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "Commlo",
         "title": "Commlo",
-        "version": "1.6.2"
+        "version": "1.11.0"
       },
       "capabilities": {
         "tools": {
@@ -31,10 +31,10 @@
         {
           "name": "commute_lookup",
           "title": "Commute lookup",
-          "description": "Commute downtown from a home address the user names, on one date: drive or walk to a station, then the train. Covers Chicago, New York and New Jersey, Washington DC, Boston, Philadelphia, South Florida, Minneapolis-St Paul, Denver, Seattle, San Francisco Bay Area, Los Angeles and San Diego; other addresses get that list. Up to 5 options, nearest first, with fares and monthly cost where tabled.",
+          "description": "Use for door-to-desk commuter rail/transit from home addresses to offices, hybrid monthly pass + parking costs, walk-vs-drive tradeoffs, missed-train / last-train checks, and multi-home comparisons in covered US metros. Do not use for driving-only trips, flights, or live traffic. Takes one home address or apartment building name and one date; if several buildings match, it lists them. For several homes call commute_lookup_batch, for a station's last train home call station_info. Up to 5 options, nearest first. Covers Chicago, New York and New Jersey, Washington DC, Boston, Philadelphia, South Florida, Minneapolis-St Paul, Denver, Seattle, San Francisco Bay Area, Los Angeles and San Diego.",
           "inputSchema": {
             "additionalProperties": false,
-            "description": "address_text XOR components. Exactly one of arrive_by or depart_after. Both accept a clock time on the service date (H:MM, HH:MM, or HH:MM:SS, local time in the region of the address) or an RFC 3339 date-time with an offset (for example 09:00, 2026-11-12T09:00:00-06:00, or 2026-11-12T15:00:00Z). Omitted direction is inbound. An outbound requested time searches every downtown terminal unless terminal_id is set.",
+            "description": "Give either address_text or components, not both. Exactly one of arrive_by or depart_after. Both accept a clock time on the service date (H:MM, HH:MM, or HH:MM:SS, local time in the region of the address) or an RFC 3339 date-time with an offset (for example 09:00, 2026-11-12T09:00:00-06:00, or 2026-11-12T15:00:00Z). Omitted direction is inbound. An outbound requested time searches every downtown terminal unless terminal_id is set.",
             "properties": {
               "access": {
                 "default": "any",
@@ -43,7 +43,7 @@
                 "type": "string"
               },
               "address_text": {
-                "description": "The home's street address as the user gave it, with city and state or ZIP, for example 123 Main St, Naperville, IL 60540.",
+                "description": "The home as the user gave it: a street address with city and state or ZIP, or an apartment building name with its city and state, for example 123 Main St, Naperville, IL 60540 or The Alfred, Seattle, WA.",
                 "maxLength": 500,
                 "minLength": 1,
                 "type": "string"
@@ -194,6 +194,13 @@
                 "required": ["building_designator", "building_value", "floor", "house_number", "postal_city", "postal_code", "state", "street_name", "street_postdirectional", "street_predirectional", "street_suffix", "unit_designator", "unit_value"],
                 "type": "object"
               },
+              "days_per_week": {
+                "default": 5,
+                "description": "Days a week the user commutes, for the monthly cost: a hybrid schedule may be cheaper with single fares or a ticket pack than with a monthly pass. Default 5.",
+                "maximum": 7,
+                "minimum": 1,
+                "type": "integer"
+              },
               "depart_after": {
                 "description": "Leave at or after this time. A clock time on the service date (H:MM, HH:MM, or HH:MM:SS, local time in the region of the address or station) or an RFC 3339 date-time with an offset, for example 09:00, 2026-11-12T09:00:00-06:00, or 2026-11-12T15:00:00Z.",
                 "minLength": 4,
@@ -234,7 +241,6 @@
           "outputSchema": {
             "$defs": {
               "PublicAddress": {
-                "additionalProperties": false,
                 "properties": {
                   "address_id": {
                     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -246,7 +252,6 @@
                     "type": "string"
                   },
                   "components": {
-                    "additionalProperties": false,
                     "properties": {
                       "building_designator": {
                         "anyOf": [
@@ -393,17 +398,12 @@
                   "kind": {
                     "enum": ["site", "unit"],
                     "type": "string"
-                  },
-                  "unit_caveat": {
-                    "enum": ["unverified_unit"],
-                    "type": "string"
                   }
                 },
                 "required": ["address_id", "components", "display_address", "kind"],
                 "type": "object"
               },
               "PublicCommuteCost": {
-                "additionalProperties": false,
                 "properties": {
                   "access_monthly_usd": {
                     "maximum": 10000,
@@ -430,9 +430,13 @@
                     "minimum": 0,
                     "type": "number"
                   },
+                  "parking_status": {
+                    "description": "free is a stated price of zero. unknown means no price is known, never that parking is free.",
+                    "enum": ["paid", "free", "unknown"],
+                    "type": "string"
+                  },
                   "rides": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "agency_id": {
                           "pattern": "^[A-Z0-9][A-Z0-9_-]{0,63}$",
@@ -468,10 +472,20 @@
                           "type": "number"
                         },
                         "monthly_basis": {
-                          "enum": ["fares", "day_pass", "week_pass", "month_pass"],
+                          "enum": ["fares", "day_pass", "week_pass", "month_pass", "multi_ride"],
                           "type": "string"
                         },
                         "monthly_usd": {
+                          "maximum": 10000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "multi_ride_name": {
+                          "maxLength": 60,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "multi_ride_usd": {
                           "maximum": 10000,
                           "minimum": 0,
                           "type": "number"
@@ -514,14 +528,16 @@
                     "type": "number"
                   },
                   "workdays": {
-                    "const": 21
+                    "description": "Workdays a month, from days_per_week.",
+                    "enum": [4, 8, 12, 17, 21, 25, 30],
+                    "type": "integer"
                   }
                 },
                 "required": ["rides", "workdays"],
                 "type": "object"
               },
               "PublicCommuteOption": {
-                "oneOf": [
+                "anyOf": [
                   {
                     "$ref": "#/$defs/PublicTrainOption"
                   },
@@ -531,7 +547,6 @@
                 ]
               },
               "PublicCommuteResult": {
-                "additionalProperties": false,
                 "properties": {
                   "access": {
                     "const": "walk",
@@ -541,8 +556,7 @@
                     "$ref": "#/$defs/PublicAddress"
                   },
                   "destination": {
-                    "additionalProperties": false,
-                    "description": "Present when the lookup gave destination_text: the place the commute ends and the stop it is walked from.",
+                    "description": "Present when destination_text is an address or a station: the place the commute ends and the stop it is walked from. For an area such as Center City, the commute ends at the option's terminal_name.",
                     "properties": {
                       "name": {
                         "maxLength": 120,
@@ -569,6 +583,12 @@
                   "listing": {
                     "$ref": "#/$defs/PublicListing"
                   },
+                  "open_url": {
+                    "description": "Opens this lookup on commlo.com.",
+                    "format": "uri",
+                    "pattern": "^https://",
+                    "type": "string"
+                  },
                   "options": {
                     "items": {
                       "$ref": "#/$defs/PublicCommuteOption"
@@ -585,9 +605,8 @@
                   },
                   "service_notices": {
                     "items": {
-                      "oneOf": [
+                      "anyOf": [
                         {
-                          "additionalProperties": false,
                           "properties": {
                             "code": {
                               "enum": ["no_saturday_service", "no_sunday_service", "no_service_on_date"],
@@ -620,7 +639,6 @@
                           "type": "object"
                         },
                         {
-                          "additionalProperties": false,
                           "properties": {
                             "code": {
                               "const": "no_service_to_terminal"
@@ -650,7 +668,6 @@
                   },
                   "source_credits": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "attribution": {
                           "maxLength": 200,
@@ -674,7 +691,6 @@
                     "type": "string"
                   },
                   "suggested_terminal": {
-                    "additionalProperties": false,
                     "properties": {
                       "pinned_terminal_name": {
                         "maxLength": 120,
@@ -719,11 +735,9 @@
                 "type": "object"
               },
               "PublicErrorEnvelope": {
-                "additionalProperties": false,
                 "properties": {
                   "candidates": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "display": {
                           "maxLength": 200,
@@ -744,14 +758,12 @@
                     "type": "array"
                   },
                   "error": {
-                    "additionalProperties": false,
                     "properties": {
                       "code": {
                         "enum": ["PUBLIC_ADDRESS_AMBIGUOUS", "PUBLIC_CAPACITY_UNAVAILABLE", "PUBLIC_CONTACT_UNAVAILABLE", "PUBLIC_CURSOR_EXPIRED", "PUBLIC_CURSOR_INVALID", "PUBLIC_DATA_UNAVAILABLE", "PUBLIC_INVALID_ARGUMENT", "PUBLIC_NOT_FOUND", "PUBLIC_NO_SERVICE", "PUBLIC_OUT_OF_COVERAGE", "PUBLIC_PLACE_AMBIGUOUS", "PUBLIC_RATE_LIMITED", "PUBLIC_SCHEDULE_UNAVAILABLE", "PUBLIC_SEARCH_TOO_BROAD", "PUBLIC_STATION_AMBIGUOUS", "PUBLIC_STATION_NOT_FOUND", "PUBLIC_VERSION_UNSUPPORTED"],
                         "type": "string"
                       },
                       "detail": {
-                        "additionalProperties": false,
                         "properties": {
                           "expected": {
                             "maxLength": 200,
@@ -795,7 +807,6 @@
                 "type": "object"
               },
               "PublicListing": {
-                "additionalProperties": false,
                 "properties": {
                   "address_id": {
                     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -910,7 +921,6 @@
                 "type": "object"
               },
               "PublicListingContact": {
-                "additionalProperties": false,
                 "properties": {
                   "brokerage_name": {
                     "maxLength": 160,
@@ -970,7 +980,6 @@
                 "type": "object"
               },
               "PublicTrainOption": {
-                "additionalProperties": false,
                 "properties": {
                   "access_mode": {
                     "description": "How the home-side leg to or from the station is made.",
@@ -1067,7 +1076,6 @@
                   },
                   "legs": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "agency_id": {
                           "pattern": "^[A-Z0-9][A-Z0-9_-]{0,63}$",
@@ -1122,9 +1130,41 @@
                     "type": "array",
                     "uniqueItems": true
                   },
+                  "next_train": {
+                    "description": "The next train if this one is missed: the wait for it and how much later it arrives. Absent after a last train.",
+                    "properties": {
+                      "arrival_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "arrival_later_minutes": {
+                        "maximum": 2880,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "arrival_local": {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}[+-]\\d{2}:\\d{2}$",
+                        "type": "string"
+                      },
+                      "departure_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "departure_local": {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}[+-]\\d{2}:\\d{2}$",
+                        "type": "string"
+                      },
+                      "wait_minutes": {
+                        "maximum": 2880,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": ["arrival_at", "arrival_later_minutes", "arrival_local", "departure_at", "departure_local", "wait_minutes"],
+                    "type": "object"
+                  },
                   "other_arrivals": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "arrival_at": {
                           "format": "date-time",
@@ -1216,7 +1256,6 @@
                 "type": "object"
               },
               "PublicWalkOption": {
-                "additionalProperties": false,
                 "properties": {
                   "group": {
                     "enum": ["nearest", "other"],
@@ -1268,7 +1307,7 @@
                 "type": "object"
               }
             },
-            "oneOf": [
+            "anyOf": [
               {
                 "$ref": "#/$defs/PublicCommuteResult"
               },
@@ -1291,12 +1330,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:2b7fcb3b94b03a2abfe871384c332d73ef2549ce75999ac30b9132c5e248d0f6"
+          "digest": "sha256:4a95e89ea38590e8ac80cf39f91b5dd8005c2c1aa751c26ce612b7207ca390d5"
         },
         {
           "name": "commute_lookup_batch",
           "title": "Commute lookup, batch",
-          "description": "The same dated commute as commute_lookup for up to 10 home addresses in one call. Returns one result per address in request order; an address that cannot be answered gets its own error entry and the others still answer. Each address lists its nearest one or two stations; options adds faster ones, with fares, parking and monthly cost where tabled. Same coverage as commute_lookup.",
+          "description": "Use to compare the commutes of 2 to 10 homes, each a street address or an apartment building name, to one office or to downtown, in one call. One result per home in request order; a home that cannot be answered or matches several buildings gets its own error entry, and the others still answer. Same coverage as commute_lookup.",
           "inputSchema": {
             "additionalProperties": false,
             "description": "Up to 10 addresses answered for one dated query. Exactly one of arrive_by or depart_after. Both accept a clock time on the service date (H:MM, HH:MM, or HH:MM:SS, local time in the region of the address) or an RFC 3339 date-time with an offset (for example 09:00, 2026-11-12T09:00:00-06:00, or 2026-11-12T15:00:00Z). Omitted direction is inbound. An outbound requested time searches every downtown terminal unless terminal_id is set. Each address needs exactly one of address_text or components.",
@@ -1315,7 +1354,7 @@
                   "minProperties": 1,
                   "properties": {
                     "address_text": {
-                      "description": "The home's street address as the user gave it, with city and state or ZIP, for example 123 Main St, Naperville, IL 60540.",
+                      "description": "The home as the user gave it: a street address with city and state or ZIP, or an apartment building name with its city and state, for example 123 Main St, Naperville, IL 60540 or The Alfred, Seattle, WA.",
                       "maxLength": 500,
                       "minLength": 1,
                       "type": "string"
@@ -1474,9 +1513,22 @@
                 "minLength": 4,
                 "type": "string"
               },
+              "days_per_week": {
+                "default": 5,
+                "description": "Days a week the user commutes, for the monthly cost: a hybrid schedule may be cheaper with single fares or a ticket pack than with a monthly pass. Default 5.",
+                "maximum": 7,
+                "minimum": 1,
+                "type": "integer"
+              },
               "depart_after": {
                 "description": "Leave at or after this time. A clock time on the service date (H:MM, HH:MM, or HH:MM:SS, local time in the region of the address or station) or an RFC 3339 date-time with an offset, for example 09:00, 2026-11-12T09:00:00-06:00, or 2026-11-12T15:00:00Z.",
                 "minLength": 4,
+                "type": "string"
+              },
+              "destination_text": {
+                "description": "Where the commute ends, for example an office address or a station name, in the same metro area as the home. The answer then includes the walk from the last stop. Not with terminal_id.",
+                "maxLength": 200,
+                "minLength": 1,
                 "type": "string"
               },
               "direction": {
@@ -1508,7 +1560,6 @@
           "outputSchema": {
             "$defs": {
               "PublicAddress": {
-                "additionalProperties": false,
                 "properties": {
                   "address_id": {
                     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -1520,7 +1571,6 @@
                     "type": "string"
                   },
                   "components": {
-                    "additionalProperties": false,
                     "properties": {
                       "building_designator": {
                         "anyOf": [
@@ -1667,23 +1717,23 @@
                   "kind": {
                     "enum": ["site", "unit"],
                     "type": "string"
-                  },
-                  "unit_caveat": {
-                    "enum": ["unverified_unit"],
-                    "type": "string"
                   }
                 },
                 "required": ["address_id", "components", "display_address", "kind"],
                 "type": "object"
               },
               "PublicCommuteBatch": {
-                "additionalProperties": false,
                 "properties": {
+                  "open_url": {
+                    "description": "Opens this lookup on commlo.com.",
+                    "format": "uri",
+                    "pattern": "^https://",
+                    "type": "string"
+                  },
                   "results": {
                     "items": {
-                      "oneOf": [
+                      "anyOf": [
                         {
-                          "additionalProperties": false,
                           "properties": {
                             "index": {
                               "maximum": 9,
@@ -1701,7 +1751,6 @@
                           "type": "object"
                         },
                         {
-                          "additionalProperties": false,
                           "properties": {
                             "error": {
                               "$ref": "#/$defs/PublicErrorEnvelope"
@@ -1732,7 +1781,6 @@
                 "type": "object"
               },
               "PublicCommuteCost": {
-                "additionalProperties": false,
                 "properties": {
                   "access_monthly_usd": {
                     "maximum": 10000,
@@ -1759,9 +1807,13 @@
                     "minimum": 0,
                     "type": "number"
                   },
+                  "parking_status": {
+                    "description": "free is a stated price of zero. unknown means no price is known, never that parking is free.",
+                    "enum": ["paid", "free", "unknown"],
+                    "type": "string"
+                  },
                   "rides": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "agency_id": {
                           "pattern": "^[A-Z0-9][A-Z0-9_-]{0,63}$",
@@ -1797,10 +1849,20 @@
                           "type": "number"
                         },
                         "monthly_basis": {
-                          "enum": ["fares", "day_pass", "week_pass", "month_pass"],
+                          "enum": ["fares", "day_pass", "week_pass", "month_pass", "multi_ride"],
                           "type": "string"
                         },
                         "monthly_usd": {
+                          "maximum": 10000,
+                          "minimum": 0,
+                          "type": "number"
+                        },
+                        "multi_ride_name": {
+                          "maxLength": 60,
+                          "minLength": 1,
+                          "type": "string"
+                        },
+                        "multi_ride_usd": {
                           "maximum": 10000,
                           "minimum": 0,
                           "type": "number"
@@ -1843,14 +1905,16 @@
                     "type": "number"
                   },
                   "workdays": {
-                    "const": 21
+                    "description": "Workdays a month, from days_per_week.",
+                    "enum": [4, 8, 12, 17, 21, 25, 30],
+                    "type": "integer"
                   }
                 },
                 "required": ["rides", "workdays"],
                 "type": "object"
               },
               "PublicCommuteOption": {
-                "oneOf": [
+                "anyOf": [
                   {
                     "$ref": "#/$defs/PublicTrainOption"
                   },
@@ -1860,7 +1924,6 @@
                 ]
               },
               "PublicCommuteResult": {
-                "additionalProperties": false,
                 "properties": {
                   "access": {
                     "const": "walk",
@@ -1870,8 +1933,7 @@
                     "$ref": "#/$defs/PublicAddress"
                   },
                   "destination": {
-                    "additionalProperties": false,
-                    "description": "Present when the lookup gave destination_text: the place the commute ends and the stop it is walked from.",
+                    "description": "Present when destination_text is an address or a station: the place the commute ends and the stop it is walked from. For an area such as Center City, the commute ends at the option's terminal_name.",
                     "properties": {
                       "name": {
                         "maxLength": 120,
@@ -1914,9 +1976,8 @@
                   },
                   "service_notices": {
                     "items": {
-                      "oneOf": [
+                      "anyOf": [
                         {
-                          "additionalProperties": false,
                           "properties": {
                             "code": {
                               "enum": ["no_saturday_service", "no_sunday_service", "no_service_on_date"],
@@ -1949,7 +2010,6 @@
                           "type": "object"
                         },
                         {
-                          "additionalProperties": false,
                           "properties": {
                             "code": {
                               "const": "no_service_to_terminal"
@@ -1979,7 +2039,6 @@
                   },
                   "source_credits": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "attribution": {
                           "maxLength": 200,
@@ -2003,7 +2062,6 @@
                     "type": "string"
                   },
                   "suggested_terminal": {
-                    "additionalProperties": false,
                     "properties": {
                       "pinned_terminal_name": {
                         "maxLength": 120,
@@ -2048,11 +2106,9 @@
                 "type": "object"
               },
               "PublicErrorEnvelope": {
-                "additionalProperties": false,
                 "properties": {
                   "candidates": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "display": {
                           "maxLength": 200,
@@ -2073,14 +2129,12 @@
                     "type": "array"
                   },
                   "error": {
-                    "additionalProperties": false,
                     "properties": {
                       "code": {
                         "enum": ["PUBLIC_ADDRESS_AMBIGUOUS", "PUBLIC_CAPACITY_UNAVAILABLE", "PUBLIC_CONTACT_UNAVAILABLE", "PUBLIC_CURSOR_EXPIRED", "PUBLIC_CURSOR_INVALID", "PUBLIC_DATA_UNAVAILABLE", "PUBLIC_INVALID_ARGUMENT", "PUBLIC_NOT_FOUND", "PUBLIC_NO_SERVICE", "PUBLIC_OUT_OF_COVERAGE", "PUBLIC_PLACE_AMBIGUOUS", "PUBLIC_RATE_LIMITED", "PUBLIC_SCHEDULE_UNAVAILABLE", "PUBLIC_SEARCH_TOO_BROAD", "PUBLIC_STATION_AMBIGUOUS", "PUBLIC_STATION_NOT_FOUND", "PUBLIC_VERSION_UNSUPPORTED"],
                         "type": "string"
                       },
                       "detail": {
-                        "additionalProperties": false,
                         "properties": {
                           "expected": {
                             "maxLength": 200,
@@ -2124,7 +2178,6 @@
                 "type": "object"
               },
               "PublicListing": {
-                "additionalProperties": false,
                 "properties": {
                   "address_id": {
                     "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
@@ -2239,7 +2292,6 @@
                 "type": "object"
               },
               "PublicListingContact": {
-                "additionalProperties": false,
                 "properties": {
                   "brokerage_name": {
                     "maxLength": 160,
@@ -2299,7 +2351,6 @@
                 "type": "object"
               },
               "PublicTrainOption": {
-                "additionalProperties": false,
                 "properties": {
                   "access_mode": {
                     "description": "How the home-side leg to or from the station is made.",
@@ -2396,7 +2447,6 @@
                   },
                   "legs": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "agency_id": {
                           "pattern": "^[A-Z0-9][A-Z0-9_-]{0,63}$",
@@ -2451,9 +2501,41 @@
                     "type": "array",
                     "uniqueItems": true
                   },
+                  "next_train": {
+                    "description": "The next train if this one is missed: the wait for it and how much later it arrives. Absent after a last train.",
+                    "properties": {
+                      "arrival_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "arrival_later_minutes": {
+                        "maximum": 2880,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "arrival_local": {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}[+-]\\d{2}:\\d{2}$",
+                        "type": "string"
+                      },
+                      "departure_at": {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "departure_local": {
+                        "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}[+-]\\d{2}:\\d{2}$",
+                        "type": "string"
+                      },
+                      "wait_minutes": {
+                        "maximum": 2880,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": ["arrival_at", "arrival_later_minutes", "arrival_local", "departure_at", "departure_local", "wait_minutes"],
+                    "type": "object"
+                  },
                   "other_arrivals": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "arrival_at": {
                           "format": "date-time",
@@ -2545,7 +2627,6 @@
                 "type": "object"
               },
               "PublicWalkOption": {
-                "additionalProperties": false,
                 "properties": {
                   "group": {
                     "enum": ["nearest", "other"],
@@ -2597,7 +2678,7 @@
                 "type": "object"
               }
             },
-            "oneOf": [
+            "anyOf": [
               {
                 "$ref": "#/$defs/PublicCommuteBatch"
               },
@@ -2620,7 +2701,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:97903fa46cbb0691efa54827ef519e6889091a9b36e1b0a9628708f30845d95b"
+          "digest": "sha256:9e11df06484cda8fff6e4286cf6bd4e4b05ad1700b9558edb0bf5e6fb82bec35"
         },
         {
           "name": "report_issue",
@@ -2720,11 +2801,9 @@
           "outputSchema": {
             "$defs": {
               "PublicErrorEnvelope": {
-                "additionalProperties": false,
                 "properties": {
                   "candidates": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "display": {
                           "maxLength": 200,
@@ -2745,14 +2824,12 @@
                     "type": "array"
                   },
                   "error": {
-                    "additionalProperties": false,
                     "properties": {
                       "code": {
                         "enum": ["PUBLIC_ADDRESS_AMBIGUOUS", "PUBLIC_CAPACITY_UNAVAILABLE", "PUBLIC_CONTACT_UNAVAILABLE", "PUBLIC_CURSOR_EXPIRED", "PUBLIC_CURSOR_INVALID", "PUBLIC_DATA_UNAVAILABLE", "PUBLIC_INVALID_ARGUMENT", "PUBLIC_NOT_FOUND", "PUBLIC_NO_SERVICE", "PUBLIC_OUT_OF_COVERAGE", "PUBLIC_PLACE_AMBIGUOUS", "PUBLIC_RATE_LIMITED", "PUBLIC_SCHEDULE_UNAVAILABLE", "PUBLIC_SEARCH_TOO_BROAD", "PUBLIC_STATION_AMBIGUOUS", "PUBLIC_STATION_NOT_FOUND", "PUBLIC_VERSION_UNSUPPORTED"],
                         "type": "string"
                       },
                       "detail": {
-                        "additionalProperties": false,
                         "properties": {
                           "expected": {
                             "maxLength": 200,
@@ -2796,7 +2873,6 @@
                 "type": "object"
               },
               "ReportReceipt": {
-                "additionalProperties": false,
                 "properties": {
                   "reference_id": {
                     "description": "The reference of the stored report.",
@@ -2808,7 +2884,7 @@
                 "type": "object"
               }
             },
-            "oneOf": [
+            "anyOf": [
               {
                 "$ref": "#/$defs/ReportReceipt"
               },
@@ -2831,12 +2907,12 @@
             "openWorld": false,
             "readOnly": false
           },
-          "digest": "sha256:920108d75f675ae9bc627b3c63f981e701fe1152820ad5a914ddf17a1ced37db"
+          "digest": "sha256:3faf3a660dd52a7975a857800865fbd14fc0d1e1e801ec7e257a53dca03daca0"
         },
         {
           "name": "station_info",
           "title": "Station info",
-          "description": "One rail, subway or ferry station on one service date, by ID or name: its lines and the downtown terminals it serves, or that it is one. Covers Chicago, New York and New Jersey, Washington DC, Boston, Philadelphia, South Florida, Minneapolis-St Paul, Denver, Seattle, San Francisco Bay Area, Los Angeles and San Diego.",
+          "description": "Use for questions about one rail, subway or ferry station, by ID or name: its lines, the downtown terminals it serves, last weekday train home, weekend service and parking. Covers Chicago, New York and New Jersey, Washington DC, Boston, Philadelphia, South Florida, Minneapolis-St Paul, Denver, Seattle, San Francisco Bay Area, Los Angeles and San Diego.",
           "inputSchema": {
             "additionalProperties": false,
             "description": "Exactly one of station_id or name. At most one of window_id, arrive_by, or depart_after: it limits terminal_services to the downtown terminals served at that time. Without one, terminal_services is the weekday peak (inbound_am, or outbound_pm when direction is outbound) or, on a Saturday or Sunday service_date, weekend_daytime. arrive_by and depart_after accept a clock time on the service date (H:MM, HH:MM, or HH:MM:SS, the station's local time) or an RFC 3339 date-time with an offset. region_id (a covered area's id, such as chicago-il or ny-nj) limits a name to one area; without it a name found in several areas returns candidates.",
@@ -2895,11 +2971,9 @@
           "outputSchema": {
             "$defs": {
               "PublicErrorEnvelope": {
-                "additionalProperties": false,
                 "properties": {
                   "candidates": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "display": {
                           "maxLength": 200,
@@ -2920,14 +2994,12 @@
                     "type": "array"
                   },
                   "error": {
-                    "additionalProperties": false,
                     "properties": {
                       "code": {
                         "enum": ["PUBLIC_ADDRESS_AMBIGUOUS", "PUBLIC_CAPACITY_UNAVAILABLE", "PUBLIC_CONTACT_UNAVAILABLE", "PUBLIC_CURSOR_EXPIRED", "PUBLIC_CURSOR_INVALID", "PUBLIC_DATA_UNAVAILABLE", "PUBLIC_INVALID_ARGUMENT", "PUBLIC_NOT_FOUND", "PUBLIC_NO_SERVICE", "PUBLIC_OUT_OF_COVERAGE", "PUBLIC_PLACE_AMBIGUOUS", "PUBLIC_RATE_LIMITED", "PUBLIC_SCHEDULE_UNAVAILABLE", "PUBLIC_SEARCH_TOO_BROAD", "PUBLIC_STATION_AMBIGUOUS", "PUBLIC_STATION_NOT_FOUND", "PUBLIC_VERSION_UNSUPPORTED"],
                         "type": "string"
                       },
                       "detail": {
-                        "additionalProperties": false,
                         "properties": {
                           "expected": {
                             "maxLength": 200,
@@ -2971,7 +3043,6 @@
                 "type": "object"
               },
               "PublicStation": {
-                "additionalProperties": false,
                 "properties": {
                   "canonical_url": {
                     "format": "uri",
@@ -2979,7 +3050,22 @@
                     "type": "string"
                   },
                   "downtown_terminal": {
-                    "additionalProperties": false,
+                    "properties": {
+                      "name": {
+                        "maxLength": 120,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "terminal_id": {
+                        "pattern": "^[A-Z0-9][A-Z0-9_-]{0,63}$",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["name", "terminal_id"],
+                    "type": "object"
+                  },
+                  "downtown_with_change": {
+                    "description": "Set when no direct train reaches downtown, or the terminal asked about, but a trip with a change of trains does: the destination it reaches.",
                     "properties": {
                       "name": {
                         "maxLength": 120,
@@ -3004,6 +3090,11 @@
                     "type": "array",
                     "uniqueItems": true
                   },
+                  "last_train_home": {
+                    "description": "The last weekday departure from downtown that reaches this station, HH:MM local time (00:20 is after midnight). Absent where trains run all night.",
+                    "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+                    "type": "string"
+                  },
                   "lat": {
                     "maximum": 90,
                     "minimum": -90,
@@ -3019,6 +3110,29 @@
                     "minimum": 0,
                     "type": "number"
                   },
+                  "parking_district_name": {
+                    "description": "The name of the parking district.",
+                    "maxLength": 60,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "parking_inside_district_daily_usd": {
+                    "description": "The daily fee for cars registered in the parking district; 0 is free for those cars only. State it with the fee for other cars.",
+                    "maximum": 10000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "parking_outside_district_daily_usd": {
+                    "description": "The daily fee for cars registered outside the parking district.",
+                    "maximum": 10000,
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "parking_status": {
+                    "description": "free is a stated price of zero. unknown means no price is known, never that parking is free.",
+                    "enum": ["paid", "free", "unknown"],
+                    "type": "string"
+                  },
                   "region_id": {
                     "maxLength": 64,
                     "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$",
@@ -3026,7 +3140,6 @@
                   },
                   "routes": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "route_id": {
                           "maxLength": 128,
@@ -3054,7 +3167,6 @@
                   },
                   "source_credits": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "attribution": {
                           "maxLength": 200,
@@ -3084,7 +3196,6 @@
                   },
                   "terminal_services": {
                     "items": {
-                      "additionalProperties": false,
                       "properties": {
                         "fare_usd": {
                           "maximum": 10000,
@@ -3121,13 +3232,18 @@
                     },
                     "maxItems": 5,
                     "type": "array"
+                  },
+                  "weekend_service": {
+                    "description": "Weekend trains to and from downtown.",
+                    "enum": ["both", "saturday_only", "none"],
+                    "type": "string"
                   }
                 },
                 "required": ["lat", "lon", "routes", "schema_version", "source_credits", "station_id", "station_name", "terminal_services"],
                 "type": "object"
               }
             },
-            "oneOf": [
+            "anyOf": [
               {
                 "$ref": "#/$defs/PublicStation"
               },
@@ -3150,10 +3266,10 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:1f602956db48ea0c5e9760caa654aa949b7ff41f1475293245aedfe48fca813c"
+          "digest": "sha256:9bb8c8759a1a8ce13b8b24088919e121bb648b22391ebd266b67b8c736faa2d0"
         }
       ],
-      "digest": "sha256:1f362764ac0cc65132e8f3c04375a2c6f0c609650e621524430898041582b118"
+      "digest": "sha256:32cf50371d9d4cf34ca34b110e0f9cf226fb0666f01f2ed34d65d17861c4d03a"
     }
   }
 }

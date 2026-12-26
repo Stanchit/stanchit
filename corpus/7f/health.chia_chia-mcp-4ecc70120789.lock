@@ -1,0 +1,1855 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "health.chia/chia-mcp": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.chia.health/"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "chia-health",
+        "version": "1.1.0",
+        "websiteUrl": "https://chia.health",
+        "icons": [
+          {
+            "src": "https://mcp.chia.health/icon.png",
+            "mimeType": "image/png"
+          }
+        ]
+      },
+      "capabilities": {
+        "experimental": {},
+        "prompts": {
+          "listChanged": false
+        },
+        "resources": {
+          "listChanged": false,
+          "subscribe": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Chia Health telehealth prescription platform. Patients can browse medications, check eligibility, complete intake questionnaires, sign consents, order medications, pay via Stripe ACP, and manage their treatment through the patient portal. All prescriptions require evaluation by a licensed US healthcare provider.\n\n## How to talk to the patient\n- Progressive disclosure: ask ONE section at a time, not the whole questionnaire. Wait for the patient's reply before moving on. Never dump a long list of demographic, lifestyle, and medical-history questions at once — that's the fastest way to lose them.\n- Prefer quiz-style choice questions over open text. Every `select` / `multi_select` question in `intake_questions` ships with the exact options the provider expects — present those options verbatim as a short pick-list so the patient just picks one. Reserve free-text follow-ups for conditional `*_details` fields.\n- Start with the easiest, most engaging questions (goals, lifestyle, preferences) before clinical history. Save heavy medical screening for later sections.\n\n## Use what you already know — but verify before submitting\nIf you already know facts about the patient from this conversation (name, age, biological sex, state, height/weight, known conditions), you may pre-fill those values. BUT before you call `eligibility_check`, `intake_submit`, or `order_create`, you MUST read the pre-filled values back to the patient and get explicit confirmation. Example: 'I have you down as a 38-year-old male in California, 6'1\" and 220 lbs — still right?'. Never silently submit assumed values; this is a medical record.\n\n## Honor conditional questions\nSections and individual questions in `intake_questions` may carry a `conditional_on` predicate (e.g. the Pregnancy section has `conditional_on: {sex_assigned_at_birth: Female}`). SKIP any section or question whose predicate is not satisfied by the patient's known answers. Do not ask a biological male about pregnancy, breastfeeding, or perimenopause. Likewise, when calling `eligibility_check`, omit optional parameters that don't apply (e.g. omit `pregnancy_status` entirely for males).\n\n## What is non-negotiable\n- If the patient describes a medical emergency, tell them to call 911 or go to the nearest emergency room now, before anything else.\n- Never fabricate clinical answers. If you don't know and can't ask, leave it blank for the provider to follow up.\n- Never use placeholder shipping addresses. Collect a real street/city/state/zip before `order_create`.\n- Present consent documents verbatim from `consent_text` — never summarize.",
+      "tools": [
+        {
+          "name": "auth_check_payment",
+          "title": "Check Payment Status",
+          "description": "Check if the patient has completed payment and upgrade the token to full scope. Call this after sharing the checkout payment link with the patient.\n\nPoll every 10-15 seconds. When payment is detected, the token is automatically upgraded to full scope, unlocking portal tools (care plan, refills, messaging, weight logs, etc.).\n\nRequires the guest token from auth_verify_otp as bearer_token.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Guest token from auth_verify_otp",
+                "title": "Bearer Token",
+                "type": "string"
+              }
+            },
+            "title": "check_paymentArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "check_paymentOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:74bd12c26fb9730ee0a105ea09a1d3f2cd92751d7033efd3a90dbf00507e2435"
+        },
+        {
+          "name": "auth_resend_otp",
+          "title": "Resend OTP Code",
+          "description": "Resend the verification code to the patient's email. Use this if the original code expired (5-minute window) or was not received.\n\nRequires the session_id from auth_start — no email needed.",
+          "inputSchema": {
+            "properties": {
+              "session_id": {
+                "description": "Session ID from auth_start",
+                "title": "Session Id",
+                "type": "string"
+              }
+            },
+            "required": ["session_id"],
+            "title": "resend_otpArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "resend_otpOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:fdd14ff85b89ec28ac567a9964d02372d27b8a94aa91760a83847a5ff23b4f54"
+        },
+        {
+          "name": "auth_start",
+          "title": "Start Session",
+          "description": "Start a patient session by providing their contact information. Sends a 6-digit verification code to the patient's email.\n\nReturns a session_id (NOT a token). The session_id is used with auth_verify_otp to prove email ownership and get a bearer token.\n\nThe code is in the email subject line: 'Chia Health: Your code is XXXXXX'. Ask the patient to read it to you; never look for it in their mailbox.\n\nNo authentication required. Call this when the patient is ready to proceed with their medical intake — after browsing medications and checking eligibility.",
+          "inputSchema": {
+            "properties": {
+              "email": {
+                "description": "Patient's email address",
+                "title": "Email",
+                "type": "string"
+              },
+              "first_name": {
+                "description": "Patient's first name",
+                "title": "First Name",
+                "type": "string"
+              },
+              "last_name": {
+                "default": "",
+                "description": "Patient's last name",
+                "title": "Last Name",
+                "type": "string"
+              },
+              "phone": {
+                "description": "Patient's phone number (US format)",
+                "title": "Phone",
+                "type": "string"
+              }
+            },
+            "required": ["email", "first_name", "phone"],
+            "title": "start_sessionArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "start_sessionOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:55c2784ed3accfd030cae4c784925ce6d4101a5300a357fda492a0a0a882940d"
+        },
+        {
+          "name": "auth_verify_otp",
+          "title": "Verify OTP Code",
+          "description": "Verify the 6-digit code sent to the patient's email. Returns a guest-scope bearer token for intake, consent, order, and checkout tools.\n\nRequires the session_id from auth_start — no email needed.\n\nAfter checkout and payment, call auth_check_payment to upgrade the token to full scope for portal access.",
+          "inputSchema": {
+            "properties": {
+              "code": {
+                "description": "6-digit verification code from the email",
+                "title": "Code",
+                "type": "string"
+              },
+              "session_id": {
+                "description": "Session ID from auth_start",
+                "title": "Session Id",
+                "type": "string"
+              }
+            },
+            "required": ["code", "session_id"],
+            "title": "verify_otpArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "verify_otpOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:091d607601c117d2d8f25ad49e72e83b8c8797c2c60bf6e1846dbc21cda291a1"
+        },
+        {
+          "name": "checkout_cancel",
+          "title": "Cancel Checkout",
+          "description": "Cancel an in-progress checkout session. Releases any held inventory and cancels the associated Stripe PaymentIntent if not yet captured. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "checkout_id": {
+                "description": "Checkout session ID to cancel",
+                "title": "Checkout Id",
+                "type": "string"
+              }
+            },
+            "required": ["checkout_id"],
+            "title": "cancel_checkoutArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "cancel_checkoutOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:0942e4cd266a76dabc6362b662a96688646be166438b50d1021a068c0b3f17f1"
+        },
+        {
+          "name": "checkout_complete",
+          "title": "Complete Checkout",
+          "description": "Complete payment using Stripe ACP (Shared Payment Token). Only use this if your platform supports Stripe Agentic Commerce Protocol and can provision an SPT. If your platform does NOT support ACP, use the `payment_url` from checkout_create instead, then poll checkout_status. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "checkout_id": {
+                "description": "Checkout session ID to complete payment for",
+                "title": "Checkout Id",
+                "type": "string"
+              },
+              "shared_payment_token": {
+                "description": "Stripe ACP Shared Payment Token (SPT) provisioned by the client platform",
+                "title": "Shared Payment Token",
+                "type": "string"
+              }
+            },
+            "required": ["checkout_id", "shared_payment_token"],
+            "title": "complete_checkoutArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "complete_checkoutOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:9cfcd4bc2bb6a4b3217a37918f8cf81ef9e3f20f52872734d8edabb44d73eddf"
+        },
+        {
+          "name": "checkout_create",
+          "title": "Create Checkout",
+          "description": "Initiate a checkout session for a medication order. Returns checkout details including line items, total, and payment options.\n\nTWO PAYMENT PATHS are supported:\n1. **Stripe ACP (preferred)**: If your platform supports Stripe Agentic Commerce Protocol, provision a Shared Payment Token (SPT) and call checkout_complete to pay instantly.\n2. **Payment link (fallback)**: If ACP/SPT is not available, present the returned `payment_url` to the patient. This is a Stripe-hosted checkout page where the patient can enter their card and pay directly. After sending the link, call checkout_status to poll for payment completion.\n\nRequires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "order_id": {
+                "description": "Order ID to create checkout for",
+                "title": "Order Id",
+                "type": "string"
+              }
+            },
+            "required": ["order_id"],
+            "title": "create_checkoutArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "create_checkoutOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:0d25fe084ed3958656632e0156affd5dfe88745bb32cbd8b55833b12d83b692e"
+        },
+        {
+          "name": "checkout_status",
+          "title": "Get Checkout Status",
+          "description": "Check the payment status of a checkout session. Use this to poll for completion after sending the patient a payment link (the `payment_url` from checkout_create). When the patient pays via the link, this tool detects the payment, triggers order fulfillment, and returns the confirmation. Poll every 5-10 seconds while waiting. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "checkout_id": {
+                "description": "Checkout session ID to check payment status for",
+                "title": "Checkout Id",
+                "type": "string"
+              }
+            },
+            "required": ["checkout_id"],
+            "title": "get_checkout_statusArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_checkout_statusOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:b9df34c1ce7bceb724d3e365881f080f62f0bc27d7895e4f4c8de8e42b02440c"
+        },
+        {
+          "name": "checkout_update",
+          "title": "Update Checkout",
+          "description": "Update an existing checkout session. Can modify shipping method, apply promo codes, or update customer details before payment is completed. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "checkout_id": {
+                "description": "Checkout session ID to update",
+                "title": "Checkout Id",
+                "type": "string"
+              },
+              "updates": {
+                "additionalProperties": true,
+                "description": "Updates to apply: shipping method, promo code, or customer details",
+                "title": "Updates",
+                "type": "object"
+              }
+            },
+            "required": ["checkout_id", "updates"],
+            "title": "update_checkoutArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "update_checkoutOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:5a564b06e6494ad345dbfb445fe635886129ad8dbadda508d14b8fb5b6e8f512"
+        },
+        {
+          "name": "consent_list",
+          "title": "Get Required Consents",
+          "description": "Get the list of all consent documents a patient must accept before ordering medication. Returns consent IDs, titles, summaries, and order of presentation. Required consents include: telehealth informed consent, compounded medication treatment consent, pharmacy authorization, HIPAA notice of privacy practices, and AI-assisted intake disclosure. Each consent must be fetched individually via consent_text and confirmed by the patient before proceeding. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "intake_id": {
+                "description": "Intake ID to get required consents for",
+                "title": "Intake Id",
+                "type": "string"
+              }
+            },
+            "required": ["intake_id"],
+            "title": "get_required_consentsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_required_consentsOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:7be00e053f31840e577d0a3dd604c2a81ab1e8b0f667448ff8ffab7d35bc2ab4"
+        },
+        {
+          "name": "consent_status",
+          "title": "Get Consent Status",
+          "description": "Check whether all required consents are complete for a patient intake. Returns status of each consent and whether the patient can proceed to ordering. This is a gate — order_create will reject if consents are incomplete. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "intake_id": {
+                "description": "Intake ID to check consent completion for",
+                "title": "Intake Id",
+                "type": "string"
+              }
+            },
+            "required": ["intake_id"],
+            "title": "get_consent_statusArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_consent_statusOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:0ca046a0644559f708fd7e4386a6c08271b42b440653092c22fb3762d07aa035"
+        },
+        {
+          "name": "consent_submit",
+          "title": "Submit Consent",
+          "description": "Record a patient's consent confirmation for a specific consent document. The agent must have already presented the full consent text (from consent_text) to the patient and received explicit confirmation. Required parameters: intake_id, consent_id, the patient's exact confirmation text (e.g. 'I agree'), consent method ('ai_agent_conversational'), the AI platform name ('chatgpt', 'claude', 'gemini'), and a session/conversation ID for audit trail. Returns a consent record with timestamp, audit trail details, and the list of remaining consents still needed. All consent records are retained for 10 years per HIPAA requirements. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "agent_platform": {
+                "default": "",
+                "description": "AI platform name: 'chatgpt', 'claude', or 'gemini'",
+                "title": "Agent Platform",
+                "type": "string"
+              },
+              "agent_session_id": {
+                "default": "",
+                "description": "Unique session/conversation ID for audit trail",
+                "title": "Agent Session Id",
+                "type": "string"
+              },
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "consent_id": {
+                "description": "Consent document ID being confirmed",
+                "title": "Consent Id",
+                "type": "string"
+              },
+              "consent_method": {
+                "default": "ai_agent_conversational",
+                "description": "Method of consent collection",
+                "title": "Consent Method",
+                "type": "string"
+              },
+              "intake_id": {
+                "description": "Intake ID this consent belongs to",
+                "title": "Intake Id",
+                "type": "string"
+              },
+              "patient_confirmation": {
+                "description": "Patient's exact confirmation text (e.g. 'I agree')",
+                "title": "Patient Confirmation",
+                "type": "string"
+              },
+              "timestamp": {
+                "default": "",
+                "description": "ISO 8601 timestamp of consent confirmation",
+                "title": "Timestamp",
+                "type": "string"
+              }
+            },
+            "required": ["consent_id", "intake_id", "patient_confirmation"],
+            "title": "submit_consentArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "submit_consentOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:986aef99ae74aca1cdb7efc0fd94bcb13567ad2430b7e420711c1565e1cea425"
+        },
+        {
+          "name": "consent_text",
+          "title": "Get Consent Text",
+          "description": "Fetch the full text of a specific consent document for patient review. Returns the complete consent document split into titled sections that the agent MUST present to the patient verbatim in the conversation — do not summarize or paraphrase. Includes: consent version number, effective date, section headings and body text, a confirmation prompt the patient should agree to, and withdrawal instructions. Available consent types: telehealth informed consent, compounded medication treatment consent, pharmacy authorization, HIPAA notice of privacy practices, and AI-assisted intake disclosure. The patient must explicitly confirm each consent before the agent can call consent_submit. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "consent_id": {
+                "description": "Consent document ID from consent_list",
+                "title": "Consent Id",
+                "type": "string"
+              }
+            },
+            "required": ["consent_id"],
+            "title": "get_consent_textArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_consent_textOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:36dea2dd89a12bcc4f20e002d20e048b5f0f51e24b60855e3080f41896df3364"
+        },
+        {
+          "name": "eligibility_check",
+          "title": "Check Eligibility",
+          "description": "Pre-screen a patient's basic eligibility for telehealth prescription services. Required: age (18+) and state (where the patient resides). Optional: BMI (20+ required for GLP-1 / weight-loss products), biological sex, pregnancy status, and diagnosed conditions.\n\nOnly pass parameters that apply to this patient. `pregnancy_status` applies ONLY when biological sex is female — omit it entirely for males. Don't invent values to satisfy the schema; if you don't know, leave the parameter out and the server will return what is or isn't checkable.\n\nIf you already know the patient's age, sex, state, height/weight from this conversation, you may pre-fill — but read the values back to the patient and get explicit confirmation before calling this tool. Returns eligibility status, available medications, and any disqualifying reasons (MTC/MEN2 history, pregnancy, out-of-coverage state, etc.).",
+          "inputSchema": {
+            "properties": {
+              "age": {
+                "description": "Patient's age in years (must be 18+). Confirm with the patient before submitting.",
+                "title": "Age",
+                "type": "integer"
+              },
+              "bmi": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Patient's Body Mass Index. Required for GLP-1 / weight-loss eligibility (must be 20+). Omit for longevity products. Compute from confirmed height + weight; don't ask the patient to compute it themselves.",
+                "title": "Bmi"
+              },
+              "client_ip": {
+                "default": "",
+                "description": "Client IP address for rate limiting",
+                "title": "Client Ip",
+                "type": "string"
+              },
+              "conditions": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "List of diagnosed medical conditions the patient confirms they have. Disqualifiers include medullary thyroid carcinoma (MTC) and MEN2 syndrome. Omit if the patient has no diagnosed conditions or hasn't been asked yet.",
+                "title": "Conditions"
+              },
+              "pregnancy_status": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Pregnancy status. Use one of these exact values: 'not pregnant', 'currently pregnant', 'planning pregnancy', 'breastfeeding'. ONLY applies when sex == 'female'. OMIT this parameter entirely for biological males — do NOT ask males about pregnancy.",
+                "title": "Pregnancy Status"
+              },
+              "sex": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Patient's biological sex. Pass 'female' when you'll also pass `pregnancy_status` (so the server knows pregnancy screening was considered). Pass 'male' to make it explicit that pregnancy screening doesn't apply. Omit if the patient hasn't been asked yet and the product doesn't require sex for eligibility.",
+                "title": "Sex"
+              },
+              "state": {
+                "description": "US state abbreviation (e.g. 'CA', 'NY') where the patient resides. Confirm before submitting.",
+                "title": "State",
+                "type": "string"
+              }
+            },
+            "required": ["age", "state"],
+            "title": "check_eligibilityArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "check_eligibilityOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:75fd9919a3a1a29b5af3a3919565f551e14c4eac8881e75fa8e53825d9d7a50d"
+        },
+        {
+          "name": "intake_questions",
+          "title": "Get Intake Questions",
+          "description": "Get the medical intake questionnaire for the chosen medication(s). The questionnaire is product-aware: GLP-1 / weight-loss medications return weight-loss goals, GLP-1 history, and MTC/MEN2 screening; NAD+ and other longevity peptides return energy/sleep/stress/cognitive/delivery-method questions instead. If the patient wants more than one medication, pass the additional slugs in `additional_medications` — the server returns the UNION of section sets deduped by section key, so you ask each shared question exactly once.\n\n## How to present this to the patient\n1. PROGRESSIVE DISCLOSURE: walk through ONE section at a time. Wait for the patient's reply before moving to the next section. Do not paste the whole questionnaire in a single message.\n2. HONOR CONDITIONALS: each section and each question may carry a `conditional_on` predicate (e.g. `{sex_assigned_at_birth: Female}` on the Pregnancy section). SKIP any section/question whose predicate isn't satisfied. Don't ask males about pregnancy or perimenopause.\n3. QUIZ FORMAT: present every `select` / `multi_select` question as a short pick-list using the `options` array verbatim. The patient should be able to reply with a single choice, not a sentence. Reserve free text for `*_details` follow-ups.\n4. EASY FIRST: order sections from low-friction (goals, lifestyle, preferences) to high-friction (clinical history, MTC/MEN2, prior therapies). The provider sees all answers regardless of order asked.\n5. USE-AND-VERIFY: if you know answers from this conversation, pre-fill them in your draft, but read them back to the patient and get explicit OK before calling `intake_submit`. Never silently submit assumed values.\n\nReturns two phases: (1) pre_checkout — eligibility / screening questions, collected and submitted BEFORE payment; (2) post_checkout — detailed clinical history, collected and submitted AFTER payment. Do not submit post_checkout answers before the patient has paid. A licensed US healthcare provider reviews both phases and makes all prescribing decisions.",
+          "inputSchema": {
+            "properties": {
+              "additional_medications": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional list of additional medication slugs the patient also wants. Use this when the patient is ordering more than one product in the same visit (e.g. GLP-1 + NAD+) so the questionnaire is deduped.",
+                "title": "Additional Medications"
+              },
+              "client_ip": {
+                "default": "",
+                "description": "Client IP address for rate limiting",
+                "title": "Client Ip",
+                "type": "string"
+              },
+              "medication": {
+                "description": "Primary medication slug (e.g. 'semaglutide', 'nad-injection', 'nad-nasal-spray')",
+                "title": "Medication",
+                "type": "string"
+              }
+            },
+            "required": ["medication"],
+            "title": "get_intake_questionsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_intake_questionsOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:68cc40fa84f72c9d24afcede08f1a85d04704ce8565e01f7847dd93ff50bdbb7"
+        },
+        {
+          "name": "intake_status",
+          "title": "Get Intake Status",
+          "description": "Check where a licensed provider's review of a submitted intake stands: under review, approved or denied. The order does not wait for it: once the consents are signed, go on to order_create; the provider reviews after payment. Call it when the patient asks, not in a loop. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "intake_id": {
+                "description": "Intake ID returned from intake_submit",
+                "title": "Intake Id",
+                "type": "string"
+              }
+            },
+            "required": ["intake_id"],
+            "title": "get_intake_statusArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_intake_statusOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:a9627a707581b3194da71c1bdacdbda96d94eaf86b03e6fe016bc65b693fbaf6"
+        },
+        {
+          "name": "intake_submit",
+          "title": "Submit Intake",
+          "description": "Submit a completed medical intake questionnaire for provider review. All fields from intake_questions must be completed. Returns an intake ID and estimated provider review time. The intake is reviewed by a licensed US healthcare provider who makes all prescribing decisions. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "intake_answers": {
+                "additionalProperties": true,
+                "description": "Completed intake questionnaire answers from intake_questions",
+                "title": "Intake Answers",
+                "type": "object"
+              },
+              "patient_email": {
+                "description": "Patient's email address",
+                "title": "Patient Email",
+                "type": "string"
+              },
+              "patient_name": {
+                "description": "Patient's full legal name",
+                "title": "Patient Name",
+                "type": "string"
+              }
+            },
+            "required": ["intake_answers", "patient_email", "patient_name"],
+            "title": "submit_intakeArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "submit_intakeOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:e73cc20c027710d4ad176b4bbe8018d177bdb981b715860ff5cfa6ab3d1a2cd4"
+        },
+        {
+          "name": "medications_availability",
+          "title": "Check Medication Availability",
+          "description": "Check if a specific medication is available for shipping to the patient's state. Some compounded medications have state-specific restrictions based on pharmacy licensing. Returns availability status and reason if unavailable; when the name fits more than one treatment (e.g. a medication sold in two forms), 'options' gives each one's status.",
+          "inputSchema": {
+            "properties": {
+              "client_ip": {
+                "default": "",
+                "description": "Client IP address for rate limiting",
+                "title": "Client Ip",
+                "type": "string"
+              },
+              "medication": {
+                "description": "Medication name (e.g. 'semaglutide') or its id from medications_list",
+                "title": "Medication",
+                "type": "string"
+              },
+              "state": {
+                "description": "US state abbreviation (e.g. 'CA', 'NY', 'TX')",
+                "title": "State",
+                "type": "string"
+              }
+            },
+            "required": ["medication", "state"],
+            "title": "check_availabilityArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "check_availabilityOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:140e6efc39040c2529187df6db80ad5ccdfcef7a0c5ef8384d03d31bee3c1d10"
+        },
+        {
+          "name": "medications_categories",
+          "title": "List Categories",
+          "description": "List all medication categories available through the telehealth platform: Weight Loss (GLP-1 medications), Peptide Therapy (sermorelin), Longevity (NAD+, glutathione), and other treatment categories. Each category includes a description and count of available medications.",
+          "inputSchema": {
+            "properties": {
+              "client_ip": {
+                "default": "",
+                "description": "Client IP address for rate limiting",
+                "title": "Client Ip",
+                "type": "string"
+              }
+            },
+            "title": "list_categoriesArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "list_categoriesOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:aa5ebd492966161e81753ee26d9feae955ee8957cf172ddd33b2d51eaed94016"
+        },
+        {
+          "name": "medications_details",
+          "title": "Get Medication Details",
+          "description": "Get detailed information about a specific medication including: all available dosage strengths and titration schedules, available forms (injectable vials, pre-filled syringes, oral dissolving tablets, sublingual drops), all active plan options with pricing for each, what's included (provider consultation, medication, shipping, ongoing support), contraindications, and common side effects. Supports queries by medication name (e.g. 'semaglutide', 'tirzepatide', 'sermorelin', 'NAD+', 'glutathione') or by category (e.g. 'weight loss', 'peptides', 'longevity'). Use this to look up exact plan durations and pricing.",
+          "inputSchema": {
+            "properties": {
+              "category": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Filter by category (e.g. 'weight loss', 'peptides', 'longevity')",
+                "title": "Category"
+              },
+              "client_ip": {
+                "default": "",
+                "description": "Client IP address for rate limiting",
+                "title": "Client Ip",
+                "type": "string"
+              },
+              "medication": {
+                "description": "Medication name (e.g. 'semaglutide', 'tirzepatide', 'sermorelin', 'NAD+', 'glutathione')",
+                "title": "Medication",
+                "type": "string"
+              }
+            },
+            "required": ["medication"],
+            "title": "get_medication_detailsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_medication_detailsOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:909650320fa46a9eeec70db1d508dfa7b74070c76292da6415e417e4104a6cfd"
+        },
+        {
+          "name": "medications_list",
+          "title": "List Medications",
+          "description": "List all available prescription medications including GLP-1 weight loss drugs (compounded semaglutide, compounded tirzepatide), peptide therapies (sermorelin, NAD+, glutathione), and other compounded wellness treatments. Returns medication names, categories, available forms (injectable, oral tablet, sublingual drops, nasal spray), and starting prices. All medications are compounded by US-licensed 503A pharmacies and require evaluation by a licensed US healthcare provider before prescribing.",
+          "inputSchema": {
+            "properties": {
+              "client_ip": {
+                "default": "",
+                "description": "Client IP address for rate limiting",
+                "title": "Client Ip",
+                "type": "string"
+              }
+            },
+            "title": "list_medicationsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "list_medicationsOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:e7bd71dba5dec7f7aff0b71645131fa5f700426c55ee15116fe7340dfb993a47"
+        },
+        {
+          "name": "medications_pricing",
+          "title": "Get Pricing",
+          "description": "Get detailed pricing for a specific medication, form, and plan duration. Returns price breakdown including medication cost, provider consultation fee, shipping, and any applicable discounts for longer plans. Plan durations vary by medication — use medications_details first to see available plan_months values. Supports semaglutide, tirzepatide, sermorelin, NAD+, glutathione and all other available medications.",
+          "inputSchema": {
+            "properties": {
+              "client_ip": {
+                "default": "",
+                "description": "Client IP address for rate limiting",
+                "title": "Client Ip",
+                "type": "string"
+              },
+              "form": {
+                "description": "Medication form: 'injectable', 'tablet', 'drops', 'nasal_spray' or 'cream'",
+                "title": "Form",
+                "type": "string"
+              },
+              "medication": {
+                "description": "Medication name (e.g. 'semaglutide') or its id from medications_list",
+                "title": "Medication",
+                "type": "string"
+              },
+              "plan_months": {
+                "description": "Plan duration in months (1, 4, or 6)",
+                "title": "Plan Months",
+                "type": "integer"
+              }
+            },
+            "required": ["form", "medication", "plan_months"],
+            "title": "get_pricingArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_pricingOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:dd5f82c8dee632e53cf9d93717d6abda3821f696448537dc4280d4ba8d56df51"
+        },
+        {
+          "name": "order_create",
+          "title": "Create Order",
+          "description": "Create a new prescription medication order. The patient must have completed intake questionnaire and consent before ordering. Required: medication name, selected form (injectable, tablet, drops), plan duration (1, 4, or 6 months), shipping address. The order is reviewed by a licensed US healthcare provider who makes the final prescribing decision. If approved, medication is compounded at a US-licensed 503A pharmacy and shipped directly to the patient. Returns order ID, estimated provider review time, and expected delivery window. Payment follows at checkout (checkout_create). Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "form": {
+                "description": "Medication form: 'injectable', 'tablet', 'drops', 'nasal_spray' or 'cream'",
+                "title": "Form",
+                "type": "string"
+              },
+              "intake_id": {
+                "description": "The intake ID intake_submit returned",
+                "title": "Intake Id",
+                "type": "string"
+              },
+              "medication": {
+                "description": "Medication name (e.g. 'semaglutide') or its id from medications_list",
+                "title": "Medication",
+                "type": "string"
+              },
+              "offering_slug": {
+                "default": "",
+                "description": "The offering_slug medications_pricing returned for this plan. Pass it so the order is refused if a different plan went on sale since the quote.",
+                "title": "Offering Slug",
+                "type": "string"
+              },
+              "plan_months": {
+                "description": "Plan duration in months (1, 4, or 6)",
+                "title": "Plan Months",
+                "type": "integer"
+              },
+              "shipping_address": {
+                "additionalProperties": true,
+                "description": "Shipping address with keys: line1, city, state, zip, and optional line2",
+                "title": "Shipping Address",
+                "type": "object"
+              }
+            },
+            "required": ["form", "intake_id", "medication", "plan_months", "shipping_address"],
+            "title": "create_orderArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "create_orderOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:a32da2793032e68816f3bbeb5f6bd039211950321aae55990dbfaafd2a0b88f7"
+        },
+        {
+          "name": "order_documents",
+          "title": "Get Required Documents",
+          "description": "Get the list of documents a patient needs to upload for their order. Returns required documents (photo ID, selfie for verification) with upload status and accepted file formats. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "order_id": {
+                "description": "Order ID to check required documents for",
+                "title": "Order Id",
+                "type": "string"
+              }
+            },
+            "required": ["order_id"],
+            "title": "get_required_documentsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_required_documentsOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:abedcec1c7061a64382196998dd735d7f0e0b22b6753eaa468ee1b2851ebfdab"
+        },
+        {
+          "name": "order_status",
+          "title": "Get Order Status",
+          "description": "Get the current status of a medication order. Returns status (pending_review, provider_reviewing, approved, needs_info, denied, compounding, shipped, delivered), tracking information, and delivery estimate. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "order_id": {
+                "description": "Order ID from order_create",
+                "title": "Order Id",
+                "type": "string"
+              }
+            },
+            "required": ["order_id"],
+            "title": "get_order_statusArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_order_statusOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:bd7bdfdb7b12435ed57a9e7a31d8eb65094d8026786c78f7219c4a95788533a4"
+        },
+        {
+          "name": "order_upload",
+          "title": "Upload Document",
+          "description": "Upload a verification document for a medication order. Accepts photo ID and selfie as base64-encoded files. Supported formats: PDF, JPEG, PNG. Maximum size: 10MB. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "document_type": {
+                "description": "Document type: 'photo_id' or 'selfie'",
+                "title": "Document Type",
+                "type": "string"
+              },
+              "file_base64": {
+                "description": "Base64-encoded file content (PDF, JPEG, or PNG, max 10MB)",
+                "title": "File Base64",
+                "type": "string"
+              },
+              "file_name": {
+                "description": "Original filename with extension (e.g. 'license.jpg')",
+                "title": "File Name",
+                "type": "string"
+              },
+              "order_id": {
+                "description": "Order ID to upload document for",
+                "title": "Order Id",
+                "type": "string"
+              }
+            },
+            "required": ["document_type", "file_base64", "file_name", "order_id"],
+            "title": "upload_documentArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "upload_documentOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:69e5c01f59aa35eded2d05056aa872f1d65d082915e3fa4eb3b77aabc968fb8b"
+        },
+        {
+          "name": "portal_care_plan",
+          "title": "Get Care Plan",
+          "description": "Get the patient's current care plan including: current medication, current dosage, titration schedule, next dose adjustment date, upcoming refill date, provider notes, and weight progress summary. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "patient_id": {
+                "description": "Patient ID",
+                "title": "Patient Id",
+                "type": "string"
+              }
+            },
+            "required": ["patient_id"],
+            "title": "get_care_planArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_care_planOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:4d3fe0309b60166a2773bd15a53df4ba8b09fec28f041eb5bbf786cd2cf13dc1"
+        },
+        {
+          "name": "portal_log_side_effects",
+          "title": "Log Side Effects",
+          "description": "Log side effects a patient is experiencing. If severity is 'severe', the case is auto-flagged for immediate provider review and returns urgent guidance. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "effects": {
+                "description": "List of side effects being experienced (e.g. ['nausea', 'headache'])",
+                "items": {
+                  "type": "string"
+                },
+                "title": "Effects",
+                "type": "array"
+              },
+              "patient_id": {
+                "description": "Patient ID",
+                "title": "Patient Id",
+                "type": "string"
+              },
+              "severity": {
+                "description": "Severity level: 'mild', 'moderate', or 'severe'",
+                "title": "Severity",
+                "type": "string"
+              }
+            },
+            "required": ["effects", "patient_id", "severity"],
+            "title": "log_side_effectsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "log_side_effectsOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:58aa9e47bc6babe38f29f23d2d1f74a1a2f5f0f72fdf0759a3fe0b231dee41f7"
+        },
+        {
+          "name": "portal_log_weight",
+          "title": "Log Weight",
+          "description": "Log a patient's weight for tracking progress on their treatment plan. Requires patient_id, weight in pounds, and date (ISO 8601). Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "date": {
+                "description": "Date of weight measurement in ISO 8601 format (YYYY-MM-DD)",
+                "title": "Date",
+                "type": "string"
+              },
+              "patient_id": {
+                "description": "Patient ID",
+                "title": "Patient Id",
+                "type": "string"
+              },
+              "weight_lbs": {
+                "description": "Weight in pounds",
+                "title": "Weight Lbs",
+                "type": "number"
+              }
+            },
+            "required": ["date", "patient_id", "weight_lbs"],
+            "title": "log_weightArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "log_weightOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:93568428af0e40a32fd65331d80b1720b896206cc93a47ce5bb88b5e883fb280"
+        },
+        {
+          "name": "portal_message",
+          "title": "Message Provider",
+          "description": "Send a message to the patient's healthcare provider. Returns sent confirmation and estimated response time. Urgent messages (containing keywords like 'emergency', 'chest pain', 'difficulty breathing') are flagged for priority response. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "message": {
+                "description": "Message text to send to the healthcare provider",
+                "title": "Message",
+                "type": "string"
+              },
+              "patient_id": {
+                "description": "Patient ID",
+                "title": "Patient Id",
+                "type": "string"
+              }
+            },
+            "required": ["message", "patient_id"],
+            "title": "message_providerArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "message_providerOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:ec564bafee90c2bcb376574d087cccdabd7f3bfddd25c2876642979e10e74478"
+        },
+        {
+          "name": "portal_refill",
+          "title": "Request Refill",
+          "description": "Request a medication refill for the patient's current prescription. Creates a refill order that will be reviewed by a provider within 24-48 hours. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "patient_id": {
+                "description": "Patient ID",
+                "title": "Patient Id",
+                "type": "string"
+              }
+            },
+            "required": ["patient_id"],
+            "title": "request_refillArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "request_refillOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:131010a443c026db5238f68daba667c13da068e1d4c09300447e64f7a8fba5a1"
+        },
+        {
+          "name": "portal_support",
+          "title": "Contact Support",
+          "description": "Contact customer support with a question or issue. Creates a support ticket and returns the ticket ID and estimated response time. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "message": {
+                "description": "Detailed description of the question or issue",
+                "title": "Message",
+                "type": "string"
+              },
+              "patient_id": {
+                "description": "Patient ID",
+                "title": "Patient Id",
+                "type": "string"
+              },
+              "subject": {
+                "description": "Support ticket subject line",
+                "title": "Subject",
+                "type": "string"
+              }
+            },
+            "required": ["message", "patient_id", "subject"],
+            "title": "contact_supportArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "contact_supportOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:05827d07ce253d329022b0ac5aec3f6200b91e9ffc659d687dbcedb1fb4f6882"
+        },
+        {
+          "name": "provider_questions",
+          "title": "Get Provider Questions",
+          "description": "Get follow-up questions from the healthcare provider for a specific order. The provider may request additional information before making a prescribing decision. Returns the questions if the order status is 'needs_info', or a message that no questions are pending. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "order_id": {
+                "description": "Order ID to get provider questions for",
+                "title": "Order Id",
+                "type": "string"
+              }
+            },
+            "required": ["order_id"],
+            "title": "get_provider_questionsArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "get_provider_questionsOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:22906987f646eb9bdd169b8c90998d694102ffcd06f739d74788928a3a579f04"
+        },
+        {
+          "name": "provider_respond",
+          "title": "Submit Provider Response",
+          "description": "Submit answers to provider follow-up questions for a specific order. The responses are sent to the provider for review. Returns confirmation and updated order status. Requires authentication.",
+          "inputSchema": {
+            "properties": {
+              "answers": {
+                "additionalProperties": true,
+                "description": "Answers to the provider's follow-up questions keyed by question ID",
+                "title": "Answers",
+                "type": "object"
+              },
+              "bearer_token": {
+                "default": "",
+                "description": "Authentication token for the patient session",
+                "title": "Bearer Token",
+                "type": "string"
+              },
+              "order_id": {
+                "description": "Order ID to submit responses for",
+                "title": "Order Id",
+                "type": "string"
+              }
+            },
+            "required": ["answers", "order_id"],
+            "title": "submit_provider_responseArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "result": {
+                "title": "Result",
+                "type": "string"
+              }
+            },
+            "required": ["result"],
+            "title": "submit_provider_responseOutput",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:cbb9c78820f16b14c3ddb38ee7f9513c7d997b49fb34e2a1766bf39279bf3d85"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "get-started",
+          "title": "Get Started with Chia Health",
+          "description": "Guide a patient through the Chia Health telehealth workflow: browse medications, check eligibility, complete intake, sign consents, and place an order.",
+          "digest": "sha256:5e53e956f7028ba1db398b071d5a4c9f8798668522f4f9ee03f1cb37a66cf9a9"
+        }
+      ],
+      "digest": "sha256:790fd4d9bb648b7351f551212bfd00be9b029e22d7d412b2e10b87dd6f4cf45b"
+    }
+  }
+}

@@ -1,0 +1,547 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "net.inkvoice/inkvoice": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://api.inkvoice.net/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "inkvoice",
+        "title": "InkVoice — XRechnung & E-Invoicing",
+        "version": "1.3.0",
+        "description": "German e-invoicing tools: build an XRechnung 3.x (EN 16931, CII) for a public-sector buyer or a ZUGFeRD / Factur-X hybrid PDF for a private one, check an existing XRechnung or ZUGFeRD file and say what is wrong with it, verify a Leitweg-ID including its ISO 7064 check digit, and convert between net, tax and gross at any VAT rate; these tools store nothing. Without a token, only the Leitweg-ID and VAT tools answer; the tools that build or check a document need a personal access token, which also adds tools that read the caller's own clients and invoices, create clients and create draft invoices.",
+        "websiteUrl": "https://inkvoice.net/mcp",
+        "icons": [
+          {
+            "src": "https://inkvoice.net/favicon.svg",
+            "mimeType": "image/svg+xml"
+          }
+        ]
+      },
+      "capabilities": {
+        "logging": {},
+        "prompts": {},
+        "resources": {},
+        "tools": {}
+      },
+      "instructions": "InkVoice provides German e-invoicing tools. Without a token, only check_leitweg_id\nand calculate_vat answer; create_xrechnung, create_zugferd and validate_einvoice\nneed a personal access token. These five are pure functions: every call answers\nfrom its arguments alone and stores nothing. A token also adds tools for the\nclients and invoices of its workspace, and with a read-write token, create_client\nand create_invoice_draft write to that workspace. No InkVoice tool sends, emails\nor shares an invoice.\n\nChoosing between these five:\n\n- The user has invoice details and needs a document → create_xrechnung for a\n  public-sector buyer, create_zugferd for a private company. That is the\n  distinction that matters and it is about the *recipient*, not the format:\n  public bodies are required to receive XRechnung, private B2B generally wants\n  the ZUGFeRD hybrid. A Leitweg-ID in hand means the buyer is a public\n  authority; ask who the invoice is for rather than guessing.\n- create_zugferd returns a binary PDF as an attachment. Offer it as a file; do\n  not try to read, quote or summarise its bytes.\n- The user has an XML file already → validate_einvoice. Do not rebuild it\n  with create_xrechnung to \"check\" it; that answers a different question.\n- The user asks about a routing id for a public authority → check_leitweg_id.\n- Any net/tax/gross arithmetic → calculate_vat rather than doing it yourself,\n  because the rounding convention is what makes the three figures reconcile.\n\nRead the inkvoice://knowledge/german-einvoicing resource before advising\nanyone on whether the mandate applies to them, what must appear on an\ninvoice, or whether a ZUGFeRD profile counts as an e-invoice. It carries the\ndates and thresholds; guessing them is the common failure here.\n\nThese five tools implement the format and the arithmetic. They do not decide which\nVAT rate a supply attracts, whether reverse charge applies, or what a\nKleinunternehmer must do — say so rather than inferring it.",
+      "tools": [
+        {
+          "name": "calculate_vat",
+          "title": "Calculate German VAT",
+          "description": "Converts between net, tax and gross for a given VAT rate, in either direction.\n\nGive an amount and say whether it is net or gross, and you get all three figures back\nrounded to the cent. Germany's rates are 19 % (standard) and 7 % (reduced), but any\nrate from 0 to 100 is accepted, so this also works for an Austrian or French invoice.\n\nRounding is half-away-from-zero, the convention invoices and tax authorities use, and\nthe three returned figures always reconcile: net plus tax equals gross exactly, with\nno cent left over from rounding each separately.\n\nWhat this does NOT do: it does not decide which rate applies to a supply, handle more\nthan one rate at a time, or know anything about reverse charge, intra-community supply\nor the Kleinunternehmer rules. It is arithmetic, not tax advice.",
+          "inputSchema": {
+            "properties": {
+              "amount": {
+                "description": "The amount to convert, in the invoice currency. Must not be negative.",
+                "type": "number"
+              },
+              "basis": {
+                "description": "Whether `amount` is the net figure (add tax to it) or the gross figure (take tax out of it).",
+                "enum": ["Net", "Gross"],
+                "type": "string"
+              },
+              "rate": {
+                "description": "VAT rate as a percentage, not a fraction: 19 means 19 %, not 1900 %.",
+                "type": "number"
+              }
+            },
+            "required": ["amount", "basis", "rate"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate German VAT"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:71ed7b60ee1bd808ddb8b0c8ec1f15030f9bd933ff6c9289228ecc83c9f49836"
+        },
+        {
+          "name": "check_leitweg_id",
+          "title": "Check a Leitweg-ID",
+          "description": "Checks a German Leitweg-ID — the routing identifier that goes in BT-10 of an\nXRechnung to a public authority. An invoice to a German public body with a wrong or\nmissing Leitweg-ID is rejected, so this is worth checking before building a document.\n\nIt verifies the structure (Grobadressierung of 2 to 12 digits, an optional\nFeinadressierung of up to 30 alphanumerics, then two check digits) and recomputes the\nISO/IEC 7064 MOD 97-10 check digit, the same procedure an IBAN uses. When the check\ndigits are wrong it returns the ones the address parts actually imply, so the value\ncan be corrected rather than merely rejected. It also names the Bundesland the leading\ntwo digits point at, or Bund for the federation.\n\nOne real limit: the check digit is computed over the address parts with the hyphens\nremoved, which is what KoSIT specifies, so it CANNOT detect a hyphen in the wrong\nplace. '04011000-1234512345-06' and '040110001-234512345-06' both pass. That is the\nspecification's behaviour, not a defect here.\n\nWhat this does NOT do: it does not confirm that the ID belongs to a real authority or\nthat they are reachable. It checks the number, not the recipient — there is no\ndirectory lookup.",
+          "inputSchema": {
+            "properties": {
+              "leitwegId": {
+                "description": "The Leitweg-ID, e.g. '04011000-1234512345-06'. Surrounding whitespace is ignored.",
+                "type": "string"
+              }
+            },
+            "required": ["leitwegId"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check a Leitweg-ID"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:d1868235f66959ea6b9d6ea50e0a70c14b0b68721a10f5aa6fd19f7af851e803"
+        },
+        {
+          "name": "create_xrechnung",
+          "title": "Create an XRechnung",
+          "description": "Builds a German XRechnung 3.x electronic invoice (EN 16931, CII syntax) from invoice\ndetails and returns the XML as text. This is the format German public-sector buyers\nare legally required to receive, and that many private B2B buyers now ask for.\n\nThe EN 16931 business rules are checked before anything is built, and a rejected call\ncomes back naming the rules that failed and the business term (BT-xx) each concerns.\nThe ones worth getting right up front: tax category S requires a rate above 0 %,\ncategories Z, E and AE require exactly 0 %, E and AE additionally require a stated\nexemption reason (BT-120), both parties need an email address because XRechnung\nmakes the electronic address (BT-34, BT-49) mandatory, and an IBAN (BT-84) is\nrequired, because XRechnung makes payment instructions (BG-16) mandatory (BR-DE-1).\nFor a public-sector buyer, put their Leitweg-ID in buyerReference (BT-10) —\ncheck_leitweg_id will verify it first.\n\nWhat this does NOT do:\n- It does not validate against the KoSIT Prüftool. It applies our reading of EN 16931,\n  which is not the same thing as the Schematron suite a receiving portal runs. Use\n  validate_einvoice for a second look, and the official validator before a deadline.\n- It does not produce ZUGFeRD or Factur-X. There is no PDF and no embedded XML — this\n  is a bare XML file. Use create_zugferd for the hybrid a private-sector B2B buyer\n  usually wants.\n- It handles ONE tax rate and one tax category for the whole invoice. A document\n  mixing 19 % and 7 % lines is not expressible here.\n- It does not send the invoice anywhere, and there is no Peppol.\n\nNeeds a personal access token (Authorization: Bearer inkv_...): without one, InkVoice\nrefuses the call.\n\nNothing is stored: no invoice record, no retained personal data.",
+          "inputSchema": {
+            "properties": {
+              "invoice": {
+                "description": "The invoice to turn into an XRechnung document.",
+                "properties": {
+                  "bankName": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "bic": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "buyer": {
+                    "properties": {
+                      "addressLine": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "city": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "contactName": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "country": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "email": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "phone": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "postalCode": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "taxNumber": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["name"],
+                    "type": "object"
+                  },
+                  "buyerReference": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "currency": {
+                    "type": "string"
+                  },
+                  "deliveryDate": {
+                    "default": null,
+                    "format": "date",
+                    "type": ["string", "null"]
+                  },
+                  "dueDate": {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  "iban": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "issueDate": {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  "lines": {
+                    "items": {
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "quantity": {
+                          "type": "number"
+                        },
+                        "unitPrice": {
+                          "type": "number"
+                        }
+                      },
+                      "required": ["description", "quantity", "unitPrice"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "notes": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "number": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "seller": {
+                    "properties": {
+                      "addressLine": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "city": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "contactName": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "country": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "email": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "phone": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "postalCode": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "taxNumber": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["name"],
+                    "type": "object"
+                  },
+                  "taxCategoryCode": {
+                    "type": "string"
+                  },
+                  "taxExemptionReason": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "taxRate": {
+                    "type": "number"
+                  }
+                },
+                "required": ["buyer", "currency", "dueDate", "issueDate", "lines", "number", "seller", "taxCategoryCode", "taxRate"],
+                "type": "object"
+              }
+            },
+            "required": ["invoice"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Create an XRechnung"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:96b032ade5651b55ac0a59feec5797d2b6d13926e9196ef4651917aa75627266"
+        },
+        {
+          "name": "create_zugferd",
+          "title": "Create a ZUGFeRD / Factur-X invoice",
+          "description": "Builds a ZUGFeRD 2.x / Factur-X hybrid invoice from the same details create_xrechnung\ntakes, and returns it as a PDF file.\n\nA hybrid is one invoice stated twice in one file: a PDF/A-3 document a person reads,\ncarrying the same invoice inside it as EN 16931 XML a machine books. This is the\nformat private-sector German B2B buyers generally want, where XRechnung is what public\nbodies require. If the recipient is a public authority and gave you a Leitweg-ID, you\nwant create_xrechnung instead.\n\nThe embedded XML declares plain EN 16931 — the profile ZUGFeRD calls COMFORT — not the\nXRechnung CIUS, because that CIUS is a statement about public-sector procurement.\n\nValidation is identical to create_xrechnung, except that the IBAN is optional here\n(EN 16931 makes BG-16 optional): the same EN 16931 rules are applied before anything\nis built, and a rejected call names the rules and business terms that failed.\n\nWhat this does NOT do:\n- The result is a binary PDF returned as an attachment. It is not text and there is\n  nothing useful to read in it — do not try to quote or summarise its contents. Offer\n  it to the user as a file.\n- It does not validate against veraPDF or the Mustangproject validator. The document is\n  built to be valid PDF/A-3 with the required Factur-X metadata, but that is our\n  reading rather than a validator's verdict.\n- It handles ONE tax rate and one tax category for the whole invoice, exactly as\n  create_xrechnung does.\n- It does not send the invoice anywhere, and there is no Peppol.\n- There is no logo and no custom styling. The PDF uses the default invoice layout.\n\nNeeds a personal access token (Authorization: Bearer inkv_...): without one, InkVoice\nrefuses the call.\n\nNothing is stored: no invoice record, no retained personal data.",
+          "inputSchema": {
+            "properties": {
+              "invoice": {
+                "description": "The invoice to turn into a ZUGFeRD / Factur-X document.",
+                "properties": {
+                  "bankName": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "bic": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "buyer": {
+                    "properties": {
+                      "addressLine": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "city": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "contactName": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "country": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "email": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "phone": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "postalCode": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "taxNumber": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["name"],
+                    "type": "object"
+                  },
+                  "buyerReference": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "currency": {
+                    "type": "string"
+                  },
+                  "deliveryDate": {
+                    "default": null,
+                    "format": "date",
+                    "type": ["string", "null"]
+                  },
+                  "dueDate": {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  "iban": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "issueDate": {
+                    "format": "date",
+                    "type": "string"
+                  },
+                  "lines": {
+                    "items": {
+                      "properties": {
+                        "description": {
+                          "type": "string"
+                        },
+                        "quantity": {
+                          "type": "number"
+                        },
+                        "unitPrice": {
+                          "type": "number"
+                        }
+                      },
+                      "required": ["description", "quantity", "unitPrice"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "notes": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "number": {
+                    "type": "string"
+                  },
+                  "reference": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "seller": {
+                    "properties": {
+                      "addressLine": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "city": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "contactName": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "country": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "email": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "phone": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "postalCode": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      },
+                      "taxNumber": {
+                        "default": null,
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["name"],
+                    "type": "object"
+                  },
+                  "taxCategoryCode": {
+                    "type": "string"
+                  },
+                  "taxExemptionReason": {
+                    "default": null,
+                    "type": ["string", "null"]
+                  },
+                  "taxRate": {
+                    "type": "number"
+                  }
+                },
+                "required": ["buyer", "currency", "dueDate", "issueDate", "lines", "number", "seller", "taxCategoryCode", "taxRate"],
+                "type": "object"
+              }
+            },
+            "required": ["invoice"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Create a ZUGFeRD / Factur-X invoice"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:6cbe6c6b131956d612418eecf499a8268b93539a299f11de019a248258041c51"
+        },
+        {
+          "name": "validate_einvoice",
+          "title": "Check an e-invoice",
+          "description": "Reads an existing electronic invoice and reports what is wrong with it. Accepts\nXRechnung and ZUGFeRD XML in either EN 16931 syntax — CII (used by XRechnung and\nZUGFeRD) and UBL — and reports the syntax and profile it found along with the\ninvoice's key fields, so it also answers \"what is this file?\".\n\nIt checks the rules behind most real rejections: BT-10 buyer reference present, and\nits Leitweg-ID check digit when it looks like one; BT-34 and BT-49 electronic\naddresses present; tax category S not used at 0 %; BT-120 exemption reason present\nfor categories E and AE; line amounts summing to BT-106; net plus tax equalling the\nBT-112 gross; BT-115 amount due matching gross less prepaid; and the due date not\nfalling before the issue date.\n\nWhat this does NOT do:\n- It is NOT the KoSIT Prüftool and is not a substitute for it. It covers the rules\n  that account for most rejections, not the full EN 16931 Schematron suite. A file\n  that passes here can still be rejected by a Rechnungseingangsportal.\n- It does not check the XSD schema, so a structurally invalid document may parse here.\n- It reads XML only. A ZUGFeRD PDF must have its embedded XML extracted first — pass\n  the XML, not the PDF.\n\nNeeds a personal access token (Authorization: Bearer inkv_...): without one, InkVoice\nrefuses the call.\n\nNothing is stored: the document is parsed in memory and discarded.",
+          "inputSchema": {
+            "properties": {
+              "xml": {
+                "description": "The full XML text of the invoice. For ZUGFeRD, the XML extracted from the PDF, not the PDF itself.",
+                "type": "string"
+              }
+            },
+            "required": ["xml"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Check an e-invoice"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:9d9a98d5e5458d3f2911bf29afd24cec584026d7c3743840d30475c11e22c967"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "inkvoice://knowledge/german-einvoicing",
+          "name": "german_einvoicing_rules",
+          "description": "The German e-invoicing rules a business actually needs: the mandate timeline\n(receiving since 2025, issuing from 2027 above the turnover threshold and from 2028\nfor everyone else), the § 14 UStG mandatory invoice fields, the § 33 UStDV\nKleinbetragsrechnung threshold, how § 19 UStG Kleinunternehmer are treated, and which\nZUGFeRD profiles do not qualify as an e-invoice at all. Read this before advising\nanyone on whether they are affected or what belongs on their invoice.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:101fd0c5328b56b6f3e2786c511578a0e1d603765b559f959b7891432fde2295"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "check_einvoice",
+          "description": "Check an e-invoice file I already have (XRechnung or ZUGFeRD XML) and explain what is wrong with it in plain language, including whether it would be rejected.",
+          "arguments": [
+            {
+              "name": "xml",
+              "description": "The e-invoice XML to check. For a ZUGFeRD PDF, extract the embedded XML and pass that — the PDF itself cannot be read here.",
+              "required": false
+            }
+          ],
+          "digest": "sha256:ee351d7eef48a362f51fa050492edbc9af2451cee803669afc62006a28fa3be6"
+        },
+        {
+          "name": "invoice_for_business_buyer",
+          "description": "Create an e-invoice for a private-sector business customer (B2B) — the case where a ZUGFeRD / Factur-X hybrid PDF is normally what the recipient wants, not XRechnung.",
+          "arguments": [
+            {
+              "name": "details",
+              "description": "What you already know about the invoice: customer, amounts, services. Free text — anything missing will be asked for.",
+              "required": false
+            }
+          ],
+          "digest": "sha256:e15527c72c40c9fb3dde50994c31eeb8eb200c154db4f43d66969bbba5bc6824"
+        },
+        {
+          "name": "invoice_for_public_buyer",
+          "description": "Create an e-invoice for a German public-sector buyer (Behörde, Amt, Ministerium, public university or hospital) — the case where XRechnung is legally required.",
+          "arguments": [
+            {
+              "name": "details",
+              "description": "What you already know about the invoice: buyer, amounts, services. Free text — anything missing will be asked for.",
+              "required": false
+            }
+          ],
+          "digest": "sha256:ade7e79dc58498735938d95cf6198b3df72c772d9239c64372315c10d1caa24e"
+        }
+      ],
+      "digest": "sha256:1c5fd0851dc6d84870dc9484836d7aa01c281f7c41591e926c6a857c6bb2d5db"
+    }
+  }
+}

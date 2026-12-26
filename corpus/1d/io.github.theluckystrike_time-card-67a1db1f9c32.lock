@@ -1,0 +1,519 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.theluckystrike/time-card": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://time-card.zovo.one/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "time-card",
+        "version": "1.0.0"
+      },
+      "capabilities": {
+        "resources": {
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "ShiftSum Time Card is a time card calculator: it totals hours worked from clock-in/clock-out punches (multiple in and out per day, overnight shifts, unpaid lunch breaks), splits regular, overtime, and double time per workweek, computes gross pay to the cent, and exports a CSV and a printable PDF timesheet. Call calculate_hours once with every day of the period; re-call it with the full list when the user edits a day.",
+      "tools": [
+        {
+          "name": "calculate_hours",
+          "title": "Calculate hours worked",
+          "description": "Use this when the user wants a time card calculator or hours worked calculator: totaling clock-in/clock-out times for a day, week, or biweekly period, with lunch breaks, multiple in and out punches per day, overnight shifts, 12-hour or 24-hour (military) time, punch rounding (nearest 5/6/15 minutes or the 7-minute rule), overtime and double time per workweek (US federal 40 h, California daily rules, or custom), and gross pay from an hourly rate. Pass times as the user wrote them; times without am/pm (\"9 to 5\") are resolved and the reading is returned in assumptions for the user to confirm. Returns per-day hours in H:MM and decimal, regular/overtime/double-time split, totals, exact gross pay, warnings (overlapping punches, missing clock-out, shifts over 16 h), and CSV and printable PDF timesheet links. Does not compute taxes or take-home pay, give legal advice about breaks or overtime, track time live, or set reminders. Do not use for simple unit conversions without clock times.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "currency": {
+                "description": "ISO currency code for pay amounts, default USD, e.g. EUR or GBP.",
+                "maxLength": 3,
+                "type": "string"
+              },
+              "daily_double_time_after_hours": {
+                "description": "Override the daily double-time threshold in hours, e.g. 12. 0 turns double time off.",
+                "maximum": 24,
+                "minimum": 0,
+                "type": "number"
+              },
+              "daily_overtime_after_hours": {
+                "description": "Override the daily overtime threshold in hours, e.g. 8 (Alaska, Nevada) or 12 (Colorado). 0 turns daily overtime off.",
+                "maximum": 24,
+                "minimum": 0,
+                "type": "number"
+              },
+              "double_time_multiplier": {
+                "description": "Double-time pay multiplier, default 2.",
+                "maximum": 5,
+                "minimum": 1,
+                "type": "number"
+              },
+              "entries": {
+                "description": "One item per worked day (up to 62, e.g. a biweekly or monthly time card). Example: [{\"day\":\"Mon\",\"punches\":[{\"start\":\"8:45\",\"end\":\"17:30\"}],\"unpaid_break_minutes\":30}].",
+                "items": {
+                  "properties": {
+                    "day": {
+                      "description": "Day label: an ISO date \"2026-09-28\", a weekday \"Mon\", or both \"Mon 2026-09-28\". Dates give exact workweeks for biweekly periods.",
+                      "maxLength": 40,
+                      "type": "string"
+                    },
+                    "punches": {
+                      "description": "In/out pairs for this day, in order. Use several pairs for split shifts or a clocked-out lunch, e.g. [{\"start\":\"8:00\",\"end\":\"12:00\"},{\"start\":\"12:30\",\"end\":\"17:00\"}]. Empty list = day off.",
+                      "items": {
+                        "properties": {
+                          "end": {
+                            "anyOf": [
+                              {
+                                "maxLength": 20,
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Clock-out time in the same formats, e.g. \"17:30\" or \"5:30 pm\". An end earlier than the start means the shift crossed midnight (22:00 to 06:30). Leave out if the person has not clocked out yet."
+                          },
+                          "start": {
+                            "description": "Clock-in time, 24-hour or 12-hour with am/pm, e.g. \"8:45\", \"17:30\", \"0730\", \"9:15 am\".",
+                            "maxLength": 20,
+                            "type": "string"
+                          }
+                        },
+                        "required": ["start"],
+                        "type": "object"
+                      },
+                      "maxItems": 8,
+                      "type": "array"
+                    },
+                    "unpaid_break_minutes": {
+                      "description": "Unpaid break or lunch minutes to subtract from this day, e.g. 30. Do not also add it as a separate punch gap.",
+                      "maximum": 720,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "week": {
+                      "description": "Optional workweek number (1, 2) when days have no dates and the grouping is not obvious, e.g. 2 for the second week of a biweekly period.",
+                      "maximum": 10,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["day", "punches"],
+                  "type": "object"
+                },
+                "maxItems": 62,
+                "minItems": 1,
+                "type": "array"
+              },
+              "hourly_rate": {
+                "description": "Optional regular hourly pay rate in the chosen currency for gross pay, e.g. 18.50 (USD) or 1100 (JPY). Leave out for hours only.",
+                "maximum": 1000000,
+                "minimum": 0,
+                "type": "number"
+              },
+              "overtime_multiplier": {
+                "description": "Overtime pay multiplier, default 1.5.",
+                "maximum": 5,
+                "minimum": 1,
+                "type": "number"
+              },
+              "overtime_preset": {
+                "description": "Overtime rule set. us_federal (default): over 40 h per workweek at 1.5x. california: over 8 h/day and 40 h/week at 1.5x, over 12 h/day at 2x, plus the 7th-consecutive-day rule. none: no overtime split.",
+                "enum": ["us_federal", "california", "none"],
+                "type": "string"
+              },
+              "pay_period": {
+                "description": "Optional pay period label printed on the timesheet, e.g. \"Sep 28 - Oct 11, 2026\" or \"Week 40\".",
+                "maxLength": 60,
+                "type": "string"
+              },
+              "rounding": {
+                "description": "Punch rounding applied to each clock-in and clock-out: none (default), nearest_5, nearest_6 (tenth of an hour), nearest_15, or seven_minute_rule (8:07 -> 8:00, 8:08 -> 8:15).",
+                "enum": ["none", "nearest_5", "nearest_6", "nearest_15", "seven_minute_rule"],
+                "type": "string"
+              },
+              "seventh_day_rule": {
+                "description": "California 7th-consecutive-day rule: on the 7th straight workday of a workweek the first 8 h are overtime and the rest double time. Default on for california, off otherwise.",
+                "type": "boolean"
+              },
+              "week_start_day": {
+                "description": "First day of the workweek for dated entries, e.g. \"sun\". Default: the weekday of the earliest date.",
+                "enum": ["sun", "mon", "tue", "wed", "thu", "fri", "sat"],
+                "type": "string"
+              },
+              "weekly_overtime_after_hours": {
+                "description": "Override the weekly overtime threshold in hours, e.g. 40 or 37.5. 0 turns weekly overtime off.",
+                "maximum": 168,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["entries"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "assumptions": {
+                "description": "Readings of ambiguous clock times (no am/pm) that the user should confirm; empty when none.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "days": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "break_minutes": {
+                      "type": "number"
+                    },
+                    "date": {
+                      "type": ["string", "null"]
+                    },
+                    "decimal": {
+                      "type": "number"
+                    },
+                    "display": {
+                      "type": "string"
+                    },
+                    "double_time": {
+                      "type": "number"
+                    },
+                    "flags": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "hhmm": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "minutes": {
+                      "type": "number"
+                    },
+                    "overtime": {
+                      "type": "number"
+                    },
+                    "punches": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "hhmm": {
+                            "type": ["string", "null"]
+                          },
+                          "in": {
+                            "type": "string"
+                          },
+                          "in_rounded": {
+                            "type": "string"
+                          },
+                          "next_day": {
+                            "type": "boolean"
+                          },
+                          "out": {
+                            "type": ["string", "null"]
+                          },
+                          "out_rounded": {
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": ["hhmm", "in", "in_rounded", "next_day", "out", "out_rounded"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "regular": {
+                      "type": "number"
+                    },
+                    "seventh_day": {
+                      "type": "boolean"
+                    },
+                    "week": {
+                      "type": "number"
+                    }
+                  },
+                  "required": ["break_minutes", "date", "decimal", "display", "double_time", "flags", "hhmm", "label", "minutes", "overtime", "punches", "regular", "seventh_day", "week"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "downloads": {
+                "additionalProperties": false,
+                "properties": {
+                  "csv": {
+                    "type": "string"
+                  },
+                  "pdf": {
+                    "type": "string"
+                  }
+                },
+                "required": ["csv", "pdf"],
+                "type": "object"
+              },
+              "note": {
+                "type": "string"
+              },
+              "pay": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "currency": {
+                        "type": "string"
+                      },
+                      "double_time_pay": {
+                        "type": "number"
+                      },
+                      "formatted": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "double_time_pay": {
+                            "type": "string"
+                          },
+                          "gross_pay": {
+                            "type": "string"
+                          },
+                          "hourly_rate": {
+                            "type": "string"
+                          },
+                          "overtime_pay": {
+                            "type": "string"
+                          },
+                          "regular_pay": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["double_time_pay", "gross_pay", "hourly_rate", "overtime_pay", "regular_pay"],
+                        "type": "object"
+                      },
+                      "gross_pay": {
+                        "type": "number"
+                      },
+                      "hourly_rate": {
+                        "type": "number"
+                      },
+                      "overtime_pay": {
+                        "type": "number"
+                      },
+                      "regular_pay": {
+                        "type": "number"
+                      }
+                    },
+                    "required": ["currency", "double_time_pay", "formatted", "gross_pay", "hourly_rate", "overtime_pay", "regular_pay"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pay_period": {
+                "type": ["string", "null"]
+              },
+              "settings": {
+                "additionalProperties": false,
+                "properties": {
+                  "currency": {
+                    "type": "string"
+                  },
+                  "daily_double_time_after_hours": {
+                    "type": "number"
+                  },
+                  "daily_overtime_after_hours": {
+                    "type": "number"
+                  },
+                  "double_time_multiplier": {
+                    "type": "number"
+                  },
+                  "hourly_rate": {
+                    "type": ["number", "null"]
+                  },
+                  "overtime_multiplier": {
+                    "type": "number"
+                  },
+                  "overtime_preset": {
+                    "type": "string"
+                  },
+                  "rounding": {
+                    "type": "string"
+                  },
+                  "rounding_label": {
+                    "type": "string"
+                  },
+                  "rules": {
+                    "type": "string"
+                  },
+                  "seventh_day_rule": {
+                    "type": "boolean"
+                  },
+                  "time_format": {
+                    "type": "string"
+                  },
+                  "week_start_day": {
+                    "type": ["string", "null"]
+                  },
+                  "weekly_overtime_after_hours": {
+                    "type": "number"
+                  }
+                },
+                "required": ["currency", "daily_double_time_after_hours", "daily_overtime_after_hours", "double_time_multiplier", "hourly_rate", "overtime_multiplier", "overtime_preset", "rounding", "rounding_label", "rules", "seventh_day_rule", "time_format", "week_start_day", "weekly_overtime_after_hours"],
+                "type": "object"
+              },
+              "totals": {
+                "additionalProperties": false,
+                "properties": {
+                  "days_worked": {
+                    "type": "number"
+                  },
+                  "decimal": {
+                    "type": "number"
+                  },
+                  "double_time": {
+                    "type": "number"
+                  },
+                  "double_time_hhmm": {
+                    "type": "string"
+                  },
+                  "hhmm": {
+                    "type": "string"
+                  },
+                  "minutes": {
+                    "type": "number"
+                  },
+                  "overtime": {
+                    "type": "number"
+                  },
+                  "overtime_hhmm": {
+                    "type": "string"
+                  },
+                  "regular": {
+                    "type": "number"
+                  },
+                  "regular_hhmm": {
+                    "type": "string"
+                  }
+                },
+                "required": ["days_worked", "decimal", "double_time", "double_time_hhmm", "hhmm", "minutes", "overtime", "overtime_hhmm", "regular", "regular_hhmm"],
+                "type": "object"
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "weeks": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "decimal": {
+                      "type": "number"
+                    },
+                    "double_time": {
+                      "type": "number"
+                    },
+                    "hhmm": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "minutes": {
+                      "type": "number"
+                    },
+                    "overtime": {
+                      "type": "number"
+                    },
+                    "regular": {
+                      "type": "number"
+                    },
+                    "week": {
+                      "type": "number"
+                    }
+                  },
+                  "required": ["decimal", "double_time", "hhmm", "label", "minutes", "overtime", "regular", "week"],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["assumptions", "days", "downloads", "note", "pay", "pay_period", "settings", "totals", "warnings", "weeks"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Calculate hours worked"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "meta": {
+            "openai/outputTemplate": "ui://widget/time-card-v3-1.0.0-1c3527db5f8ff86d3aa7a0f46887a5bb5b295301f57e9dab7df51a9e22335a81.html",
+            "openai/toolInvocation/invoked": "Time card ready",
+            "openai/toolInvocation/invoking": "Adding up hours",
+            "openai/widgetAccessible": true,
+            "ui": {
+              "resourceUri": "ui://widget/time-card-v3-1.0.0-1c3527db5f8ff86d3aa7a0f46887a5bb5b295301f57e9dab7df51a9e22335a81.html"
+            }
+          },
+          "digest": "sha256:00040fa738a19b76fea1ae02ac049926c30b58b16866eaf1b70242b4cafb420d"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "ui://widget/time-card-v3-1.0.0-1c3527db5f8ff86d3aa7a0f46887a5bb5b295301f57e9dab7df51a9e22335a81.html",
+          "name": "time-card-widget",
+          "title": "ShiftSum Time Card view",
+          "description": "Interactive view for ShiftSum Time Card.",
+          "mimeType": "text/html;profile=mcp-app",
+          "meta": {
+            "ui": {
+              "csp": {
+                "connectDomains": [],
+                "resourceDomains": []
+              },
+              "domain": "https://time-card.zovo.one",
+              "prefersBorder": true
+            }
+          },
+          "digest": "sha256:78116d02f3e347db8eb9e3a483e56d8f3ecd9ad06658be3168602d13f2816edd"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "ui://widget/time-card-{version}.html",
+          "name": "time-card-widget-legacy",
+          "title": "ShiftSum Time Card view (previous versions)",
+          "mimeType": "text/html;profile=mcp-app",
+          "digest": "sha256:ae4eb93e8fe3da9307b002ace8f4e62891d92fb122c81670f21e1552fad73d72"
+        }
+      ],
+      "digest": "sha256:8a1b04c580aeebfdb60cfae26208e28fae2cde1821f707545450fb0257ac8f92"
+    }
+  }
+}

@@ -1,0 +1,981 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "fit.occam/occam": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://occam.fit/mcp/"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "sr-mcp",
+        "version": "0.1.1"
+      },
+      "capabilities": {
+        "experimental": {},
+        "prompts": {
+          "listChanged": false
+        },
+        "resources": {
+          "listChanged": false,
+          "subscribe": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Symbolic regression as a service. Tools:\n- sindy_run: sparse dynamics identification from time series (seconds).\n- pysr_run: evolutionary symbolic regression returning a Pareto front (10s-5m).\n- pysr_uncertainty: bootstrap confidence intervals for a frozen expression's\n  fit constants, with optional prediction bands on an x-grid.\n- feature_request: log a capability request for prioritization.\n\nFree tier: 100 rows, 8 variables (no payment). Paid tier pricing:\n  sindy_run = $0.05 + $0.01/100 extra rows + $0.01*extra_vars^2\n  pysr_run  = $0.25 + $0.03/100 extra rows + $0.01*extra_features^2\nPaid via x402 (USDC on Base) or MPP/Stripe (card). MPP/Stripe adds a\nflat $0.35 per-transaction fee on top of the base price to cover\nStripe's processing fee, so crypto-native callers paying via x402 get\nthe lower rate. Oversize requests are accepted without a payment\nargument — the tool responds with a payment_required result\ncontaining pricing and payment options to use.\n\nResponses include LaTeX forms of every returned equation (expression_latex,\nbest_expression_latex) for paste-ready publication output. pysr_run also\nreturns queue_seconds (server saturation signal) and a top-level warning\nfield when the dataset exceeds advisory dimensions.\n\nResources: occam://pricing (structured pricing/limits JSON),\noccam://tool-schemas (full response-body schemas for every tool),\noccam://privacy-policy, occam://citation-info. Prompt: getting_started.\nData policy: https://occam.fit/policy. Citation info: https://occam.fit/cite.\n",
+      "tools": [
+        {
+          "name": "feature_request",
+          "description": "Request a feature that Occam doesn't support yet.\n\n    Use this when you need a capability that Occam doesn't currently\n    offer. Requests are logged and used to prioritize development.\n\n    Rate limit: 5 requests/hour per IP, 50/hour global — stricter than\n    the compute tools' 10/hour to prevent log flooding. Descriptions\n    longer than 500 characters are truncated.\n    ",
+          "inputSchema": {
+            "properties": {
+              "description": {
+                "description": "A short description of the feature you need. Examples: 'LaTeX output for equations', 'support for ODE constraints', 'GPU-accelerated search', 'larger dataset limits'. Helps prioritize development.",
+                "title": "Description",
+                "type": "string"
+              }
+            },
+            "required": ["description"],
+            "title": "request_featureArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "title": "Description",
+                "type": "string"
+              },
+              "message": {
+                "title": "Message",
+                "type": "string"
+              },
+              "ok": {
+                "title": "Ok",
+                "type": "boolean"
+              }
+            },
+            "required": ["description", "message", "ok"],
+            "title": "FeatureRequestResult",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Request a Feature"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:def2307eaa84588b1dc7795bff745b7afb030258e2f6783be77b270ba07abd7f"
+        },
+        {
+          "name": "pysr_run",
+          "description": "Evolutionary Symbolic Regression (PySR).\n\n    Discovers algebraic equations y = f(x1, x2, ...) from feature/target\n    data. Returns a Pareto front ranked by the complexity/accuracy\n    tradeoff. Slower than SINDy (10-60s); searches often terminate early\n    on convergence. For differential equations from time series, use\n    sindy_run instead.\n\n    Pricing: free tier up to 100 rows × 8 features, 60s timeout. Beyond\n    that, $0.25 + $0.03 per 100 extra rows + $0.01 per extra feature\n    squared, timeout up to 300s (5 min), via x402 (USDC on Base) or\n    MPP/Stripe. MPP/Stripe adds a flat $0.35 per-transaction fee (Stripe\n    processing), so the MPP challenge amount in a `payment_required`\n    response is $0.35 higher than the x402 amount for the same base\n    price; x402 gets the lower rate. Omit `payment` for free-tier\n    requests; paid requests without a valid credential receive a\n    `payment_required` result with pricing and accepted schemes. Full\n    pricing: occam://pricing\n\n    Advisory limits: jobs over 50,000 rows or 20 features are accepted\n    but may not converge; response carries a top-level `warning`.\n\n    Operators: fixed supported set only — custom operators (e.g.\n    'inv(x) = 1/x') are rejected. Unary: sin, cos, tan, exp, log, log2,\n    log10, sqrt, abs, sinh, cosh, tanh. Binary: +, -, *, /, ^.\n    See also prompt `supported_operators`.\n\n    Loss metric: `loss` (in `pareto_front[].loss` and `best_loss`) is\n    mean squared error between model prediction and `y` on the full\n    training set — not RMSE, and not normalized by Var(y). A threshold\n    appropriate for one dataset scales with y's magnitude, so set\n    `loss_threshold` with that in mind (e.g. for y values near 1.0,\n    1e-6 is a tight fit; for y near 1000, the equivalent is 1.0).\n\n    Early termination: set `loss_threshold` to stop at your noise floor.\n    The server also stops when the search stalls (<1% improvement in the\n    last third of the budget); disable with `stall_detection=false`.\n    Response `stop_reason` is one of: loss_threshold, stall, timeout,\n    natural.\n\n    If `feature_names` is supplied, its length must equal the number of\n    columns in `X`; a mismatch is rejected with a validation error.\n\n    Follow-up: call `pysr_uncertainty` with a chosen expression and the\n    same dataset for bootstrap confidence intervals on its fit constants\n    and optional prediction bands.\n\n    Rate limit: 10 requests/hour per IP, 200/hour global, max queue\n    depth 20 (shared with sindy_run and pysr_uncertainty).\n\n    Response (success) includes `pareto_front[]` (each with `complexity`,\n    `loss`, `expression`, `expression_latex`), `best_expression`,\n    `best_expression_latex`, `best_loss`, `best_complexity`, `stop_reason`,\n    `elapsed_seconds`, `queue_seconds` (>0 = server saturated; use as\n    backoff signal), optional `warning`, optional `_meta` (MPP receipt).\n    Full response and payment-required schemas: occam://tool-schemas\n\n    Example request:\n      X=[[0.0], [1.0], [2.0], [3.0], [4.0]], y=[1.0, 3.0, 5.0, 7.0, 9.0],\n      feature_names=[\"x\"], max_complexity=10, timeout_seconds=15\n\n    Policy: occam://privacy-policy — Citation: occam://citation-info\n    ",
+          "inputSchema": {
+            "properties": {
+              "X": {
+                "description": "2D array of input features. Each row is an observation, each column is a feature. Minimum 5 rows. Free tier: 100 rows, 8 features. Paid tier: up to 50,000 rows, 20 features.",
+                "examples": [
+                  [
+                    [0],
+                    [1],
+                    [2],
+                    [3],
+                    [4]
+                  ]
+                ],
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "minItems": 5,
+                "title": "X",
+                "type": "array"
+              },
+              "binary_operators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Allowed binary operators, drawn from the fixed supported set: +, -, *, /, ^. Custom operators are NOT supported. Default: +, -, *, /. Pass [] for none.",
+                "title": "Binary Operators"
+              },
+              "feature_names": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Names for each variable/feature column. Defaults to x0, x1, ...",
+                "title": "Feature Names"
+              },
+              "loss_threshold": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional early-stop threshold on the best loss found. If set, the search terminates as soon as any Pareto-front member reaches a loss at or below this value, even if the timeout has not been reached. Useful when you know your noise floor. Default: None (no user threshold; the search runs until the stall detector or timeout).",
+                "title": "Loss Threshold"
+              },
+              "max_complexity": {
+                "default": 20,
+                "description": "Maximum expression tree size. Higher allows more complex expressions. Default 20, max 25.",
+                "maximum": 25,
+                "minimum": 1,
+                "title": "Max Complexity",
+                "type": "integer"
+              },
+              "payment": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Payment credential. Accepts either a JSON object or a JSON-encoded string (FastMCP's transport pre-parses strings whose field annotation is non-bare-`str` into objects, so the object form is canonical; the string form is accepted for legacy callers). Required when the dataset exceeds the free tier (100 rows, 8 variables). Omit for free-tier requests. For x402: {\"transaction\":\"0x...\",\"network\":\"...\",\"priceToken\":\"...\"}. For MPP/Stripe: {\"challenge\":{...},\"payload\":\"...\"}. For prepaid API key: {\"scheme\":\"prepaid\",\"api_key\":\"occ_live_...\",\"request_id\":\"<optional uuid>\"}.",
+                "title": "Payment"
+              },
+              "populations": {
+                "default": 15,
+                "description": "Number of evolutionary populations for the search. Default 15, max 20.",
+                "maximum": 20,
+                "minimum": 1,
+                "title": "Populations",
+                "type": "integer"
+              },
+              "stall_detection": {
+                "default": true,
+                "description": "When true (default), the server stops the search early if the best loss has not improved by more than 1% during the last third of the time budget. This reclaims compute once the search has converged. Set to false only if you want the search to run for the full timeout regardless of progress.",
+                "title": "Stall Detection",
+                "type": "boolean"
+              },
+              "timeout_seconds": {
+                "default": 60,
+                "description": "Wall clock time limit in seconds. Free tier: max 60. Paid tier: max 300 (5 minutes). Default 60.",
+                "maximum": 300,
+                "minimum": 1,
+                "title": "Timeout Seconds",
+                "type": "integer"
+              },
+              "unary_operators": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Allowed unary operators, drawn from the fixed supported set: sin, cos, tan, exp, log, log2, log10, sqrt, abs, sinh, cosh, tanh. Custom operators (e.g. 'inv(x) = 1/x') are NOT supported — only the names listed are accepted. Default: sin, cos, exp, log, sqrt. Pass [] for none.",
+                "title": "Unary Operators"
+              },
+              "y": {
+                "description": "Target values, one per row of X.",
+                "examples": [
+                  [1.02, 2.97, 5.01, 7.03, 8.98]
+                ],
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 5,
+                "title": "Y",
+                "type": "array"
+              }
+            },
+            "required": ["X", "y"],
+            "title": "run_pysr_toolArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "PySRParetoEntry": {
+                "additionalProperties": true,
+                "properties": {
+                  "complexity": {
+                    "title": "Complexity",
+                    "type": "integer"
+                  },
+                  "expression": {
+                    "title": "Expression",
+                    "type": "string"
+                  },
+                  "expression_latex": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Expression Latex"
+                  },
+                  "loss": {
+                    "title": "Loss",
+                    "type": "number"
+                  }
+                },
+                "required": ["complexity", "expression", "expression_latex", "loss"],
+                "title": "PySRParetoEntry",
+                "type": "object"
+              }
+            },
+            "additionalProperties": true,
+            "properties": {
+              "best_complexity": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Best Complexity"
+              },
+              "best_expression": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Best Expression"
+              },
+              "best_expression_latex": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Best Expression Latex"
+              },
+              "best_loss": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Best Loss"
+              },
+              "elapsed_seconds": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Elapsed Seconds"
+              },
+              "pareto_front": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/PySRParetoEntry"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Pareto Front"
+              },
+              "queue_seconds": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Queue Seconds"
+              },
+              "stop_reason": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Stop Reason"
+              },
+              "warning": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Warning"
+              }
+            },
+            "title": "PySRRunResult",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Run PySR"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:c879973f121e066430ad2ae3da943c11b40cfea2477fde690d4f8dbabb691cec"
+        },
+        {
+          "name": "pysr_uncertainty",
+          "description": "Bootstrap confidence intervals for the numeric constants of a\n    frozen expression, plus optional prediction bands on an x-grid.\n\n    Typical flow: call pysr_run, pick an expression from the response\n    (best_expression or a pareto_front entry), pass it back here with\n    the same dataset to get CIs on its fit constants.\n\n    Returns frequentist bootstrap confidence intervals, not Bayesian\n    credible intervals — posterior inference over expression structures\n    is an open research problem. This tool freezes the expression\n    chosen by the caller and bootstraps only its numeric constants;\n    uncertainty about *which* expression is correct is not quantified.\n\n    Bootstrap semantics:\n      - If y_sigma is supplied, uses parametric bootstrap\n        (y_b = y + Normal(0, y_sigma)). CI reflects user-stated\n        measurement noise.\n      - Otherwise uses residual bootstrap: fit once, resample residuals.\n        CI reflects estimated-from-residuals noise.\n\n    Only Float constants in the expression become free parameters.\n    Integers stay structural (the 2 in x**2 is a function-class choice,\n    not a fit constant). Expressions with no Float constants\n    (e.g. \"x + y\") will be rejected with a validation error.\n\n    Expression grammar: the `expression` string is parsed by sympy.\n    Accepted operators are the same set pysr_run emits: unary `sin`,\n    `cos`, `tan`, `exp`, `log`, `log2`, `log10`, `sqrt`, `abs`, `sinh`,\n    `cosh`, `tanh`; binary `+`, `-`, `*`, `/`, `^` (or `**`). Whitespace\n    and parenthesization are free. Every free symbol in the expression\n    must correspond to an entry in `feature_names` — an unrecognised\n    symbol is silently treated as a fresh sympy Symbol and the fit will\n    fail downstream rather than reject early. Parse failures (syntax\n    errors, malformed operators) surface as tool errors.\n\n    If `feature_names` is supplied, its length must equal the number of\n    columns in `X`; a mismatch is rejected with a validation error.\n\n    Pricing: always free, regardless of dataset size. This tool has no\n    `payment` parameter and is never subject to the x402/Stripe gate.\n    Large bootstrap jobs still count against the shared rate limit\n    below, so budget `n_resamples` accordingly.\n\n    Rate limit: 10 requests/hour per IP, 200/hour global, max queue\n    depth 20 (shared with sindy_run and pysr_run).\n    ",
+          "inputSchema": {
+            "properties": {
+              "X": {
+                "description": "2D array of input features. Each row is an observation, each column is a feature. Minimum 5 rows. Free tier: 100 rows, 8 features. Paid tier: up to 50,000 rows, 20 features.",
+                "examples": [
+                  [
+                    [0],
+                    [1],
+                    [2],
+                    [3],
+                    [4]
+                  ]
+                ],
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "minItems": 5,
+                "title": "X",
+                "type": "array"
+              },
+              "alpha": {
+                "default": 0.05,
+                "description": "Significance level. 0.05 → 95%% CI. Default 0.05.",
+                "exclusiveMaximum": 1,
+                "exclusiveMinimum": 0,
+                "title": "Alpha",
+                "type": "number"
+              },
+              "expression": {
+                "description": "The expression to bootstrap, as returned by pysr_run (`best_expression` or a `pareto_front[i].expression`). Only numeric Float constants are treated as free parameters — integers in the expression (e.g. the 2 in x**2) stay structural.",
+                "examples": ["2.0*x0 + 1.0"],
+                "title": "Expression",
+                "type": "string"
+              },
+              "feature_names": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Names for each variable/feature column. Defaults to x0, x1, ...",
+                "title": "Feature Names"
+              },
+              "n_resamples": {
+                "default": 100,
+                "description": "Number of bootstrap resamples. Higher = tighter CIs, more compute. Default 100.",
+                "maximum": 500,
+                "minimum": 10,
+                "title": "N Resamples",
+                "type": "integer"
+              },
+              "x_grid": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional 2D grid of feature values at which to report a prediction band. Must have the same number of columns as X. Omit to skip prediction-band computation.",
+                "title": "X Grid"
+              },
+              "y": {
+                "description": "Target values, one per row of X.",
+                "examples": [
+                  [1.02, 2.97, 5.01, 7.03, 8.98]
+                ],
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 5,
+                "title": "Y",
+                "type": "array"
+              },
+              "y_sigma": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "number"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Optional per-point measurement standard deviations, or a single scalar applied to all points. When supplied, the helper uses parametric bootstrap (y_b = y + Normal(0, y_sigma)); otherwise it uses residual bootstrap. Supplying y_sigma also improves the initial weighted fit.",
+                "title": "Y Sigma"
+              }
+            },
+            "required": ["X", "expression", "y"],
+            "title": "run_pysr_uncertainty_toolArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "UncertaintyCoefficient": {
+                "additionalProperties": true,
+                "properties": {
+                  "ci": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "title": "Ci",
+                    "type": "array"
+                  },
+                  "estimate": {
+                    "title": "Estimate",
+                    "type": "number"
+                  },
+                  "initial": {
+                    "title": "Initial",
+                    "type": "number"
+                  },
+                  "name": {
+                    "title": "Name",
+                    "type": "string"
+                  }
+                },
+                "required": ["ci", "estimate", "initial", "name"],
+                "title": "UncertaintyCoefficient",
+                "type": "object"
+              },
+              "UncertaintyPredictionPoint": {
+                "additionalProperties": true,
+                "properties": {
+                  "ci": {
+                    "maxItems": 2,
+                    "minItems": 2,
+                    "prefixItems": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "number"
+                      }
+                    ],
+                    "title": "Ci",
+                    "type": "array"
+                  },
+                  "estimate": {
+                    "title": "Estimate",
+                    "type": "number"
+                  },
+                  "x": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "title": "X",
+                    "type": "array"
+                  }
+                },
+                "required": ["ci", "estimate", "x"],
+                "title": "UncertaintyPredictionPoint",
+                "type": "object"
+              }
+            },
+            "additionalProperties": true,
+            "description": "Always a success shape — pysr_uncertainty is never paid.",
+            "properties": {
+              "alpha": {
+                "title": "Alpha",
+                "type": "number"
+              },
+              "bootstrap_method": {
+                "title": "Bootstrap Method",
+                "type": "string"
+              },
+              "coefficients": {
+                "items": {
+                  "$ref": "#/$defs/UncertaintyCoefficient"
+                },
+                "title": "Coefficients",
+                "type": "array"
+              },
+              "n_requested_resamples": {
+                "title": "N Requested Resamples",
+                "type": "integer"
+              },
+              "n_successful_resamples": {
+                "title": "N Successful Resamples",
+                "type": "integer"
+              },
+              "note": {
+                "title": "Note",
+                "type": "string"
+              },
+              "prediction_ci": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/UncertaintyPredictionPoint"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Prediction Ci"
+              }
+            },
+            "required": ["alpha", "bootstrap_method", "coefficients", "n_requested_resamples", "n_successful_resamples", "note"],
+            "title": "PySRUncertaintyResult",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Bootstrap uncertainty for a PySR expression"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:51453be7d1748a30241f3dc7fea8f6ae356f50791ee9e6a9e2ada87c4998ee30"
+        },
+        {
+          "name": "sindy_run",
+          "description": "Sparse Identification of Nonlinear Dynamics (SINDy).\n\n    Recovers governing differential equations (dx/dt = f(x)) from time\n    series data. Returns human-readable sparse expressions. Fast (seconds).\n    For algebraic y = f(x) relationships without time structure, use\n    pysr_run instead.\n\n    Pricing: free tier up to 100 rows and 8 variables. Beyond that,\n    $0.05 + $0.01 per 100 extra rows + $0.01 per extra variable squared,\n    via x402 (USDC on Base) or MPP/Stripe. MPP/Stripe adds a flat $0.35\n    per-transaction fee (Stripe processing), so the MPP challenge amount\n    in a `payment_required` response is $0.35 higher than the x402 amount\n    for the same base price; x402 gets the lower rate. Omit `payment`\n    for free-tier requests; paid requests without a valid credential\n    receive a `payment_required` result with pricing and accepted schemes.\n    Full pricing table as structured JSON: occam://pricing\n\n    Advisory limits: jobs over 500,000 rows or 50 variables are accepted\n    but may not converge within the time budget; the response carries a\n    top-level `warning` the agent should surface and treat as tentative.\n\n    If `feature_names` is supplied, its length must equal the number of\n    data columns; a mismatch is rejected with a validation error.\n\n    Rate limit: 10 requests/hour per IP, 200/hour global, max queue\n    depth 20 (shared with pysr_run and pysr_uncertainty).\n\n    Response (success) includes `equations[]` (each with `variable`,\n    `equation`, `expression`, `expression_latex`, `r2`), `library_terms`,\n    `nonzero_terms`, `elapsed_seconds`, `canonical_match` (dict with\n    `system`, `form`, `variable_map`, `parameter_map`, `confidence` if\n    the discovered system matches one of Lorenz / Lotka-Volterra /\n    Van der Pol / Duffing; `null` otherwise), optional `warning`,\n    optional `_meta` (MPP receipt on paid calls). Full response and\n    payment-required schemas: occam://tool-schemas\n\n    Example request:\n      data=[[1.0, 0.0], [0.95, -0.31], [0.81, -0.59]], t=[0.0, 0.1, 0.2],\n      feature_names=[\"x\", \"y\"], poly_degree=2, threshold=0.1\n\n    Policy: occam://privacy-policy — Citation: occam://citation-info\n    ",
+          "inputSchema": {
+            "properties": {
+              "data": {
+                "description": "2D array of time series data. Each row is a timestep, each column is a state variable. Minimum 3 rows (finite-difference derivative). Free tier: 100 rows, 8 variables. Paid tier: up to 500,000 rows, 50 variables.",
+                "examples": [
+                  [
+                    [1, 0],
+                    [0.9553, -0.2955],
+                    [0.8253, -0.5646],
+                    [0.6216, -0.7833],
+                    [0.3624, -0.932],
+                    [0.0707, -0.9975],
+                    [-0.2272, -0.9738],
+                    [-0.5048, -0.8632],
+                    [-0.7374, -0.6755],
+                    [-0.9041, -0.4274],
+                    [-0.99, -0.1411],
+                    [-0.9875, 0.1577]
+                  ]
+                ],
+                "items": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "type": "array"
+                },
+                "minItems": 3,
+                "title": "Data",
+                "type": "array"
+              },
+              "feature_names": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Names for each variable/feature column. Defaults to x0, x1, ...",
+                "title": "Feature Names"
+              },
+              "max_iter": {
+                "default": 20,
+                "description": "Maximum STLSQ optimizer iterations. Default 20.",
+                "maximum": 100,
+                "minimum": 1,
+                "title": "Max Iter",
+                "type": "integer"
+              },
+              "payment": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Payment credential. Accepts either a JSON object or a JSON-encoded string (FastMCP's transport pre-parses strings whose field annotation is non-bare-`str` into objects, so the object form is canonical; the string form is accepted for legacy callers). Required when the dataset exceeds the free tier (100 rows, 8 variables). Omit for free-tier requests. For x402: {\"transaction\":\"0x...\",\"network\":\"...\",\"priceToken\":\"...\"}. For MPP/Stripe: {\"challenge\":{...},\"payload\":\"...\"}. For prepaid API key: {\"scheme\":\"prepaid\",\"api_key\":\"occ_live_...\",\"request_id\":\"<optional uuid>\"}.",
+                "title": "Payment"
+              },
+              "poly_degree": {
+                "default": 2,
+                "description": "Polynomial library degree for SINDy candidate functions. Default 2.",
+                "maximum": 5,
+                "minimum": 1,
+                "title": "Poly Degree",
+                "type": "integer"
+              },
+              "t": {
+                "description": "Timestamps corresponding to each row of data. Length must match row count.",
+                "examples": [
+                  [0, 0.3, 0.6, 0.9, 1.2, 1.5, 1.8, 2.1, 2.4, 2.7, 3, 3.3]
+                ],
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "title": "T",
+                "type": "array"
+              },
+              "threshold": {
+                "default": 0.1,
+                "description": "STLSQ sparsity threshold. Higher values produce sparser equations. Default 0.1.",
+                "exclusiveMinimum": 0,
+                "title": "Threshold",
+                "type": "number"
+              }
+            },
+            "required": ["data", "t"],
+            "title": "run_sindy_toolArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "CanonicalMatch": {
+                "additionalProperties": true,
+                "properties": {
+                  "confidence": {
+                    "title": "Confidence",
+                    "type": "number"
+                  },
+                  "form": {
+                    "title": "Form",
+                    "type": "string"
+                  },
+                  "parameter_map": {
+                    "additionalProperties": {
+                      "type": "number"
+                    },
+                    "title": "Parameter Map",
+                    "type": "object"
+                  },
+                  "system": {
+                    "title": "System",
+                    "type": "string"
+                  },
+                  "variable_map": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "title": "Variable Map",
+                    "type": "object"
+                  }
+                },
+                "required": ["confidence", "form", "parameter_map", "system", "variable_map"],
+                "title": "CanonicalMatch",
+                "type": "object"
+              },
+              "SindyEquation": {
+                "additionalProperties": true,
+                "properties": {
+                  "equation": {
+                    "title": "Equation",
+                    "type": "string"
+                  },
+                  "expression": {
+                    "title": "Expression",
+                    "type": "string"
+                  },
+                  "expression_latex": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "title": "Expression Latex"
+                  },
+                  "r2": {
+                    "title": "R2",
+                    "type": "number"
+                  },
+                  "variable": {
+                    "title": "Variable",
+                    "type": "string"
+                  }
+                },
+                "required": ["equation", "expression", "expression_latex", "r2", "variable"],
+                "title": "SindyEquation",
+                "type": "object"
+              }
+            },
+            "additionalProperties": true,
+            "properties": {
+              "canonical_match": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CanonicalMatch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null
+              },
+              "elapsed_seconds": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Elapsed Seconds"
+              },
+              "equations": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "$ref": "#/$defs/SindyEquation"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Equations"
+              },
+              "library_terms": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Library Terms"
+              },
+              "nonzero_terms": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Nonzero Terms"
+              },
+              "warning": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Warning"
+              }
+            },
+            "title": "SindyRunResult",
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Run SINDy"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1768e772675e74e70ea8812fdf531fc2d3afe4033fb0b3dfc63210cfc51a6e66"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "occam://citation-info",
+          "name": "citation_info",
+          "description": "Citation information for Occam and the methods it uses (SINDy, PySINDy, PySR). Includes BibTeX entries.",
+          "mimeType": "text/plain",
+          "digest": "sha256:c05d34976cecbeb5ef4c81f40832c26a6e13a60f5ee60a7ab933fe57c23fd826"
+        },
+        {
+          "uri": "occam://pricing",
+          "name": "pricing_info",
+          "description": "Structured pricing and limits for all compute tools (JSON). Free-tier thresholds, per-tool formula parameters, advisory warn thresholds, rate limits.",
+          "mimeType": "text/plain",
+          "digest": "sha256:63619a746f3b373fe1a26661046525aadeb2a5c0a83d826957d7750366eb5bc6"
+        },
+        {
+          "uri": "occam://privacy-policy",
+          "name": "privacy_policy",
+          "description": "Occam's data handling policy. Describes what is logged, what is not stored, and permitted use of results.",
+          "mimeType": "text/plain",
+          "digest": "sha256:746aa93c2295bb94034c600378e1a31ce1dbda91232e572aa02e27ab87966263"
+        },
+        {
+          "uri": "occam://tool-schemas",
+          "name": "tool_schemas",
+          "description": "Full JSON Schemas for sindy_run, pysr_run, pysr_uncertainty, and the shared payment_required response. Auto-derived from the Pydantic response models used by the server itself.",
+          "mimeType": "text/plain",
+          "digest": "sha256:4140a3ba81d70c6ddbf59367356e2af6a523da437508c3e5e420e0a64915ab03"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "getting_started",
+          "description": "Guide for choosing between SINDy and PySR based on your data and goals.",
+          "digest": "sha256:347866002f319e49bf6d4e5686ccf4257433cf64976b275d16a331b25a22a0ee"
+        },
+        {
+          "name": "supported_operators",
+          "description": "List of operators available for PySR evolutionary search.",
+          "digest": "sha256:3ddf86b72a663cc26a73ed1b05d836be2bad9bc8fca1384030602b3aaaddc0c9"
+        }
+      ],
+      "digest": "sha256:c42ac853266dabdaa84ba574089b11b369ccc6167f717de94d3c7b360d528efb"
+    }
+  }
+}

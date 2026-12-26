@@ -1,0 +1,2212 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.cyanheads/noaa-marine-mcp-server": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://noaa-marine.caseyjhand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "noaa-marine-mcp-server",
+        "title": "noaa-marine-mcp-server",
+        "version": "0.7.3",
+        "description": "Find NOAA tide stations and NDBC buoys, fetch tide predictions, water levels, tidal currents, and latest buoy observations via MCP. STDIO or Streamable HTTP."
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {
+            "directoryRead": true
+          }
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "NOAA CO-OPS provides tide and tidal-current predictions and observed water levels. CO-OPS heights default to MLLW, the US nautical chart datum. NDBC provides the latest buoy observations. Read observed_at, observation_age_minutes, and any notice before using them as current conditions. Use noaa_marine_find_stations to resolve coordinates, station names, or station numbers to IDs. Geocode a town or marina before searching by coordinates. The types filter identifies candidate stations for each product. Use the station ID from the data tool's source. noaa_marine_get_conditions also accepts a 7-digit CO-OPS ID when an NDBC station relays that gauge's weather sensors. noaa_marine_get_currents returns CO-OPS tidal-current predictions. noaa_marine_get_current_profile returns the latest NDBC ADCP measurement.",
+      "tools": [
+        {
+          "name": "noaa_marine_find_stations",
+          "title": "Find Marine Stations",
+          "description": "Find CO-OPS tide, water-level and current stations and NDBC buoys near a location, by name, or by station ID, returning a unified list with source, data capabilities, coordinates, and — for NDBC — the physical platform class. This is the required first step for resolving a coordinate pair, a station name, or a bare station number to the station IDs the data tools take (query matches station names and IDs, not places, so a town or marina no station is named after needs geocoding to coordinates first): CO-OPS tide and water-level IDs are numeric (e.g. 9447130 for Seattle), CO-OPS current IDs are alphanumeric (e.g. ACT4176), and NDBC station IDs are mostly 5-character alphanumeric codes (e.g. 46041), with some 7-digit numbers. Two axes are reported separately — capabilities and type name the data products a station serves (tide, current, water_level, met, current_profile, water_quality), while platform is the NDBC physical classification (buoy, fixed, oilrig, dart, tao, usv, other) that CO-OPS stations do not carry. Supply latitude and longitude together for a proximity search, or query for a name-or-ID substring matched against both sources, or state for CO-OPS coverage in one state; the filters combine, and results lead with an exact ID match unless a proximity search is ordering them by distance. A search that matches nothing is a success with total_found: 0 carrying an echo of the filters that were applied, and a search whose catalogs did not all answer says which source is missing. CO-OPS prediction stations carry a third axis as well, prediction_class, which says what a station can actually answer: a tide station is either reference, serving both hilo and the 6-minute curve, or subordinate, serving hilo only, while a current station carries its class per depth bin in bins[] — harmonic and subordinate bins serve flood/ebb/slack events, and harmonic bins can serve a continuous 6-minute curve. A subordinate bin may return events on a 6min request. A weak_and_variable bin may instead answer noaa_marine_get_currents with a coverage statement and no events, or report that CO-OPS publishes no predictions for it at all, so prefer a harmonic bin when one is in range.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "latitude": {
+                "description": "Center latitude in decimal degrees for proximity search. Required together with longitude — supplying only one is rejected rather than silently ignored. Optionally pair with radius_km.",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "limit": {
+                "default": 20,
+                "description": "Stations to return on this page. Default 20; a larger value returns at most 200 and says so.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "longitude": {
+                "description": "Center longitude in decimal degrees for proximity search. Required together with latitude — supplying only one is rejected rather than silently ignored. Optionally pair with radius_km.",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Index of the first match to return, for reading a result larger than one page. 0 (default) starts at the first match; pass the next_offset from a previous call to continue. An offset past the last match returns an empty page rather than an error.",
+                "minimum": 0,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "query": {
+                "description": "Station name or station ID substring to match, case-insensitive, on both sources. E.g. \"seattle\", \"puget sound\", \"9447130\", \"46041\". A station whose ID matches exactly is returned ahead of name matches, unless latitude/longitude were supplied — a proximity search orders by distance instead. Blank or whitespace-only values are treated as omitted.",
+                "type": "string"
+              },
+              "radius_km": {
+                "default": 100,
+                "description": "Search radius in kilometers when latitude/longitude are provided. Defaults to 100 km.",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "number"
+              },
+              "source": {
+                "default": "all",
+                "description": "Data source to search: coops (tide/water-level/current stations), ndbc (buoys), or all (default).",
+                "enum": ["coops", "ndbc", "all"],
+                "type": "string"
+              },
+              "state": {
+                "description": "Filter by 2-letter US state or territory code. Applies to CO-OPS stations only — providing it restricts results to CO-OPS and excludes NDBC buoys (which carry no state). A station matches on its own catalog code, or — when its catalog rows carry none, as with every current station — on the state of the nearest state-bearing CO-OPS tide or water-level station within 25 km, which can be wrong on waters shared across a state or national border. E.g. \"WA\", \"CA\", \"PR\".",
+                "enum": ["AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC", "PR", "VI", "GU", "AS", "MP"],
+                "type": "string"
+              },
+              "types": {
+                "description": "Filter by data capability or NDBC platform class. Every returned station matches at least one requested value — a capability value against its capabilities list, or buoy against its platform class. Omit to return all stations.",
+                "items": {
+                  "description": "Filter value. Six are data capabilities, matched against a station's capabilities list: tide (CO-OPS tide predictions → noaa_marine_get_tide_predictions), current (CO-OPS tidal-current predictions → noaa_marine_get_currents), water_level (CO-OPS observed water levels → noaa_marine_get_water_level, and their verified monthly means → noaa_marine_get_monthly_means), met (NDBC meteorological → noaa_marine_get_conditions), current_profile (NDBC observed ocean-current depth profile → noaa_marine_get_current_profile; note this is a different data product and source than CO-OPS `current`), water_quality (NDBC sub-surface water-column sensors → noaa_marine_get_ocean_observations). NDBC capability flags identify candidate stations, and the corresponding feed can be unavailable. The seventh, buoy, is a physical-platform filter (NDBC platform class equals buoy), not a data capability — use it to select buoy-class platforms regardless of what data they serve.",
+                  "enum": ["tide", "current", "water_level", "met", "current_profile", "water_quality", "buoy"],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["stations", "total_found"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "applied_search": {
+                "additionalProperties": false,
+                "description": "The narrowing dimensions this search applied, echoed when nothing matched so the caller can see which filter emptied the result.",
+                "properties": {
+                  "catalogs_read": {
+                    "description": "Catalogs this search actually fetched. Empty when source and state cancelled each other out and no catalog was read.",
+                    "items": {
+                      "description": "Catalog name: coops or ndbc.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "center": {
+                    "additionalProperties": false,
+                    "description": "Proximity-search center, present only when latitude and longitude were supplied.",
+                    "properties": {
+                      "latitude": {
+                        "description": "Center latitude the proximity filter used.",
+                        "type": "number"
+                      },
+                      "longitude": {
+                        "description": "Center longitude the proximity filter used.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["latitude", "longitude"],
+                    "type": "object"
+                  },
+                  "query": {
+                    "description": "The name/ID substring as the server used it — trimmed and lowercased. Omitted when no query was supplied or it was blank.",
+                    "type": "string"
+                  },
+                  "radius_km": {
+                    "description": "Radius bound in km, present only when a center was given. Applies whenever a center is present and defaults to 100 km.",
+                    "type": "number"
+                  },
+                  "source": {
+                    "description": "The source filter applied: coops, ndbc, or all.",
+                    "type": "string"
+                  },
+                  "state": {
+                    "description": "The state filter applied, matched against each station's resolved state: its own catalog code, or for a station publishing none the state of the nearest state-bearing CO-OPS tide or water-level station within 25 km. Restricts results to CO-OPS and excludes NDBC.",
+                    "type": "string"
+                  },
+                  "types": {
+                    "description": "The resolved types filter. Omitted when no types filter narrowed the search.",
+                    "items": {
+                      "description": "A requested capability or platform filter value.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "types_by_source": {
+                    "additionalProperties": false,
+                    "description": "The requested types split by the source that can carry them — every value belongs to exactly one source, so a single-source types filter reduces the search to that source.",
+                    "properties": {
+                      "coops": {
+                        "description": "Requested values only a CO-OPS row can carry.",
+                        "items": {
+                          "description": "CO-OPS-only filter value.",
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "ndbc": {
+                        "description": "Requested values only an NDBC row can carry.",
+                        "items": {
+                          "description": "NDBC-only filter value.",
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": ["coops", "ndbc"],
+                    "type": "object"
+                  }
+                },
+                "required": ["catalogs_read", "source"],
+                "type": "object"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `incomplete_coordinates`: Only one of latitude/longitude was supplied — proximity search needs the pair. `sources_unavailable`: Every station catalog this search needed failed to load, so no station list could be searched. Other values are possible when a failure originates below the handler.",
+                        "examples": ["incomplete_coordinates", "sources_unavailable"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "next_offset": {
+                "description": "Offset to pass as offset for the next page. Present only while matches remain past this page.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "Guidance about the result set: why a search matched nothing, which catalog did not answer, that limit was clamped to its cap, or which matches this page carries and the offset that reaches the rest.",
+                "type": "string"
+              },
+              "sources": {
+                "additionalProperties": false,
+                "description": "Which station catalogs were attempted, answered, and failed. Present only when a catalog fetch rejected, so a partial result set is never read as a complete one.",
+                "properties": {
+                  "answered": {
+                    "description": "Catalogs that returned a station list — the results cover these only.",
+                    "items": {
+                      "description": "Catalog name: coops or ndbc.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "attempted": {
+                    "description": "Catalogs this search needed, after source and state decided which to read.",
+                    "items": {
+                      "description": "Catalog name: coops or ndbc.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "failed": {
+                    "description": "Catalogs whose fetch rejected. A station served only by one of these is missing.",
+                    "items": {
+                      "description": "Catalog name: coops or ndbc.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": ["answered", "attempted", "failed"],
+                "type": "object"
+              },
+              "stations": {
+                "description": "The page of matching stations starting at offset, sorted by distance (if lat/lon provided) or by exact ID match then name, with ties ordered by source and then station ID so every call orders the matches the same way. Empty when nothing matched or offset is past the last match.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single station matching the search criteria.",
+                  "properties": {
+                    "bins": {
+                      "description": "Depth bins this current station publishes predictions for, in the order CO-OPS publishes them. Each bin has its own depth and prediction class, and its bin number is what noaa_marine_get_currents takes as bin. Omitted for a station with no current-prediction rows.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One depth bin CO-OPS publishes current predictions for at this station, with its depth and prediction class.",
+                        "properties": {
+                          "bin": {
+                            "description": "CO-OPS bin number — pass it as the bin input of noaa_marine_get_currents. CO-OPS chooses the default bin when omitted.",
+                            "type": "number"
+                          },
+                          "depth": {
+                            "description": "Bin depth in FEET. The catalog publishes one figure with no unit switch, unlike the depth noaa_marine_get_currents echoes, which follows that call's units. Null when CO-OPS publishes no depth for the bin, which is usual where depth_type is U.",
+                            "type": ["number", "null"]
+                          },
+                          "depth_type": {
+                            "description": "CO-OPS depth-reference code as published: B, S, or U. A U bin usually carries no depth. Omitted when the catalog row has none.",
+                            "type": "string"
+                          },
+                          "prediction_class": {
+                            "description": "CO-OPS prediction class for this bin: Harmonic bins (predicted from the bin's own harmonic analysis) and subordinate bins (derived by offsets from a reference station) serve flood/ebb/slack events. Harmonic bins can also serve a continuous 6-minute curve. For a subordinate bin, a 6min request may return events with a notice. A weak_and_variable bin may answer noaa_marine_get_currents with a coverage statement and no events, or report that no predictions are published at all. The class is per bin because one station can mix classes across its bins. An unrecognized catalog code is passed through verbatim.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["bin", "depth"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "capabilities": {
+                      "description": "Data products available at this station: any of tide, current, water_level (CO-OPS) or met, current_profile, water_quality (NDBC). Empty when the station reports no data capability — platform still identifies it.",
+                      "items": {
+                        "description": "Capability identifier, e.g. \"tide\", \"water_level\".",
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "distance_km": {
+                      "description": "Distance in km from the search center (only present when lat/lon search was used).",
+                      "type": "number"
+                    },
+                    "latitude": {
+                      "description": "Station latitude in decimal degrees.",
+                      "type": "number"
+                    },
+                    "longitude": {
+                      "description": "Station longitude in decimal degrees.",
+                      "type": "number"
+                    },
+                    "name": {
+                      "description": "Station name.",
+                      "type": "string"
+                    },
+                    "platform": {
+                      "description": "NDBC physical platform class: buoy, fixed, oilrig, dart, tao, usv, or other. A different axis than type/capabilities (which describe data products). Omitted for CO-OPS stations — CO-OPS publishes no platform taxonomy.",
+                      "type": "string"
+                    },
+                    "prediction_class": {
+                      "description": "CO-OPS TIDE-prediction class: reference (predicted from the station's own harmonic analysis, serving both hilo and the 6-minute curve) or subordinate (high and low events derived as offsets from a reference station, hilo only — noaa_marine_get_tide_predictions rejects interval=\"6min\" for it). A third axis beside type/capabilities (data products) and platform (NDBC physical class). Omitted for a station with no tide-prediction row; a current station carries its class per bin in bins[], where subordinate means something different. An unrecognized catalog code is passed through verbatim.",
+                      "type": "string"
+                    },
+                    "reference_id": {
+                      "description": "The reference station a subordinate tide station derives its offsets from — the station to request a 6-minute curve from. Omitted for a reference station and for any station with no tide-prediction row.",
+                      "type": "string"
+                    },
+                    "source": {
+                      "description": "Data source: coops (CO-OPS) or ndbc (NDBC buoy).",
+                      "enum": ["coops", "ndbc"],
+                      "type": "string"
+                    },
+                    "state": {
+                      "description": "US state or territory code (CO-OPS stations only): the station's own catalog code, or — when its catalog rows carry none, as with every current station — the state of the nearest state-bearing CO-OPS tide or water-level station within 25 km, marked by state_derived. A derived state can be wrong on waters shared across a state or national border. When neither applies, the station's own non-code catalog value (e.g. FM) is shown as published and unmarked — no state filter returns such a station, since the filter takes codes only. Omitted when the station publishes nothing at all and no state-bearing station is that close.",
+                      "type": "string"
+                    },
+                    "state_derived": {
+                      "description": "True when state was derived from the nearest state-bearing CO-OPS tide or water-level station within 25 km, because the station's own catalog rows carry no state code. Omitted when state is the station's own.",
+                      "type": "boolean"
+                    },
+                    "station_id": {
+                      "description": "Station identifier — use this ID with data tools.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "description": "The data capability this row leads with — always one of the values in capabilities. When a types filter of capability values is set this is the first requested capability the station has, so it never contradicts the filter; otherwise it is the first capability. Omitted when the station has no data capability (e.g. a bare buoy/fixed platform matched only by a platform filter) — read platform for its identity. This is a data-product axis, never the physical platform class.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["capabilities", "latitude", "longitude", "name", "source", "station_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "total_found": {
+                "description": "Total stations matching the filters, across every page. Zero when nothing matched.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when matches remain past this page; next_offset reaches them. Absent on the last page.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:175112367e686f35271de7e2736e575846ff395a58e2fff3afdaed957e7ae984"
+        },
+        {
+          "name": "noaa_marine_get_conditions",
+          "title": "Get Marine Conditions",
+          "description": "Latest marine conditions reported by an NDBC buoy: wave height, period and direction, wind speed, gust and direction, sea-surface temperature, air temperature, barometric pressure, and dew point. All values are SI units — wind in m/s, wave height in m, pressure in hPa, temperatures in °C — except TIDE, which is in feet, and VIS, in nautical miles, both rarely populated at offshore buoys; a numeric field is null when the buoy sensor did not report a value, which is normal offshore. Row cadence varies by station from 5 to 60 minutes. NDBC writes each block of columns on its own cycle, so any block can resolve from an earlier row within 90 minutes of observed_at. Waves carry their own waves_observed_at, null when no wave sample falls inside that window, and any other block read from an earlier row is named with its measurement time in the response notice. For rules written on consecutive readings, limit above 1 adds recent_observations: the newest data rows of the station's realtime file, newest first, each with its own observed_at and the sensor values exactly as that row holds them — null where the row reported none, never filled from another row. Use noaa_marine_find_stations with source=\"ndbc\" and types=[\"met\"] to find station IDs near a location, since met-flagged stations are the ones most likely to have a conditions feed: roughly a third of active NDBC stations report neither meteorological nor current data, most of those have no observation file, and omitting the types filter surfaces station IDs this tool cannot read. A 7-digit CO-OPS station ID also works when NDBC relays that gauge's met sensors under a station of its own: the response reads the relay, returns its ID as station_id with its name and coordinates, and returns the requested ID as coops_station_id; a gauge NDBC does not relay fails buoy_not_found. The response includes observation_age_minutes and a notice when the latest observation is more than 180 minutes old.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 1,
+                "description": "Data rows to return in recent_observations, newest first, for checks on consecutive readings. Above 1 the response adds recent_observations; the top-level fields are the same at any value. Default 1; a larger value returns at most 24 and says so.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "station_id": {
+                "description": "NDBC station ID (e.g. \"46041\" for Cape Elizabeth). Obtain from noaa_marine_find_stations with source=\"ndbc\" and types=[\"met\"]. A 7-digit CO-OPS station ID (e.g. \"8654467\") also works when NDBC relays that gauge's met sensors under a station ID of its own.",
+                "pattern": "^[A-Za-z0-9_-]{1,20}$",
+                "type": "string"
+              }
+            },
+            "required": ["station_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["air_temp_c", "average_period_sec", "dew_point_c", "dominant_period_sec", "gust_speed_ms", "latitude", "longitude", "mean_wave_direction_deg", "observation_age_minutes", "observed_at", "pressure_hpa", "source", "station_id", "station_name", "tide_ft", "visibility_nmi", "water_temp_c", "wave_height_m", "waves_observed_at", "wind_direction_deg", "wind_speed_ms"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "air_temp_c": {
+                "description": "Air temperature in °C. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "average_period_sec": {
+                "description": "Average wave period in seconds. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "coops_station_id": {
+                "description": "The CO-OPS station ID that was requested, present only when it was read through the NDBC relay in station_id. Use it with the CO-OPS tools (tides, water level, currents); use station_id for NDBC reads. Absent when station_id is the ID requested.",
+                "type": "string"
+              },
+              "dew_point_c": {
+                "description": "Dew point temperature in °C. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "dominant_period_sec": {
+                "description": "Dominant wave period in seconds. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `buoy_not_found`: NDBC has no observation file for the station ID and no NDBC station relays it as a CO-OPS gauge; the NDBC station relaying the CO-OPS ID has no observation file either; or several NDBC stations relay it and the met flag does not single one out. `no_sensor_data`: Buoy file exists but all sensor fields are MM (missing) — buoy offline or sensor failure. Also raised for the NDBC relay of a CO-OPS station ID, naming both IDs. Other values are possible when a failure originates below the handler.",
+                        "examples": ["buoy_not_found", "no_sensor_data"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "gust_speed_ms": {
+                "description": "Wind gust speed in m/s. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "latitude": {
+                "description": "Station latitude in decimal degrees. Null when the station is absent from the NDBC active-stations list — the realtime feed carries observations but no coordinates.",
+                "type": ["number", "null"]
+              },
+              "longitude": {
+                "description": "Station longitude in decimal degrees. Null when the station is absent from the NDBC active-stations list.",
+                "type": ["number", "null"]
+              },
+              "mean_wave_direction_deg": {
+                "description": "Mean wave direction in degrees true. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "notice": {
+                "description": "Includes the requested and applied limit when limit was above the per-call cap, any applicable CO-OPS relay IDs, fields and measurement times for non-wave sensor blocks read from rows older than observed_at, and observation age with station discovery guidance when the latest row is more than 180 minutes old.",
+                "type": "string"
+              },
+              "observation_age_minutes": {
+                "description": "Elapsed minutes from observed_at to response time, rounded down. Negative for a future timestamp.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "observed_at": {
+                "description": "ISO 8601 UTC timestamp of the newest data row. Always a valid instant — a row whose upstream time columns are malformed is rejected rather than timestamped with the current time. A sensor block NDBC wrote on an earlier row was measured before this time: waves report theirs in waves_observed_at, and any other block is named with its own time in the notice.",
+                "type": "string"
+              },
+              "pressure_hpa": {
+                "description": "Atmospheric pressure in hPa. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "recent_observations": {
+                "description": "Present only when limit is above 1: the newest data rows of the station's realtime file, newest first, up to limit — fewer when the file holds fewer. The first row is the one observed_at names. Each row carries its own observed_at and the sensor values exactly as that row holds them: null where the row reported none, never filled from another row, so the wave fields are null on rows between wave passes even when the top-level wave fields carry a value. A row whose time columns are malformed upstream is left out.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One data row of the realtime file, as the station reported it.",
+                  "properties": {
+                    "air_temp_c": {
+                      "description": "Air temperature in °C. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "average_period_sec": {
+                      "description": "Average wave period in seconds. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "dew_point_c": {
+                      "description": "Dew point temperature in °C. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "dominant_period_sec": {
+                      "description": "Dominant wave period in seconds. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "gust_speed_ms": {
+                      "description": "Wind gust speed in m/s. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "mean_wave_direction_deg": {
+                      "description": "Mean wave direction in degrees true. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "observed_at": {
+                      "description": "ISO 8601 UTC timestamp of this data row.",
+                      "type": "string"
+                    },
+                    "pressure_hpa": {
+                      "description": "Atmospheric pressure in hPa. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "tide_ft": {
+                      "description": "Tide height in feet. NOTE: always in feet regardless of other unit settings. Rarely populated at offshore buoys. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "visibility_nmi": {
+                      "description": "Visibility in nautical miles. NOTE: always in nautical miles regardless of other unit settings. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "water_temp_c": {
+                      "description": "Sea-surface temperature in °C. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "wave_height_m": {
+                      "description": "Significant wave height in meters. Null if not reported.",
+                      "type": ["number", "null"]
+                    },
+                    "wind_direction_deg": {
+                      "description": "Wind direction in degrees true (0–360). Null if not reported by the buoy.",
+                      "type": ["number", "null"]
+                    },
+                    "wind_speed_ms": {
+                      "description": "Wind speed in m/s. Null if not reported.",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["air_temp_c", "average_period_sec", "dew_point_c", "dominant_period_sec", "gust_speed_ms", "mean_wave_direction_deg", "observed_at", "pressure_hpa", "tide_ft", "visibility_nmi", "water_temp_c", "wave_height_m", "wind_direction_deg", "wind_speed_ms"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "description": "Data source — always \"ndbc\" for this tool.",
+                "type": "string"
+              },
+              "station_id": {
+                "description": "ID of the NDBC station these observations come from: the requested ID, uppercased, or — when a CO-OPS station ID was requested — the NDBC station that relays that gauge's met sensors.",
+                "type": "string"
+              },
+              "station_name": {
+                "description": "Station name from the NDBC active stations list.",
+                "type": "string"
+              },
+              "tide_ft": {
+                "description": "Tide height in feet. NOTE: always in feet regardless of other unit settings. Rarely populated at offshore buoys. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "truncated": {
+                "description": "Present with recent_observations: true when the realtime file holds rows older than the last one returned, false when recent_observations is every row the file holds — a station whose file is that short has no earlier readings to check.",
+                "type": "boolean"
+              },
+              "visibility_nmi": {
+                "description": "Visibility in nautical miles. NOTE: always in nautical miles regardless of other unit settings. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "water_temp_c": {
+                "description": "Sea-surface temperature in °C. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "wave_height_m": {
+                "description": "Significant wave height in meters. Null if not reported.",
+                "type": ["number", "null"]
+              },
+              "waves_observed_at": {
+                "description": "ISO 8601 UTC timestamp of the row the four wave fields were read from. NDBC runs its wave pass on a slower cycle than the met row, so this can be older than observed_at; it applies to all four wave fields, which are never sampled apart. Null when no wave sample falls inside the 90-minute look-back window, including when the buoy has no wave sensor.",
+                "type": ["string", "null"]
+              },
+              "wind_direction_deg": {
+                "description": "Wind direction in degrees true (0–360). Null if not reported by the buoy.",
+                "type": ["number", "null"]
+              },
+              "wind_speed_ms": {
+                "description": "Wind speed in m/s. Null if not reported.",
+                "type": ["number", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:e408ff6421297acceac362100e22bc7438204b73423591ebf2bf8edc61038ec9"
+        },
+        {
+          "name": "noaa_marine_get_current_profile",
+          "title": "Get Ocean Current Profile",
+          "description": "Observed ocean-current depth profile from an NDBC ADCP buoy — the most recent measurement of current speed and direction at each depth bin, returning depth in meters, direction in degrees true (the direction the current flows toward), and speed in cm/s. It is distinct from noaa_marine_get_currents, which returns CO-OPS tidal-current predictions of max flood, ebb and slack rather than these observed acoustic-Doppler measurements. A depth bin is reported whenever NDBC gives it a depth, and its direction or speed is null when the sensor did not report that component. Use noaa_marine_find_stations with source=\"ndbc\" and types=[\"current_profile\"] to find station IDs, since most NDBC stations serve no ADCP profile and an unfiltered search returns IDs this tool cannot read. The response includes observation_age_minutes and a notice when the latest observation is more than 180 minutes old.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "station_id": {
+                "description": "NDBC station ID (mostly 5-character alphanumeric codes, e.g. \"44033\"; some are 7-digit numbers). Obtain from noaa_marine_find_stations with source=\"ndbc\" and types=[\"current_profile\"].",
+                "pattern": "^[A-Za-z0-9_-]{1,20}$",
+                "type": "string"
+              }
+            },
+            "required": ["station_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["bin_count", "bins", "latitude", "longitude", "observation_age_minutes", "observed_at", "source", "station_id", "station_name"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "bin_count": {
+                "description": "Number of depth bins in the profile.",
+                "type": "number"
+              },
+              "bins": {
+                "description": "Depth-binned current measurements, shallowest first (NDBC source order).",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single depth-bin current measurement.",
+                  "properties": {
+                    "depth_m": {
+                      "description": "Bin depth below the surface in meters.",
+                      "type": "number"
+                    },
+                    "direction_deg": {
+                      "description": "Direction the current flows toward, in degrees true (0–360). Null if not reported for this bin.",
+                      "type": ["number", "null"]
+                    },
+                    "speed_cm_s": {
+                      "description": "Current speed in cm/s. Null if not reported for this bin.",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["depth_m", "direction_deg", "speed_cm_s"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `profile_not_found`: NDBC returned 404 for the station — no ADCP current-profile file exists for it. `no_current_data`: The ADCP file exists but has no usable data rows — profiler offline or every bin missing. Other values are possible when a failure originates below the handler.",
+                        "examples": ["profile_not_found", "no_current_data"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "latitude": {
+                "description": "Station latitude in decimal degrees. Null when the station is absent from the NDBC active-stations list — the ADCP feed carries current data but no coordinates.",
+                "type": ["number", "null"]
+              },
+              "longitude": {
+                "description": "Station longitude in decimal degrees. Null when the station is absent from the NDBC active-stations list.",
+                "type": ["number", "null"]
+              },
+              "notice": {
+                "description": "Observation age and station discovery guidance when the latest observation is more than 180 minutes old.",
+                "type": "string"
+              },
+              "observation_age_minutes": {
+                "description": "Elapsed minutes from observed_at to response time, rounded down. Negative for a future timestamp.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "observed_at": {
+                "description": "ISO 8601 UTC timestamp of the observation. Always a valid instant — a row whose upstream time columns are malformed is rejected rather than timestamped with the current time.",
+                "type": "string"
+              },
+              "source": {
+                "description": "Data source — always \"ndbc\" for this tool.",
+                "type": "string"
+              },
+              "station_id": {
+                "description": "Station ID echoed from the request — for chaining.",
+                "type": "string"
+              },
+              "station_name": {
+                "description": "Station name from the NDBC active stations list.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:a7651f0c8a9ff65354a59f08084634971ce7fa7f30979f778279d8c89e538db9"
+        },
+        {
+          "name": "noaa_marine_get_currents",
+          "title": "Get Tidal Currents",
+          "description": "Tidal current predictions for a CO-OPS current station: max flood and ebb speeds, slack times, and mean flood and ebb bearings. For observed NDBC ocean-current measurements by depth, use noaa_marine_get_current_profile. MAX_SLACK (default, up to 365 days) returns peak and slack events for passage planning. 6min (up to 31 days) returns a continuous curve for a harmonic bin. A subordinate bin returns max/slack events with a notice and empty predictions. Select a depth bin from bins[] on a noaa_marine_find_stations current row, or let CO-OPS choose its default. The response echoes the answered bin and depth. When CO-OPS returns a statement about weak and variable currents, the notice carries its wording and the requested series is empty. Both intervals page the returned series by row count from offset, up to limit. A partial page reports rows_matched, rows_returned, and next_offset. Use noaa_marine_find_stations with types=[\"current\"] for alphanumeric current station IDs such as ACT4176.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "begin_date": {
+                "description": "Start date, YYYYMMDD or YYYY-MM-DD, e.g. \"20240601\" or \"2024-06-01\".",
+                "pattern": "^(\\d{8}|\\d{4}-\\d{2}-\\d{2})$",
+                "type": "string"
+              },
+              "bin": {
+                "description": "Depth bin to predict for, taken from the bins[] array on a noaa_marine_find_stations current row (e.g. 15, 10 or 1 at PUG1515). Omit to let CO-OPS choose its default. A bin the station does not publish comes back as bin_unavailable naming the bins it does.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "end_date": {
+                "description": "End date (inclusive), YYYYMMDD or YYYY-MM-DD, e.g. \"20240607\" or \"2024-06-07\".",
+                "pattern": "^(\\d{8}|\\d{4}-\\d{2}-\\d{2})$",
+                "type": "string"
+              },
+              "interval": {
+                "default": "MAX_SLACK",
+                "description": "MAX_SLACK (default, up to 365 days) returns max flood, max ebb, and slack events. 6min (up to 31 days) returns a continuous curve for harmonic bins and max/slack events for subordinate bins.",
+                "enum": ["MAX_SLACK", "6min"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Rows to return on this page from the series CO-OPS returned, either max/slack events or 6-minute rows. Default 50; a larger value returns at most 1,000 and says so.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Row offset into the returned series, whether max/slack events or a 6-minute curve. 0 (default) starts at the first row; pass next_offset from a previous call to continue. An offset past the last row returns an empty page.",
+                "minimum": 0,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "station_id": {
+                "description": "CO-OPS current station ID (alphanumeric, e.g. \"ACT4176\"). Obtain from noaa_marine_find_stations with types=[\"current\"].",
+                "pattern": "^[A-Za-z0-9_-]{1,20}$",
+                "type": "string"
+              },
+              "time_zone": {
+                "default": "lst_ldt",
+                "description": "Time zone for returned timestamps. lst_ldt = local standard/daylight time (default); gmt = UTC; lst = local standard time year-round.",
+                "enum": ["lst_ldt", "gmt", "lst"],
+                "type": "string"
+              },
+              "units": {
+                "default": "english",
+                "description": "Unit system: english = knots for speed and feet for the echoed depth; metric = cm/s for speed (not m/s) and meters for the echoed depth.",
+                "enum": ["english", "metric"],
+                "type": "string"
+              }
+            },
+            "required": ["begin_date", "end_date", "station_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["bin", "depth", "station_id", "station_name", "units"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "bin": {
+                "description": "Depth bin CO-OPS answered with — the requested bin or the default it selected. Null when CO-OPS returned no prediction rows.",
+                "type": ["number", "null"]
+              },
+              "depth": {
+                "description": "Depth of the returned bin, in the requested units: feet under english, meters under metric. Distinct from the bins[].depth on a noaa_marine_find_stations row, which the catalog always publishes in feet. Null when CO-OPS publishes no depth for the bin, or when the response carried no prediction rows.",
+                "type": ["number", "null"]
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `station_name_given`: station_id contains no digit, so it is a place name rather than a CO-OPS station ID, every one of which contains a digit. Rejected before any CO-OPS request. `station_not_found`: CO-OPS rejected the station ID as unknown or invalid — current stations require alphanumeric IDs — or reported no current predictions for an ID the current-predictions catalog does not list. `invalid_date_range`: begin_date or end_date is not a real calendar date, or the range starts after it ends. `date_range_exceeded`: The request exceeds the CO-OPS date span limit for the selected interval. `no_predictions`: Station exists but CO-OPS returned no current-prediction data for the requested date range. `predictions_unavailable`: CO-OPS publishes no current predictions for the station at any date, and the current-predictions catalog lists it or could not be read. `bin_unavailable`: CO-OPS rejected the requested bin because the station publishes no predictions at that bin. `upstream_throttled`: CO-OPS answered HTTP 403, which it returns for about two minutes while it throttles a burst of requests from one address. Other values are possible when a failure originates below the handler.",
+                        "examples": ["station_name_given", "station_not_found", "invalid_date_range", "date_range_exceeded", "no_predictions", "predictions_unavailable", "bin_unavailable", "upstream_throttled"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "events": {
+                "description": "Max flood, max ebb, and slack events from offset up to limit. Present for MAX_SLACK and when CO-OPS answers 6min with events. For MAX_SLACK, empty when CO-OPS answered with a statement — read notice for its wording.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single max flood, max ebb, or slack current event.",
+                  "properties": {
+                    "direction": {
+                      "description": "The station's mean flood direction on a flood event and its mean ebb direction on an ebb event, as a true bearing in degrees (0–360). A station constant, not an instantaneous heading. Absent for slack events and wherever CO-OPS reports no mean direction.",
+                      "type": "number"
+                    },
+                    "speed": {
+                      "description": "Peak speed as a non-negative magnitude, in the requested units. Absent when CO-OPS reports no speed for the event, which is the usual case at slack water — though a slack event can carry a small residual speed under metric units.",
+                      "type": "number"
+                    },
+                    "time": {
+                      "description": "Event datetime in the requested time zone.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "description": "Current event type: flood (onshore/inbound flow), ebb (offshore/outbound flow), or slack (near-zero current).",
+                      "enum": ["flood", "ebb", "slack"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["time", "type"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_offset": {
+                "anyOf": [
+                  {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Offset to pass as offset on the next call, or null when this page reaches the last matched row. Absent when the whole matched series was returned."
+              },
+              "notice": {
+                "description": "CO-OPS's statement about the station, an explanation when 6min returns events, or page coverage and how to reach the next page. Opens with the requested and applied values when limit was clamped to its cap.",
+                "type": "string"
+              },
+              "page_offset": {
+                "description": "Row offset this page starts at, echoed from the request. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "predictions": {
+                "description": "6-minute continuous current predictions from offset up to limit. Present for 6min, and empty when CO-OPS answered with events or a statement — read notice for details.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single 6-minute current prediction.",
+                  "properties": {
+                    "direction": {
+                      "description": "The station's mean flood direction on a flood row and its mean ebb direction on an ebb row, as a true bearing in degrees (0–360). A station constant, not an instantaneous heading. Null on a slack row and wherever CO-OPS reports no mean direction.",
+                      "type": ["number", "null"]
+                    },
+                    "speed": {
+                      "description": "Current speed as a non-negative magnitude, in the requested units.",
+                      "type": "number"
+                    },
+                    "time": {
+                      "description": "Prediction datetime in the requested time zone.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "description": "Flow sense at this row, from the sign of the speed CO-OPS predicts: flood (inbound), ebb (outbound), or slack (zero). speed is a non-negative magnitude, so this is what carries which way the water is moving.",
+                      "enum": ["flood", "ebb", "slack"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["direction", "speed", "time", "type"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "rows_matched": {
+                "description": "Prediction rows the requested date range matched, before the page was cut. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "rows_returned": {
+                "description": "Rows this page carries in the returned events or predictions series. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "station_id": {
+                "description": "Station ID echoed from the request — for chaining.",
+                "type": "string"
+              },
+              "station_name": {
+                "description": "Station name as returned by CO-OPS.",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "True when this page stops short of the last matched row, so further rows remain at next_offset. False on the final page and on a page past the end. Absent when the whole matched series was returned.",
+                "type": "boolean"
+              },
+              "units": {
+                "description": "Unit system these values are in: \"english\" (speed in knots, depth in feet) or \"metric\" (speed in cm/s, depth in meters).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7f4e89fbd4f2aac7cbae449c0ce7b9e75252c5d2d30c7de163df2f9e663f85ef"
+        },
+        {
+          "name": "noaa_marine_get_monthly_means",
+          "title": "Get Monthly Means",
+          "description": "Verified monthly means for a CO-OPS water-level station, one row per station-month: the month's highest and lowest water, its tidal datums (MHHW, MHW, MSL, MTL, MLW, MLLW, DTL), tidal ranges (GT, MN, DHQ, DLQ), and lunitidal intervals (HWI, LWI) — the record a sea-level or tidal-range trend over years to decades is read from. Each successful call also carries noaa_trend, NOAA's own published linear sea-level trend for the station: trend ± trend_error in trend_units, fitted to the span start_date to end_date of the whole record rather than the requested window, with prior_segment for the part before an event such as an earthquake where NOAA split the record. It is requested in the requested unit system, and trend_units names the units NOAA answered in, which are not always those. It is omitted, with a notice saying why, when NOAA publishes no trend for the station or its trend list cannot be read. Heights are relative to the requested datum in the requested units. A value CO-OPS publishes no figure for is omitted rather than reported as zero; a Great Lakes station carries only highest, msl, and lowest. A range may span up to 73,000 days, checked before the call, and CO-OPS verifies this product monthly, for the prior month, so a window ending on or after the first day of the prior month can fail with verified_data_lag. Each call returns up to limit months from offset; a range of at most limit months returns whole, and a longer one reports rows_matched, rows_returned, and next_offset, the offset that reaches the rest — raise limit to read a decades-long record in one call. Use noaa_marine_find_stations with types=[\"water_level\"] first to resolve a station name or location to a station ID.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "begin_date": {
+                "description": "Start date, YYYYMMDD or YYYY-MM-DD, e.g. \"19750101\" or \"1975-01-01\". The month it falls in is the first month returned.",
+                "pattern": "^(\\d{8}|\\d{4}-\\d{2}-\\d{2})$",
+                "type": "string"
+              },
+              "datum": {
+                "default": "MLLW",
+                "description": "Datum the monthly heights are referenced to. MLLW (default) is the US nautical chart datum; MHHW, MHW, MTL, MSL, and MLW are the other tidal planes. NAVD is NAVD88 and reads only where the station has an NAVD88 tie. STND is the station's own datum and reads any station. IGLD and LWD apply at Great Lakes stations only, which carry no tidal datum, and CRD at Columbia River stations only. A datum this station does not carry comes back as datum_unavailable, whose hint names a datum to retry with, and a station with no water-level gauge at all as no_gauge.",
+                "enum": ["MLLW", "MHHW", "MHW", "MTL", "MSL", "MLW", "NAVD", "STND", "IGLD", "LWD", "CRD"],
+                "type": "string"
+              },
+              "end_date": {
+                "description": "End date (inclusive), YYYYMMDD or YYYY-MM-DD, e.g. \"20251231\" or \"2025-12-31\". The month it falls in is the last month returned.",
+                "pattern": "^(\\d{8}|\\d{4}-\\d{2}-\\d{2})$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 24,
+                "description": "Months to return on this page. Default 24; a larger value returns at most 1,000 and says so.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Month offset into the matched series, for reading a range longer than one page. 0 (default) starts at the first month; pass the next_offset from a previous call to continue. An offset past the last month returns an empty page rather than an error.",
+                "minimum": 0,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "station_id": {
+                "description": "CO-OPS water-level station ID (numeric, e.g. \"9447130\" for Seattle). Obtain from noaa_marine_find_stations with types=[\"water_level\"].",
+                "pattern": "^[A-Za-z0-9_-]{1,20}$",
+                "type": "string"
+              },
+              "units": {
+                "default": "english",
+                "description": "Unit system for the heights: english = feet; metric = meters. The lunitidal intervals are hours either way.",
+                "enum": ["english", "metric"],
+                "type": "string"
+              }
+            },
+            "required": ["begin_date", "end_date", "station_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["begin_date", "datum", "end_date", "months", "station_id", "station_name", "units"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "begin_date": {
+                "description": "Start of the requested range as sent to CO-OPS, YYYYMMDD.",
+                "type": "string"
+              },
+              "datum": {
+                "description": "Datum the heights are referenced to — echoed for correct interpretation.",
+                "type": "string"
+              },
+              "end_date": {
+                "description": "End of the requested range as sent to CO-OPS, YYYYMMDD.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_date_range`: begin_date or end_date is not a real calendar date, or the range starts after it ends. `date_range_exceeded`: The requested range spans more than 73,000 days, the CO-OPS limit for monthly means. `station_name_given`: station_id contains no digit, so it is a place name rather than a CO-OPS station ID, every one of which contains a digit. Rejected before any CO-OPS request. `station_not_found`: CO-OPS rejected the station ID as not a valid station. `datum_unavailable`: The station does not carry the requested datum — a Great Lakes station has no tidal datum, and IGLD and LWD apply at Great Lakes stations only. `no_gauge`: CO-OPS rejected the datum at a station that is in neither its active nor its historic water-level station list, so the station has never had a water-level gauge and publishes no monthly means at any datum. `verified_data_lag`: CO-OPS returned no months for a window ending on or after the first day of the prior month, which it may not have verified yet. A window starting in a month after gauge removal returns no_data. `no_data`: CO-OPS returned no monthly means for the range, including a range starting in a month after gauge removal. `upstream_throttled`: CO-OPS answered the monthly-mean request with HTTP 403, which it returns for about two minutes while it throttles a burst of requests from one address. Other values are possible when a failure originates below the handler.",
+                        "examples": ["invalid_date_range", "date_range_exceeded", "station_name_given", "station_not_found", "datum_unavailable", "no_gauge", "verified_data_lag", "no_data", "upstream_throttled"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "months": {
+                "description": "One row per station-month in the requested range, oldest first — the whole matched series when it holds at most limit months, otherwise the page of up to limit months starting at offset. rows_matched and next_offset report what a page left behind.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One station-month of tidal datums and extremes.",
+                  "properties": {
+                    "dhq": {
+                      "description": "Mean diurnal high water inequality, MHHW − MHW (DHQ), in the requested units. A difference between two tidal planes, so it is the same under every datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "dlq": {
+                      "description": "Mean diurnal low water inequality, MLW − MLLW (DLQ), in the requested units. A difference between two tidal planes, so it is the same under every datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "dtl": {
+                      "description": "The month's mean diurnal tide level (DTL), in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "gt": {
+                      "description": "Great diurnal range, MHHW − MLLW (GT), in the requested units. A difference between two tidal planes, so it is the same under every datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "highest": {
+                      "description": "The month's highest observed water level, in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "hwi": {
+                      "description": "Greenwich high water interval (HWI), in hours. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "inferred": {
+                      "description": "CO-OPS inferred-data code for the month, exactly as CO-OPS sends it. Observed values include \"0\", \"1\", and \"11\" — a code, not a boolean.",
+                      "type": "string"
+                    },
+                    "lowest": {
+                      "description": "The month's lowest observed water level, in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "lwi": {
+                      "description": "Greenwich low water interval (LWI), in hours. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "mhhw": {
+                      "description": "The month's mean higher high water (MHHW), in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "mhw": {
+                      "description": "The month's mean high water (MHW), in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "mllw": {
+                      "description": "The month's mean lower low water (MLLW), in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "mlw": {
+                      "description": "The month's mean low water (MLW), in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "mn": {
+                      "description": "Mean range of tide, MHW − MLW (MN), in the requested units. A difference between two tidal planes, so it is the same under every datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "month": {
+                      "description": "Month number, 1–12.",
+                      "maximum": 9007199254740991,
+                      "minimum": -9007199254740991,
+                      "type": "integer"
+                    },
+                    "msl": {
+                      "description": "The month's mean sea level (MSL), in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "mtl": {
+                      "description": "The month's mean tide level (MTL), in the requested units relative to the requested datum. Omitted when CO-OPS publishes no value for the month.",
+                      "type": "number"
+                    },
+                    "year": {
+                      "description": "Calendar year of the month.",
+                      "maximum": 9007199254740991,
+                      "minimum": -9007199254740991,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["inferred", "month", "year"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_offset": {
+                "anyOf": [
+                  {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Offset to pass as offset on the next call, or null when this page reaches the last matched month. Absent when the whole matched series was returned."
+              },
+              "noaa_trend": {
+                "additionalProperties": false,
+                "description": "NOAA's published relative sea-level trend for the station, fitted by NOAA to the station's whole record and the same whatever window was requested, requested in the requested unit system and labeled by trend_units. Omitted when NOAA publishes no trend for the station or its trend list could not be read — the notice says which.",
+                "properties": {
+                  "annotation": {
+                    "description": "NOAA's note on the record, verbatim — for example that the span includes a predecessor station's record. Omitted when NOAA has none.",
+                    "type": "string"
+                  },
+                  "end_date": {
+                    "description": "End of the span the trend is fitted to, YYYY-MM-DD. Omitted when NOAA gives none.",
+                    "type": "string"
+                  },
+                  "prior_segment": {
+                    "additionalProperties": false,
+                    "description": "The part of the record before an event, such as an earthquake, at which NOAA split it and fitted each side on its own; trend, start_date, and end_date above then describe the part after it. In trend_units. Omitted when NOAA fits the record whole.",
+                    "properties": {
+                      "end_date": {
+                        "description": "End of the span the trend is fitted to, YYYY-MM-DD. Omitted when NOAA gives none.",
+                        "type": "string"
+                      },
+                      "start_date": {
+                        "description": "Start of the span the trend is fitted to, YYYY-MM-DD. Omitted when NOAA gives none.",
+                        "type": "string"
+                      },
+                      "trend": {
+                        "description": "Linear rate of relative sea-level change NOAA fitted to the span, in trend_units. Negative where sea level is falling relative to the land.",
+                        "type": "number"
+                      },
+                      "trend_error": {
+                        "description": "The ± NOAA publishes beside trend, in trend_units. Omitted when NOAA publishes none.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["trend"],
+                    "type": "object"
+                  },
+                  "start_date": {
+                    "description": "Start of the span the trend is fitted to, YYYY-MM-DD. Omitted when NOAA gives none.",
+                    "type": "string"
+                  },
+                  "trend": {
+                    "description": "Linear rate of relative sea-level change NOAA fitted to the span, in trend_units. Negative where sea level is falling relative to the land.",
+                    "type": "number"
+                  },
+                  "trend_error": {
+                    "description": "The ± NOAA publishes beside trend, in trend_units. Omitted when NOAA publishes none.",
+                    "type": "number"
+                  },
+                  "trend_units": {
+                    "description": "Units of trend and trend_error exactly as NOAA labels them, e.g. \"inches/decade\" or \"mm/yr\". These can differ from the requested units when NOAA does not honor the request, so read the figures in these units. NOAA rounds each unit system on its own, so its figures are never converted from the other.",
+                    "type": "string"
+                  }
+                },
+                "required": ["trend", "trend_units"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "That limit was clamped to its cap, where a recent monthly series ends short of the requested range, what this page covers, and why noaa_trend is absent when it is — whichever apply, composed into one string.",
+                "type": "string"
+              },
+              "page_offset": {
+                "description": "Month offset this page starts at, echoed from the request. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "rows_matched": {
+                "description": "Months the requested range matched, before the page was cut. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "rows_returned": {
+                "description": "Months this page carries — the length of months. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "station_id": {
+                "description": "Station ID echoed from the request — for chaining.",
+                "type": "string"
+              },
+              "station_name": {
+                "description": "Station name as returned by CO-OPS.",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "True when this page stops short of the last matched month, so further months remain at next_offset. False on the final page and on a page past the end. Absent when the whole matched series was returned.",
+                "type": "boolean"
+              },
+              "units": {
+                "description": "Height units: \"english\" (feet) or \"metric\" (meters).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:863ce9cb9ade6462b7d8509d148b336d2af269a83b641d92f01d391985809a5a"
+        },
+        {
+          "name": "noaa_marine_get_ocean_observations",
+          "title": "Get Ocean Observations",
+          "description": "Latest sub-surface oceanographic observations from an NDBC station's water-quality sensors: at each reported depth, water temperature, conductivity, salinity, dissolved oxygen as both saturation percent and concentration in ppm, chlorophyll, turbidity, pH, and redox potential. This is the water-column counterpart to noaa_marine_get_conditions, which returns surface meteorological and wave data — use this tool for what the water is doing below the surface, that one for weather and sea state at the buoy. It returns the most recent observation as one reading per reported depth, and most stations report a single depth while some report several at the same time; sensor coverage is sparse, most stations populating only water temperature and salinity, and any value the station did not report comes back null rather than a fabricated zero, as do latitude and longitude for a station absent from the NDBC active-stations list. Sub-surface sensors are on only a subset of NDBC stations, so find one with noaa_marine_find_stations using source=\"ndbc\" and types=[\"water_quality\"], which filters on NDBC's own water-quality catalog flag — the flag and actual .ocean availability can differ, so this tool reads any station that serves the file and returns observations_not_found for one that does not. The response includes observation_age_minutes and a notice when the latest observation is more than 180 minutes old.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "station_id": {
+                "description": "NDBC station ID (mostly 5-character alphanumeric codes, e.g. \"44033\"; some are 7-digit numbers). Obtain from noaa_marine_find_stations with source=\"ndbc\" and types=[\"water_quality\"].",
+                "pattern": "^[A-Za-z0-9_-]{1,20}$",
+                "type": "string"
+              }
+            },
+            "required": ["station_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["latitude", "longitude", "observation_age_minutes", "observed_at", "reading_count", "readings", "source", "station_id", "station_name"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `observations_not_found`: NDBC returned 404 for the station — no .ocean oceanographic file exists for it. `no_ocean_data`: The .ocean file exists but has no usable data rows — station offline or every depth row missing. Other values are possible when a failure originates below the handler.",
+                        "examples": ["observations_not_found", "no_ocean_data"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "latitude": {
+                "description": "Station latitude in decimal degrees. Null when the station is absent from the NDBC active-stations list — the .ocean feed carries observations but no coordinates.",
+                "type": ["number", "null"]
+              },
+              "longitude": {
+                "description": "Station longitude in decimal degrees. Null when the station is absent from the NDBC active-stations list.",
+                "type": ["number", "null"]
+              },
+              "notice": {
+                "description": "Observation age and station discovery guidance when the latest observation is more than 180 minutes old.",
+                "type": "string"
+              },
+              "observation_age_minutes": {
+                "description": "Elapsed minutes from observed_at to response time, rounded down. Negative for a future timestamp.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "observed_at": {
+                "description": "ISO 8601 UTC timestamp of the observation. Always a valid instant — a row whose upstream time columns are malformed is rejected rather than timestamped with the current time.",
+                "type": "string"
+              },
+              "reading_count": {
+                "description": "Number of per-depth readings in the latest observation (usually 1).",
+                "type": "number"
+              },
+              "readings": {
+                "description": "Per-depth readings sharing the most recent observation timestamp, in NDBC source order.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Water-column sensor readings at a single depth.",
+                  "properties": {
+                    "chlorophyll_ug_l": {
+                      "description": "Chlorophyll concentration in µg/l (CLCON). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    },
+                    "conductivity_ms_cm": {
+                      "description": "Conductivity in mS/cm (COND). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    },
+                    "depth_m": {
+                      "description": "Measurement depth below the surface in meters (DEPTH).",
+                      "type": "number"
+                    },
+                    "oxygen_percent": {
+                      "description": "Dissolved-oxygen saturation in percent (O2%). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    },
+                    "oxygen_ppm": {
+                      "description": "Dissolved-oxygen concentration in ppm (O2PPM). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    },
+                    "ph": {
+                      "description": "pH, dimensionless (PH). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    },
+                    "redox_mv": {
+                      "description": "Oxidation-reduction (redox) potential in mV (EH). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    },
+                    "salinity_psu": {
+                      "description": "Salinity in practical salinity units (SAL). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    },
+                    "turbidity_ftu": {
+                      "description": "Turbidity in Formazin Turbidity Units (TURB). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    },
+                    "water_temp_c": {
+                      "description": "Water temperature in °C (OTMP). Null when the station did not report it.",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["chlorophyll_ug_l", "conductivity_ms_cm", "depth_m", "oxygen_percent", "oxygen_ppm", "ph", "redox_mv", "salinity_psu", "turbidity_ftu", "water_temp_c"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "description": "Data source — always \"ndbc\" for this tool.",
+                "type": "string"
+              },
+              "station_id": {
+                "description": "Station ID echoed from the request — for chaining.",
+                "type": "string"
+              },
+              "station_name": {
+                "description": "Station name from the NDBC active stations list.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f7fe5e4d611b7591300ee2b841cf72f91bdd6da92984b30a56197c371ec921d2"
+        },
+        {
+          "name": "noaa_marine_get_tide_predictions",
+          "title": "Get Tide Predictions",
+          "description": "High and low tide predictions for a CO-OPS tide station over a date range. The default hilo interval returns the time, height, and tide type (H for high, L for low) of each event, while the 6-minute interval returns the detailed tide curve. Most tide stations are subordinate — CO-OPS derives their high and low events as offsets from a reference station and publishes no 6-minute curve for them — so interval=\"6min\" reaches only a reference station, and a subordinate station comes back as subordinate_no_6min naming the reference station to ask instead; the prediction_class on a noaa_marine_find_stations tide row says which kind a station is before the call. Datum defaults to MLLW, mean lower low water, the standard for US nautical charts, and the date range is limited to 1 year per request. Each call returns up to limit predictions starting at offset; when the range matched more, rows_matched, rows_returned, and next_offset report how much matched and which offset reaches the rest, so a year of events is read by walking offset rather than by splitting the range. Use noaa_marine_find_stations first to resolve a station name or location to a numeric station ID.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "begin_date": {
+                "description": "Start date, YYYYMMDD or YYYY-MM-DD, e.g. \"20240601\" or \"2024-06-01\".",
+                "pattern": "^(\\d{8}|\\d{4}-\\d{2}-\\d{2})$",
+                "type": "string"
+              },
+              "datum": {
+                "default": "MLLW",
+                "description": "Datum the predicted heights are referenced to. MLLW (default) is the US nautical chart datum, and MHHW (mean higher high water) is the flooding reference; MHW, MTL, MSL, MLW, and DTL (diurnal tide level) are the other tidal planes. NAVD is NAVD88 and reads only where the station has an NAVD88 tie. STND is the station's own datum and is the plane that works where no tidal datum exists. CRD applies at Columbia River stations only. A datum this station does not carry comes back as datum_unavailable, whose hint names a datum to retry with.",
+                "enum": ["MLLW", "MHHW", "MHW", "MTL", "MSL", "MLW", "DTL", "NAVD", "STND", "CRD"],
+                "type": "string"
+              },
+              "end_date": {
+                "description": "End date (inclusive), YYYYMMDD or YYYY-MM-DD, e.g. \"20240607\" or \"2024-06-07\".",
+                "pattern": "^(\\d{8}|\\d{4}-\\d{2}-\\d{2})$",
+                "type": "string"
+              },
+              "interval": {
+                "default": "hilo",
+                "description": "Prediction interval: hilo (default) returns only high and low tide events; 6min returns a continuous prediction curve at 6-minute intervals, and is served only by a reference station — a subordinate station has no 6-minute curve.",
+                "enum": ["hilo", "6min"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Prediction rows to return on this page. Default 50; a larger value returns at most 1,000 and says so.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Row offset into the matched prediction series, for reading a range longer than one page. 0 (default) starts at the first row; pass the next_offset from a previous call to continue. An offset past the last row returns an empty page rather than an error.",
+                "minimum": 0,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "station_id": {
+                "description": "CO-OPS tide station ID (numeric, e.g. \"9447130\" for Seattle). Obtain from noaa_marine_find_stations with types=[\"tide\"].",
+                "pattern": "^[A-Za-z0-9_-]{1,20}$",
+                "type": "string"
+              },
+              "time_zone": {
+                "default": "lst_ldt",
+                "description": "Time zone for returned timestamps. lst_ldt = local standard/daylight time (default); gmt = UTC; lst = local standard time year-round.",
+                "enum": ["lst_ldt", "gmt", "lst"],
+                "type": "string"
+              },
+              "units": {
+                "default": "english",
+                "description": "Unit system for heights: english = feet; metric = meters.",
+                "enum": ["english", "metric"],
+                "type": "string"
+              }
+            },
+            "required": ["begin_date", "end_date", "station_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["datum", "predictions", "station_id", "station_name", "units"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "datum": {
+                "description": "Tidal datum used (e.g. MLLW) — echoed for correct interpretation of heights.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `station_name_given`: station_id contains no digit, so it is a place name rather than a CO-OPS station ID, every one of which contains a digit. Rejected before any CO-OPS request. `station_not_found`: CO-OPS rejected the station ID, or reported no predictions for an ID in none of its tide-prediction, water-level, or historic water-level station lists. `invalid_date_range`: begin_date or end_date is not a real calendar date, or the range starts after it ends. `date_range_exceeded`: Requested date range exceeds the 1-year CO-OPS limit. `no_predictions`: Station exists but CO-OPS returned no prediction data for the date range. `subordinate_no_6min`: interval=\"6min\" was requested for a subordinate station, whose predictions are high and low events derived from a reference station. `datum_unavailable`: The station does not carry the requested datum — NAVD reads only where the station has an NAVD88 tie, and CRD only on the Columbia River. `upstream_throttled`: CO-OPS answered HTTP 403, which it returns for about two minutes while it throttles a burst of requests from one address. Other values are possible when a failure originates below the handler.",
+                        "examples": ["station_name_given", "station_not_found", "invalid_date_range", "date_range_exceeded", "no_predictions", "subordinate_no_6min", "datum_unavailable", "upstream_throttled"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "next_offset": {
+                "anyOf": [
+                  {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Offset to pass as offset on the next call, or null when this page reaches the last matched row. Absent when the whole matched series was returned."
+              },
+              "notice": {
+                "description": "What this page of the prediction series covers and how to reach the next one, opening with the requested and applied values when limit was clamped to its cap. Present when the response is a page rather than the whole matched series, or limit was clamped.",
+                "type": "string"
+              },
+              "page_offset": {
+                "description": "Row offset this page starts at, echoed from the request. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "predictions": {
+                "description": "Tide predictions for the requested date range — up to limit rows starting at offset, and the whole series when it fits one page. rows_matched and next_offset report what a page left behind.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single tide prediction event.",
+                  "properties": {
+                    "height": {
+                      "description": "Predicted water height in the requested units (feet or meters) relative to the datum.",
+                      "type": "number"
+                    },
+                    "time": {
+                      "description": "Prediction datetime in the requested time zone (YYYY-MM-DD HH:MM format).",
+                      "type": "string"
+                    },
+                    "type": {
+                      "description": "Tide type: H = high tide, L = low tide (only present for hilo interval).",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["height", "time"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "rows_matched": {
+                "description": "Prediction rows the requested date range matched, before the page was cut. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "rows_returned": {
+                "description": "Prediction rows this page carries — the length of predictions. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "station_id": {
+                "description": "Station ID that was read, for chaining: the requested ID, spelled as the CO-OPS tide catalog spells it when the catalog lists it in another letter case.",
+                "type": "string"
+              },
+              "station_name": {
+                "description": "Station name as returned by CO-OPS — confirms the correct station was queried.",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "True when this page stops short of the last matched row, so further rows remain at next_offset. False on the final page and on a page past the end. Absent when the whole matched series was returned.",
+                "type": "boolean"
+              },
+              "units": {
+                "description": "Height units: \"english\" (feet) or \"metric\" (meters).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:aa2e6b0c6f993542d8b1c2a50519589282dc849d845cfd32ffee0430f52f1e68"
+        },
+        {
+          "name": "noaa_marine_get_water_level",
+          "title": "Get Water Level",
+          "description": "Observed water level, real-time or historical, for a CO-OPS water-level station, paired with tide predictions for the same period so the residual (observed − predicted) shows storm surge when positive and anomalous drawdown when negative. The interval selects the cadence: 6min (default) is the full curve, hourly and high_low cover months to a year of the same series at far fewer rows, and daily_mean serves Great Lakes stations only. Each interval carries its own CO-OPS range ceiling — 31 days for 6min, 365 for hourly and high_low, 3655 for daily_mean — rejected locally before the call, and only 6min and hourly report a residual. Observations and predictions are fetched independently, so when the prediction series is empty, predictions_status says whether CO-OPS has none for this station and range or the prediction fetch failed — the observed series returns either way, and residual_summary is present only when both series are and the cadence supports the join. The NOS high-tide-flooding and NWS flood levels CO-OPS publishes for the station come back as flood_thresholds, on the requested datum and units, to read the observed heights against; the field is absent, and the notice says why, when CO-OPS publishes none, the station's datums do not place the requested datum, or the read failed. A sensor outage leaves slots with no reading; those slots are dropped and counted in gaps_dropped, so the observed series is continuous across the range only when that count is absent. Each call returns up to limit observations from offset, with the predictions in their time span; a range of at most limit observations returns whole, and a longer one reports rows_matched, rows_returned, and next_offset, the offset that reaches the rest. Use noaa_marine_find_stations first to resolve a station name or location to a valid station ID.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "begin_date": {
+                "description": "Start date, YYYYMMDD or YYYY-MM-DD, e.g. \"20240601\" or \"2024-06-01\".",
+                "pattern": "^(\\d{8}|\\d{4}-\\d{2}-\\d{2})$",
+                "type": "string"
+              },
+              "datum": {
+                "default": "MLLW",
+                "description": "Datum the observed heights are referenced to. MLLW (default) is the US nautical chart datum, and MHHW (mean higher high water) is the flooding reference; MHW, MTL, MSL, and MLW are the other tidal planes. NAVD is NAVD88 and reads only where the station has an NAVD88 tie. STND is the station's own datum and is the plane that works where no tidal datum exists. IGLD and LWD apply at Great Lakes stations only, and CRD at Columbia River stations only. LWI and HWI are lunitidal intervals available in monthly means. A datum this station does not carry comes back as datum_unavailable, whose hint names a datum to retry with, and a station with no water-level gauge at all as no_gauge.",
+                "enum": ["MLLW", "MHHW", "MHW", "MTL", "MSL", "MLW", "NAVD", "STND", "IGLD", "LWD", "CRD"],
+                "type": "string"
+              },
+              "end_date": {
+                "description": "End date (inclusive), YYYYMMDD or YYYY-MM-DD, e.g. \"20240601\" or \"2024-06-01\".",
+                "pattern": "^(\\d{8}|\\d{4}-\\d{2}-\\d{2})$",
+                "type": "string"
+              },
+              "interval": {
+                "default": "6min",
+                "description": "Observed cadence. 6min (default) is the full curve, 31 days per request, the only one carrying a quality flag. hourly is hourly heights, 365 days per request, and reports a residual against the hourly prediction series. high_low is the observed high and low waters with their H/HH/L/LL classification, 365 days per request, and reports no residual because observed extremes do not fall on predicted extreme times. daily_mean is the daily mean water level, 3655 days per request, published at Great Lakes stations only and with no paired prediction series; a coastal station comes back as great_lakes_only.",
+                "enum": ["6min", "hourly", "high_low", "daily_mean"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Observation rows to return on this page; predictions cover the same time span. Default 50; a larger value returns at most 1,000 and says so.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Row offset into the matched observation series, for reading a range longer than one page. 0 (default) starts at the first row; pass the next_offset from a previous call to continue. An offset past the last row returns an empty page rather than an error.",
+                "minimum": 0,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "station_id": {
+                "description": "CO-OPS water-level station ID (numeric, e.g. \"9447130\" for Seattle). Obtain from noaa_marine_find_stations with types=[\"water_level\"].",
+                "pattern": "^[A-Za-z0-9_-]{1,20}$",
+                "type": "string"
+              },
+              "time_zone": {
+                "default": "lst_ldt",
+                "description": "Time zone for returned timestamps. lst_ldt = local standard/daylight time (default); gmt = UTC; lst = local standard time year-round. Overridden to lst on interval=\"daily_mean\", which CO-OPS serves in local standard time only and otherwise stamps every row a day off.",
+                "enum": ["lst_ldt", "gmt", "lst"],
+                "type": "string"
+              },
+              "units": {
+                "default": "english",
+                "description": "Unit system: english = feet; metric = meters.",
+                "enum": ["english", "metric"],
+                "type": "string"
+              }
+            },
+            "required": ["begin_date", "end_date", "station_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["datum", "interval", "observations", "observed_extremes", "predictions", "station_id", "station_name", "units"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "datum": {
+                "description": "Tidal datum used — echoed for correct interpretation of water heights.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `station_name_given`: station_id contains no digit, so it is a place name rather than a CO-OPS station ID, every one of which contains a digit. Rejected before any CO-OPS request. `station_not_found`: CO-OPS returned an error for the station ID. `invalid_date_range`: begin_date or end_date is not a real calendar date, or the range starts after it ends. `date_range_exceeded`: Requested date range exceeds the selected interval's CO-OPS limit — 31 days for 6min, 365 for hourly and high_low, 3655 for daily_mean. `no_data`: Station exists but has no observed water-level data for the date range, including a window wholly after gauge removal or a verified-product window ending before the prior month. `future_window`: begin_date is after the station's current date in the zone CO-OPS reads the dates in — the UTC date under time_zone gmt, the station's local date under lst and lst_ldt and on interval daily_mean — so no observation in the window exists yet. `no_gauge`: CO-OPS rejected the datum at a station that is in neither its active nor its historic water-level station list, so the station has never had a water-level gauge and holds no observed water levels at any datum. `great_lakes_only`: interval=\"daily_mean\" was requested for a coastal station — CO-OPS publishes water-level daily means at Great Lakes stations only. `verified_data_lag`: The hourly, high_low, or daily_mean product reported no coverage for a window ending on or after the first day of the prior month, which CO-OPS may not have verified yet. A window confirmed to start after gauge removal returns no_data. `datum_unavailable`: The station does not carry the requested datum — a Great Lakes station has no tidal datum, and NAVD reads only where the station has an NAVD88 tie. `upstream_throttled`: CO-OPS answered the observed-series request with HTTP 403, which it returns for about two minutes while it throttles a burst of requests from one address. Other values are possible when a failure originates below the handler.",
+                        "examples": ["station_name_given", "station_not_found", "invalid_date_range", "date_range_exceeded", "no_data", "future_window", "no_gauge", "great_lakes_only", "verified_data_lag", "datum_unavailable", "upstream_throttled"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "flood_thresholds": {
+                "additionalProperties": false,
+                "description": "The flood thresholds CO-OPS publishes for the station, as heights in the requested units (feet for english, meters for metric) on the requested datum, to read the observed heights against. Each level is present only when CO-OPS publishes it. The nos_ levels are NOAA's high-tide-flooding thresholds; the nws_ levels and action are National Weather Service flood categories. Absent when CO-OPS publishes none for the station, when the station's datums do not place the requested datum, or when the read failed — the notice says which.",
+                "properties": {
+                  "action": {
+                    "description": "National Weather Service action stage.",
+                    "type": "number"
+                  },
+                  "nos_major": {
+                    "description": "NOAA's major high-tide-flooding threshold.",
+                    "type": "number"
+                  },
+                  "nos_minor": {
+                    "description": "NOAA's minor high-tide-flooding threshold.",
+                    "type": "number"
+                  },
+                  "nos_moderate": {
+                    "description": "NOAA's moderate high-tide-flooding threshold.",
+                    "type": "number"
+                  },
+                  "nws_major": {
+                    "description": "National Weather Service major flood stage.",
+                    "type": "number"
+                  },
+                  "nws_minor": {
+                    "description": "National Weather Service minor flood stage.",
+                    "type": "number"
+                  },
+                  "nws_moderate": {
+                    "description": "National Weather Service moderate flood stage.",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "gaps_dropped": {
+                "description": "Number of sample slots CO-OPS sent with no reading, dropped from observations. Present only when there was at least one. The observed series is therefore not continuous across the requested range: it has this many missing slots, and rows_matched counts only the slots that carry a value.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "interval": {
+                "description": "Observed cadence echoed from the request — the CO-OPS product these rows came from, and what decides whether quality, type, and residual_summary are populated.",
+                "enum": ["6min", "hourly", "high_low", "daily_mean"],
+                "type": "string"
+              },
+              "next_offset": {
+                "anyOf": [
+                  {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Offset to pass as offset on the next call, or null when this page reaches the last matched observation. Absent when the whole matched series was returned."
+              },
+              "notice": {
+                "description": "That limit was clamped to its cap, why the paired prediction series is missing or carries no residual, how many sample slots were dropped, where a recent hourly or daily mean series ends short of the requested range, why flood_thresholds is absent, and what this page covers — whichever apply, composed into one string.",
+                "type": "string"
+              },
+              "observations": {
+                "description": "Observed water level readings at the requested cadence — the whole matched series when it holds at most limit rows, otherwise the page of up to limit rows starting at offset. rows_matched and next_offset report what a page left behind.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single observed water level reading at the requested cadence.",
+                  "properties": {
+                    "quality": {
+                      "description": "Quality flag: p = preliminary, v = verified. Present on the 6min interval only — CO-OPS sends no flag with the hourly, high_low, or daily_mean products, which are verified data, so the field is absent rather than defaulted to preliminary.",
+                      "type": "string"
+                    },
+                    "sigma": {
+                      "description": "Standard deviation of the water level sensor reading. Present on the 6min and hourly intervals; CO-OPS sends none for high_low or daily_mean.",
+                      "type": "number"
+                    },
+                    "time": {
+                      "description": "Observation datetime in the requested time zone.",
+                      "type": "string"
+                    },
+                    "type": {
+                      "description": "Observed extreme classification on the high_low interval: H = high water, HH = higher high water, L = low water, LL = lower low water. Absent on every other interval.",
+                      "enum": ["H", "HH", "L", "LL"],
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "Observed water height in the requested units relative to the datum.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["time", "value"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "observed_extremes": {
+                "additionalProperties": false,
+                "description": "Highest and lowest observations at this cadence across the full matched series before paging. On daily_mean, both values are daily averages.",
+                "properties": {
+                  "max": {
+                    "additionalProperties": false,
+                    "description": "Highest observation, using the earliest timestamp on ties.",
+                    "properties": {
+                      "time": {
+                        "description": "Timestamp as returned in the observation series.",
+                        "type": "string"
+                      },
+                      "value": {
+                        "description": "Observed height in the requested units and datum.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["time", "value"],
+                    "type": "object"
+                  },
+                  "min": {
+                    "additionalProperties": false,
+                    "description": "Lowest observation, using the earliest timestamp on ties.",
+                    "properties": {
+                      "time": {
+                        "description": "Timestamp as returned in the observation series.",
+                        "type": "string"
+                      },
+                      "value": {
+                        "description": "Observed height in the requested units and datum.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["time", "value"],
+                    "type": "object"
+                  }
+                },
+                "required": ["max", "min"],
+                "type": "object"
+              },
+              "page_offset": {
+                "description": "Observation row offset this page starts at, echoed from the request. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "predictions": {
+                "description": "Paired tide predictions covering the same period as the returned observations, at the interval matching the observed cadence. Every prediction in the page span is included and none repeats across pages, so a page whose span crosses a sensor outage carries more predictions than observations. Always empty on the daily_mean interval, which has no paired series. Otherwise empty when CO-OPS returned no predictions for this station and range, or when the prediction fetch failed — predictions_status says which.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single tide prediction.",
+                  "properties": {
+                    "time": {
+                      "description": "Prediction datetime in the requested time zone.",
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "Predicted water height in the requested units relative to the datum.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["time", "value"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "predictions_status": {
+                "description": "Present only when predictions is empty on an interval that has a paired series. \"empty\" means CO-OPS returned no prediction rows for this station and date range; \"unavailable\" means the prediction fetch failed, so no comparison series could be retrieved and the absence says nothing about the station. Absent when predictions were returned, and on the daily_mean interval, which has no paired series to report on.",
+                "enum": ["empty", "unavailable"],
+                "type": "string"
+              },
+              "residual_summary": {
+                "additionalProperties": false,
+                "description": "Summary of observed-minus-predicted residuals in the requested units, computed across the whole matched series rather than the returned page — so a paged response still reports the largest surge in the range. Present only on the 6min and hourly intervals, and only when both series are available; the notice says why it is absent on high_low and daily_mean.",
+                "properties": {
+                  "max_drawdown": {
+                    "description": "Maximum negative residual magnitude in the requested units (feet for english, meters for metric) — anomalous drawdown indicator. 0 when the observed level never fell below prediction in the range.",
+                    "type": "number"
+                  },
+                  "max_drawdown_at": {
+                    "description": "Earliest observation timestamp at the largest unrounded drawdown. Absent when no residual is negative.",
+                    "type": "string"
+                  },
+                  "max_surge": {
+                    "description": "Maximum positive residual (observed − predicted) in the requested units (feet for english, meters for metric) — storm surge indicator. 0 when the observed level never rose above prediction in the range.",
+                    "type": "number"
+                  },
+                  "max_surge_at": {
+                    "description": "Earliest observation timestamp at the largest unrounded positive residual. Absent when no residual is positive.",
+                    "type": "string"
+                  }
+                },
+                "required": ["max_drawdown", "max_surge"],
+                "type": "object"
+              },
+              "rows_matched": {
+                "description": "Observation rows the requested date range matched, before the page was cut. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "rows_returned": {
+                "description": "Observation rows this page carries — the length of observations. Absent when the whole matched series was returned.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "station_id": {
+                "description": "Station ID echoed from the request — for chaining.",
+                "type": "string"
+              },
+              "station_name": {
+                "description": "Station name as returned by CO-OPS.",
+                "type": "string"
+              },
+              "truncated": {
+                "description": "True when this page stops short of the last matched observation, so further rows remain at next_offset. False on the final page and on a page past the end. Absent when the whole matched series was returned.",
+                "type": "boolean"
+              },
+              "units": {
+                "description": "Height units: \"english\" (feet) or \"metric\" (meters).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:265ff9cb71080308ae64bac2e3879a6411506e1382674658639ea381663db20a"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "skill://noaa-marine-guide/SKILL.md",
+          "name": "noaa-marine-guide",
+          "description": "Gates and conventions for the noaa_marine_* tools (NOAA CO-OPS tides, tidal currents, water levels; NDBC buoys). Covers which station serves which tool, why a place-name search misses, time-zone and direction conventions across the two sources, and what the server cannot answer (forecasts, warnings, buoy history beyond the newest rows). Use when an answer about tides, currents, storm surge, sea level, or sea state takes more than one noaa_marine_* call.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:3a5cb053fed2dceddda2afee41eee3de71caaf3809d94c3a91d9ff45f425e4fd"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "skill://{+path}",
+          "name": "io.modelcontextprotocol/skills",
+          "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
+        },
+        {
+          "uriTemplate": "noaa-marine://station/{station_id}",
+          "name": "noaa_marine_station",
+          "title": "noaa_marine_station",
+          "description": "Metadata for a CO-OPS or NDBC station by ID: name, coordinates, source, data capabilities, the CO-OPS prediction class, and — for NDBC — the physical platform class. The type field is the primary data capability, meaning the same thing here as in noaa_marine_find_stations, and is omitted when the station reports no data capability; platform is the NDBC platform class (buoy, fixed, oilrig, dart, tao, usv, other), a separate axis that CO-OPS stations do not carry. prediction_class is a third axis, again identical to the field of that name on noaa_marine_find_stations: a tide station is reference (serving both hilo and the 6-minute curve) or subordinate (hilo only, with reference_id naming the station its offsets come from), while a current station carries its class per depth bin in bins[], whose bin numbers are what noaa_marine_get_currents takes as bin. state is a CO-OPS station's US state or territory code, resolved as on noaa_marine_find_stations: its own catalog code, or — when its catalog rows carry none, as with every current station — the state of the nearest state-bearing tide or water-level station within 25 km, marked state_derived: true and possibly wrong on waters shared across a state or national border; failing both, the station's own non-code catalog value (e.g. FM) as published, and otherwise omitted. CO-OPS station IDs are numeric for tide and water-level stations and alphanumeric for current stations, while NDBC station IDs are mostly 5-character alphanumeric codes, with some 7-digit numbers — use noaa_marine_find_stations to discover them. A station ID that neither catalog carries is a station_not_found error, distinct from source_unavailable, which says a catalog could not be read and so was never searched.",
+          "mimeType": "application/json",
+          "digest": "sha256:fbcfb8572d209dc54fb9ef2d3e12f4247e8895600e0e680488df17e8a3f1c051"
+        }
+      ],
+      "digest": "sha256:127c7a79a9e5ff87640386dbe62849829e128af5227e7b2172b3e0aeda3b1d5f"
+    }
+  }
+}

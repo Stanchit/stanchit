@@ -1,0 +1,430 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "in.railroute/journey-planner": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://www.railroute.in/api/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "railroute",
+        "version": "1.4.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "RailRoute plans intercity journeys in India across trains, flights and the combinations of them.\n\nAlways call find_place first: plan_journey takes place ids (slugs like \"mumbai\"), not station codes, and guessing a slug from a city name fails quietly.\n\nplan_journey answers in one call: direct trains, journeys with one change of train, flights, and mixed shapes. It does not need a follow-up call per option.\n\nTrain fares come back per travel class. If the traveller has named a class, pass `train_class` and everything is priced in it; if they have not, leave it out — every class we have evidence for is priced, and the answer carries the question to ask them.\n\nHow to read what comes back:\n- null means unknown. It never licenses a guess, and 'price unavailable' is a real answer.\n- `fares` is a map from travel class to rupees for one adult, estimated from the published tables. `classes_source: \"unknown\"` means we have never recorded that train, not that it has no classes.\n- A class missing from a train's `classes` was NOT priced on purpose. Do not fill the gap with a fare from another train or another class.\n- Every time is a SCHEDULED time. Nothing here predicts a delay.\n- RAC is a ticket, not a waitlist: it is issued, it carries a right to board, and it must never be described as unconfirmed or hidden away under a waitlist heading.\n- Fares are estimates or lowest-observed prices, never quotes. Say so when you repeat one.\n- A journey marked not offerable is still a real option that was considered; it carries the reason it was judged unusable.\n\nRailRoute does not sell tickets. Hand the traveller to IRCTC or the airline to book.\n\nAnswers carry a railroute.in link — `book_on_railroute` on a plan, `view_at` on a train or station. Share the relevant one in your reply: it opens the same search on the site with live seat availability, live running status and the booking hand-off, which are things this data cannot carry.",
+      "tools": [
+        {
+          "name": "check_train_options",
+          "title": "Check seats and booking options for a train",
+          "description": "Live seat availability per class for one train on one date, plus every other way to book it when the through ticket will not confirm: a split at an intermediate station, boarding earlier, alighting later. This is the tool that rescues a waitlisted train. It spends a metered upstream call, so ask it about trains the traveller is actually considering rather than sweeping a list.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "date": {
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "from": {
+                "description": "Station code the traveller boards at",
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              },
+              "include_rac": {
+                "default": true,
+                "description": "RAC is a ticket that carries a right to board, so it counts as bookable by default.",
+                "type": "boolean"
+              },
+              "quota": {
+                "default": "GN",
+                "enum": ["GN", "TQ", "PT", "LD", "SS"],
+                "type": "string"
+              },
+              "to": {
+                "description": "Station code the traveller alights at",
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              },
+              "train_number": {
+                "pattern": "^\\d{4,6}$",
+                "type": "string"
+              }
+            },
+            "required": ["date", "from", "to", "train_number"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:b8cf59e846416e46aabba9aea9d3bbc79d1d238db80834a0e2b4a3b8c93016d4"
+        },
+        {
+          "name": "find_place",
+          "title": "Find a place",
+          "description": "Turn what somebody typed into RailRoute place ids. ALWAYS call this before plan_journey. A place is a city with all of its stations and airports — Mumbai covers CSMT, LTT, Dadar, Bandra Terminus and the airport — so the planner can choose the right terminal rather than making the traveller do it. Typing a station code (\"CSMT\") finds the city and says which terminal matched.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "limit": {
+                "default": 5,
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "description": "A city, station name or station code",
+                "maxLength": 80,
+                "minLength": 2,
+                "type": "string"
+              }
+            },
+            "required": ["query"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5ccac6c15a17385bd08ec3876cea1acd8f2ffe6853a876512e4bac66f142a2bd"
+        },
+        {
+          "name": "journey_calendar",
+          "title": "Which days a route runs",
+          "description": "Day-by-day service over a span of dates for a station pair: which days have a direct train and which have none, plus the weekly pattern. Use this when somebody is flexible about when they travel, or asks 'does it run on Sundays'. Timetable only — it says nothing about seats.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "days": {
+                "default": 30,
+                "maximum": 120,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "from": {
+                "description": "Origin station code",
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              },
+              "start_date": {
+                "description": "First day of the span",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "to": {
+                "description": "Destination station code",
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["from", "start_date", "to"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:85be4b1a505c6736c80638ab0fa71db0da73ce1c017e3d0f55ab23d93aaa2c79"
+        },
+        {
+          "name": "nearby_stations",
+          "title": "Stations near a station",
+          "description": "Other railway stations within a radius of one station, nearest first. Useful when a place has no service of its own and the traveller needs to know what is reachable — the planner already does this internally, so reach for it only when somebody asks the question directly.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "limit": {
+                "default": 10,
+                "maximum": 40,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "radius_km": {
+                "default": 40,
+                "maximum": 150,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "station_code": {
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["station_code"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e9f962adcf62832c7b0500de13aef29191c63978ab6277da86bb35bc2cbe8a4d"
+        },
+        {
+          "name": "next_confirmed_date",
+          "title": "The next date with a confirmed seat",
+          "description": "Search forward up to a month for the first date this route can actually be travelled with a confirmed berth — direct trains and one-change journeys together. Use it when a traveller is flexible about WHEN and the date they asked for is waitlisted. EXPENSIVE: it checks seats across dozens of trains and dates, so it is limited to a few calls an hour; for a single date use check_train_options instead.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "date": {
+                "description": "The date to search forward FROM",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "from": {
+                "description": "Origin station code",
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              },
+              "quota": {
+                "default": "GN",
+                "enum": ["GN", "TQ", "PT", "LD", "SS"],
+                "type": "string"
+              },
+              "to": {
+                "description": "Destination station code",
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["date", "from", "to"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:81cd33b5f98fcbed2f8053dd94b34bc9ee8a2559426f433be069be28d5567cb1"
+        },
+        {
+          "name": "plan_journey",
+          "title": "Plan a journey",
+          "description": "Every practical way to get from one place to another: direct trains with their fares per class, journeys with one change of train, flights, mixed train-and-flight itineraries, and GOVERNMENT BUSES from the state road transport corporations, priced from their own reservation systems. This is the whole answer in one call. Place ids come from find_place.\n\nUse it for bus questions too. On a large share of the corridors these corporations serve there is no through train at all — Mysuru to Mangaluru runs twenty-five buses a day and not one direct train — so a journey this tool answers with a bus is often the only through service that exists, not a second-best.\n\nPass `train_class` when the traveller has named one (\"3A\", \"sleeper\") and every train is priced in it; leave it out and each train is priced in every class we have evidence it carries. Pass `modes: \"trains_only\"` when they have said train — do not ask them to choose otherwise, because the point of this planner is that they do not have to. Pass `arrive_by: true` when they named a time they must BE somewhere rather than a time they want to leave.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "arrive_by": {
+                "default": false,
+                "description": "When true, `date` is the day they must ARRIVE, and journeys may depart the day before.",
+                "type": "boolean"
+              },
+              "ask_preferences": {
+                "default": true,
+                "description": "Whether to ask the traveller for a travel class when they have not named one. Set false for automated or bulk use.",
+                "type": "boolean"
+              },
+              "date": {
+                "description": "Travel date in IST. Today is allowed; the past is refused.",
+                "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+                "type": "string"
+              },
+              "from": {
+                "description": "Place id from find_place",
+                "maxLength": 80,
+                "minLength": 2,
+                "type": "string"
+              },
+              "include_connections": {
+                "default": "auto",
+                "description": "Journeys with one change of train. 'auto' searches for them when direct trains are thin, which is when they matter; 'always' searches regardless and costs a few more seconds.",
+                "enum": ["auto", "always", "never"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 8,
+                "description": "How many of EACH kind to return. Raise it only if the traveller asks to see more.",
+                "maximum": 20,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "modes": {
+                "default": "any",
+                "description": "Restrict the answer. Default 'any' ranks trains, flights and government buses together — leave it out unless the traveller has actually named a mode. 'trains_only' and 'flights_only' both drop the buses.",
+                "enum": ["any", "trains_only", "flights_only"],
+                "type": "string"
+              },
+              "quota": {
+                "default": "GN",
+                "enum": ["GN", "TQ", "PT", "LD", "SS"],
+                "type": "string"
+              },
+              "to": {
+                "description": "Place id from find_place",
+                "maxLength": 80,
+                "minLength": 2,
+                "type": "string"
+              },
+              "train_class": {
+                "description": "Price every train in this class: 2S Second Sitting, SL Sleeper, CC AC Chair Car, 3E AC 3 Economy, 3A AC 3 Tier, 2A AC 2 Tier, 1A First AC, EC Executive Chair Car. Omit to price each train in every class we know it carries.",
+                "enum": ["2S", "SL", "CC", "3E", "3A", "2A", "1A", "EC"],
+                "type": "string"
+              }
+            },
+            "required": ["date", "from", "to"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:7d068a4b90e0b2023258538d76ccd2f3cb58cafc133522ad399cc7168fe885eb"
+        },
+        {
+          "name": "station_departures",
+          "title": "Departures from a station",
+          "description": "Every train scheduled to call at a station, in departure order — the enquiry board, not a journey plan. Use plan_journey when somebody wants to get somewhere; use this when they are asking what leaves from here. Scheduled times only.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "after": {
+                "description": "Only departures at or after this IST clock time, HH:MM",
+                "pattern": "^\\d{2}:\\d{2}$",
+                "type": "string"
+              },
+              "limit": {
+                "default": 20,
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "station_code": {
+                "description": "Station code, e.g. CNB",
+                "maxLength": 12,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["station_code"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:257a120efa35559f2296b40d065c731f308927cdf4b08ac7d483d210b7dd3435"
+        },
+        {
+          "name": "train_schedule",
+          "title": "Train timetable",
+          "description": "Every stop of one train with its scheduled arrival and departure, in order. Scheduled times only — this says nothing about where the train is today.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "train_number": {
+                "pattern": "^\\d{4,6}$",
+                "type": "string"
+              }
+            },
+            "required": ["train_number"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:15c6787c7c5628080de90a56390eb7765e0c5dbd3d2de4063489aff41c053e87"
+        }
+      ],
+      "digest": "sha256:4705f66a250365d644392836ebf9acf6caf931e8bd0d4e0e7d022c4a9a6c5353"
+    }
+  }
+}

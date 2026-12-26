@@ -1,0 +1,343 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.openalpha-dev/easyquant-research": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://trade.goeasyquant.com/api/agent/v1/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28", "2025-06-18", "2025-03-26", "2024-11-05"]
+      },
+      "serverInfo": {
+        "name": "easyquant-research",
+        "title": "EasyQuant 研究引擎",
+        "version": "0.1.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "EasyQuant 研究引擎：A 股、场内 ETF、美股、港股的条件选股与组合回测，以及这些市场加期货（主力连续，可做空）的择时回测，点时口径，只做历史研究、不下单。market 传 cn_etf / us_equity / hk_stock 切换市场；期货在择时回测里写品种代码（如 RB）。AlphaSpec 规格先调 research_capabilities，再 submit_artifact → evaluate_artifact → get_evaluation → get_research_evidence。写表达式或规则前先调 catalog；组合回测可能返回 job_id，用 get_job 取结果。选股、回测、体检每人每天有次数额度（见 catalog 的 daily_quota），同一组参数 12 小时内重复调用不扣次。回答只能引用工具返回的数字并转述 caveats，不对个股给买卖建议。当前为体验模式（未登录）：只开放 catalog、screen、backtest_timing、backtest_portfolio、factor_report、get_job，计次工具合计每天有限次数；用完或要用其它工具时会要求登录 EasyQuant（OAuth）。",
+      "tools": [
+        {
+          "name": "backtest_portfolio",
+          "title": "组合回测（按条件选股定期调仓）",
+          "description": "在 A 股全市场（或 market=cn_etf 全部场内 ETF、us_equity 美股、hk_stock 港股、cn_future 期货品种，后四者表达式只能用价量字段；期货可用 short_n 做空）按选股条件和排序定期调仓回测：用前一交易日数据选股、调仓日开盘价先卖后买，停牌不交易、开盘涨停买不进、跌停卖不出，100 股整手，计入手续费与印花税；财务数据按公告日次日生效，股票池包含区间内退市的股票。条件与排序都写成因子表达式（字段与函数见 catalog）。全市场首次计算一个新表达式约需 1~2 分钟：返回 status=RUNNING 时，按 retry_after_seconds 调 get_job。回答用户时只能引用返回的数字，并原样转述 caveats；不对任何个股给买卖建议。",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "capital_budget_pct": {
+                "description": "资金预算 %：部署的名义价值占资金的比例，默认 100。股票类最多 100（其余留现金）；期货最多 300（杠杆 = 名义 ÷ 资金，300 即 3 倍；多空合计）",
+                "maximum": 300,
+                "minimum": 1,
+                "type": "number"
+              },
+              "condition": {
+                "description": "选股条件表达式，结果非 0 即入选，例如 (roe_yearly > 15) * (close > MA(close, 60))。「且」用 *，「或」用 MAX(a, b)。可以不填，只按排序取前 N",
+                "type": "string"
+              },
+              "end": {
+                "description": "回测结束日 YYYY-MM-DD，默认最近一个交易日",
+                "type": "string"
+              },
+              "exits": {
+                "description": "止盈止损（可选）",
+                "properties": {
+                  "stopLossPct": {
+                    "description": "止损 %，例如 8",
+                    "type": "number"
+                  },
+                  "takeProfitPct": {
+                    "description": "止盈 %",
+                    "type": "number"
+                  },
+                  "trailingArmProfitPct": {
+                    "description": "移动止损在浮盈达到多少 % 后才启用",
+                    "type": "number"
+                  },
+                  "trailingStopPct": {
+                    "description": "移动止损 %：从持仓最高点回撤多少平仓",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "market": {
+                "description": "市场：cn_stock A 股（默认），cn_etf 场内 ETF，us_equity 美股，hk_stock 港股，cn_future 期货品种（后四者只能用价量字段，见 catalog）",
+                "enum": ["cn_stock", "cn_etf", "us_equity", "hk_stock", "cn_future"],
+                "type": "string"
+              },
+              "max_position_pct": {
+                "description": "单只股票最大仓位 %，可选",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "number"
+              },
+              "rank_by": {
+                "description": "排序表达式，例如 dv_ttm（股息率）或 -pe_ttm；不填则符合条件的全部入选",
+                "type": "string"
+              },
+              "rank_order": {
+                "description": "排序方向：desc 越大越好（默认），asc 越小越好",
+                "enum": ["desc", "asc"],
+                "type": "string"
+              },
+              "rebalance": {
+                "description": "调仓频率，默认 monthly",
+                "enum": ["weekly", "biweekly", "monthly"],
+                "type": "string"
+              },
+              "short_n": {
+                "description": "仅期货：做空 rank_by 排名末 N 个品种（与做多的前 top_n 不重叠），有空头时多空名义各半",
+                "maximum": 30,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "start": {
+                "description": "回测起始日 YYYY-MM-DD，默认 3 年前；最长 5 年",
+                "type": "string"
+              },
+              "top_n": {
+                "description": "按 rank_by 取前 N 只；填了 rank_by 时必填。不填 rank_by 时忽略（全部入选）",
+                "maximum": 500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "weighting": {
+                "description": "权重：equal 等权（默认），rank 按排名加权",
+                "enum": ["equal", "rank"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:1fc68e58d19c7afa1e55e58fa8132f47c0ae0ae5719559890a54a8e06cee5e1d"
+        },
+        {
+          "name": "backtest_timing",
+          "title": "择时回测（单个标的买卖规则）",
+          "description": "对单个 A 股股票、场内基金（ETF / LOF）、美股、港股或期货品种（主力连续，可做空）按入场、出场规则回测（日线），可加止盈止损，同时给出同区间买入持有的对比。规则用 EasyQuant DSL 写：indicators 定义指标，entry / exit 是规则树（类型与参数见 catalog）。回答用户时只能引用返回的数字；不对任何个股给买卖建议。",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "capital_budget_pct": {
+                "description": "仅期货：资金预算 %，默认 100（合约名义价值约等于资金，不加杠杆）；最多 300 即 3 倍杠杆",
+                "maximum": 300,
+                "minimum": 1,
+                "type": "number"
+              },
+              "code": {
+                "description": "标的代码：A 股 / ETF 带交易所后缀，例如 600519.SH、510300.SH；期货写品种代码（按主力连续），例如 RB、IF、AU；美股、港股要同时传 market，code 写 AAPL、00700.HK",
+                "type": "string"
+              },
+              "end": {
+                "description": "回测结束日 YYYY-MM-DD，默认最近一个交易日",
+                "type": "string"
+              },
+              "entry": {
+                "description": "入场规则树，例如 {\"type\": \"CROSS_UP\", \"left\": {\"ind\": \"fast\"}, \"right\": {\"ind\": \"slow\"}}",
+                "type": "object"
+              },
+              "exit": {
+                "description": "出场规则树，写法同 entry",
+                "type": "object"
+              },
+              "exits": {
+                "description": "止盈止损（可选）",
+                "properties": {
+                  "stopLossPct": {
+                    "description": "止损 %，例如 8",
+                    "type": "number"
+                  },
+                  "takeProfitPct": {
+                    "description": "止盈 %",
+                    "type": "number"
+                  },
+                  "trailingArmProfitPct": {
+                    "description": "移动止损在浮盈达到多少 % 后才启用",
+                    "type": "number"
+                  },
+                  "trailingStopPct": {
+                    "description": "移动止损 %：从持仓最高点回撤多少平仓",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "indicators": {
+                "description": "指标定义：名字 → {type, 参数...}，例如 {\"fast\": {\"type\": \"SMA\", \"period\": 20}}",
+                "type": "object"
+              },
+              "market": {
+                "description": "只在美股、港股时填（us_equity / hk_stock）；A 股、ETF、期货按代码自动识别",
+                "enum": ["us_equity", "hk_stock"],
+                "type": "string"
+              },
+              "short_entry": {
+                "description": "开空规则树（仅期货），写法同 entry；与 entry 同时写即多空双向",
+                "type": "object"
+              },
+              "short_exit": {
+                "description": "平空规则树（仅期货），写法同 entry",
+                "type": "object"
+              },
+              "start": {
+                "description": "回测起始日 YYYY-MM-DD，默认 3 年前；最长 5 年",
+                "type": "string"
+              }
+            },
+            "required": ["code", "indicators"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:1f3ef875bfaff96e30be0f9dd1aaa82e46971afcc4792ec8431efa61d115d8f3"
+        },
+        {
+          "name": "catalog",
+          "title": "可用字段与写法",
+          "description": "列出研究引擎能用的数据字段（含单位）、表达式函数、择时规则的指标与节点类型，以及默认值。写选股表达式或择时规则前，字段名、单位、指标参数拿不准就先调它，不要猜。",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:0d0e498b0ffd8d1e4f9d34d4ae0b323b322decdc08abbd502a24a93738474341"
+        },
+        {
+          "name": "factor_report",
+          "title": "因子体检",
+          "description": "评估一个因子在 A 股全市场有没有预测力：Rank IC 与 ICIR、持有期衰减、分年度、剔除市值与行业后的 IC、与 Barra 风格的相关性、分组收益，以及一句话结论与等级。因子可以是表达式（写法同 backtest_portfolio），也可以是全局风格因子代码（SIZE / VALUE / QUALITY / MOMENTUM / VOLATILITY / LIQUIDITY）。首次计算约 1~3 分钟，返回 RUNNING 时用 get_job 取结果。只能引用返回的数字。",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "expression": {
+                "description": "因子表达式，例如 incttm_n_income_attr_p / (total_mv * 1e4)（盈利收益率）；与 factor 二选一",
+                "type": "string"
+              },
+              "factor": {
+                "description": "全局风格因子代码；与 expression 二选一",
+                "enum": ["SIZE", "VALUE", "QUALITY", "MOMENTUM", "VOLATILITY", "LIQUIDITY"],
+                "type": "string"
+              },
+              "window_years": {
+                "description": "评估窗口（年），默认 3",
+                "enum": [1, 3],
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:32a66fc93ca540454cc6074536947e466e733ac9e65757ee93d869d49b6fbeb1"
+        },
+        {
+          "name": "get_job",
+          "title": "查询计算任务",
+          "description": "查询 backtest_portfolio 等异步任务的进度与结果。status 为 QUEUED / RUNNING 时按 retry_after_seconds 再查；SUCCEEDED 时 result 即完整结果；FAILED 时 error 写明原因。",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "job_id": {
+                "description": "工具返回的 job_id",
+                "type": "string"
+              }
+            },
+            "required": ["job_id"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:a13f2becf6a3d583e09ac8e74cad4ccf048340e8efd87b6f35a690be229d2b32"
+        },
+        {
+          "name": "screen",
+          "title": "条件选股（某一天的完整名单）",
+          "description": "按用户给的条件与排序，在 A 股全市场（或 market=cn_etf 全部场内 ETF、us_equity 美股、hk_stock 港股、cn_future 期货品种）筛出某一天（默认最近一个交易日收盘）满足条件的股票：命中总数、完整名单、每只的条件取值（说明为什么命中）、行业与市值分布，以及可直接交给 backtest_portfolio 的参数。通常几秒内直接返回结果；返回 status=RUNNING 时按 retry_after_seconds 调 get_job。条件与排序写法同 backtest_portfolio。这是按用户条件计算的筛选结果，不是推荐：回答时不得对名单里的股票做评级、判断好坏或给买卖建议，只陈述条件与取值。",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "condition": {
+                "description": "选股条件表达式，结果非 0 即命中；写法同 backtest_portfolio",
+                "type": "string"
+              },
+              "date": {
+                "description": "筛选日期 YYYY-MM-DD，默认最近一个交易日；可以填历史日期看当时的名单",
+                "type": "string"
+              },
+              "limit": {
+                "description": "名单最多返回多少只，默认 100；命中总数始终返回",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "market": {
+                "description": "市场：cn_stock A 股（默认），cn_etf 场内 ETF，us_equity 美股，hk_stock 港股，cn_future 期货品种（后四者只能用价量字段，见 catalog）",
+                "enum": ["cn_stock", "cn_etf", "us_equity", "hk_stock", "cn_future"],
+                "type": "string"
+              },
+              "rank_by": {
+                "description": "排序表达式；不填按代码顺序列出全部命中",
+                "type": "string"
+              },
+              "rank_order": {
+                "description": "排序方向，默认 desc",
+                "enum": ["desc", "asc"],
+                "type": "string"
+              },
+              "top_n": {
+                "description": "只取排序前 N 只（需要 rank_by）",
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:6bbed22fdc49aa580de94b3d5717a0b4df67bf0af45b4ae6c4601c92f5a00505"
+        }
+      ],
+      "digest": "sha256:a0108151b2b2f59acf03f87d2949eef005f767a4e29822ae458d8e4c1b3b38b3"
+    }
+  }
+}

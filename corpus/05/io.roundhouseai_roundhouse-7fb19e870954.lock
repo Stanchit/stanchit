@@ -1,0 +1,759 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.roundhouseai/roundhouse": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://api.roundhouseai.io/v0/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-06-18"
+      },
+      "serverInfo": {
+        "name": "roundhouse",
+        "title": "Roundhouse x402 settlement index",
+        "version": "0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Roundhouse indexes x402 settlements on the chains it lists (every row carries its CAIP-2 chain_id): who paid whom, for what, through which facilitator.\n\nThree conventions matter when reading these tools:\n- A tool that fails returns isError with the reason. It never returns an empty list to mean \"the query broke\" — an empty array is a real answer to a query that succeeded and matched nothing.\n- Cursor lists return next_before. Pass it back as the `before` argument. It encodes the whole sort key, so do not parse one or build one by hand.\n- A figure is stated with its basis and window. Entity figures are that entity's own, read from the rollups rather than counted off a page.\n\nReading the settlement index needs a credential: an API key sent as `Authorization: Bearer rh_live_…` or `x-api-key`, or an OAuth 2.1 access token if your client signed in with a Roundhouse login. The capability tools and the service directory work without either. Keys: https://roundhouse.md/dashboard/connections",
+      "tools": [
+        {
+          "name": "get_account",
+          "title": "What this caller is entitled to, and what it would be charged",
+          "description": "Who the credential in front of this request resolves to, which of the two paid lanes it would take, what it has left to spend, and the price of every route on both lanes. Unmetered and answerable WITHOUT a key: checking your balance must never cost a unit and must never be the thing that fails. A caller with no key gets a real answer (`tier: anonymous`, `lane: x402`, the full price list), not a 401, so both prices can be compared before committing to either. An unrecognised key also answers 200, with `key_recognised: false` — this is the endpoint you reach for when your key is the thing that is broken, so it must work then.\n\nWraps GET /v0/account.\nAccess: no API key required.\n\nReturns:\n- authenticated: Whether a credential was accepted.\n- key_present: Whether a credential was sent at all.\n- key_recognised: Whether it resolved, or NULL when none was sent — three-valued, because \"no key\" and \"a key that did not resolve\" need different fixes and one `false` for both would conflate them.\n- tier: `anonymous`, `trial`, `oauth`, or the organization key tier.\n- plan: The organization's plan key, or null when there is no organization.\n- lane: Which lane this caller would take on a metered route, so it can be PREDICTED rather than discovered by being refused: `credit` draws down Query Units, `x402` pays per call, `invalid_key` resolves to nothing, `no_account` is a caller with no organisation behind it on the MCP surface, where there is no x402 door, and `upgrade_required` is that same surface reached by a caller that HAS an organisation whose plan excludes the route. The last two were one value until a signed-in connection with an organisation and a balance was told it had no account behind it.\n- organisation: Id and display name, or null. Named so an operator with several accounts knows which one to top up.\n- balance: Units available and the low-balance threshold, or NULL with a `balance_note` saying why there is no balance to report — an organizationless caller has none, which is not the same as having zero. `low_balance` is already computed here so a client does not have to know the threshold to apply it.\n- metered_routes: Every route with what one call costs on each lane: `qu` on the credit lane, `x402_usd` on the payment lane. Routes that cost nothing are listed AT ZERO rather than omitted, because a caller cannot tell \"free\" from \"not thought about\" by absence. `runSql`'s `qu` is its MINIMUM — a query is priced by the time it takes, and `sql_tiers` gives the ceilings.\n- balance_note: Present only when `balance` is null, saying WHICH kind of nothing it is: no credential, one that did not resolve, a trial key that holds no balance by design, or an organization row that could not be read. A null balance is never a zero.\n- sql_tiers: What one `run_sql` call may cost, which is no longer one number: a query is priced by the time it takes, at one Query Unit per started five seconds with a floor of one. Each tier gives its `timeout_seconds`, its `max_qu` (what is HELD for the call and the most it can cost), its own rate limit, and two separate booleans — `allowed` is whether this caller's plan may buy it, `available` is whether this deployment can serve it at all. They are separate because \"upgrade your plan\" and \"report a misconfiguration\" are different things to go and do, and `note` says which applies.\n- top_up_url: Org-scoped deep link to the top-up page, or the plans page for a caller with no organization.\n- as_of: When this answer was assembled.\n- summary: One sentence saying what this lane means, for a human reading it in an agent transcript.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {},
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "What this caller is entitled to, and what it would be charged"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:90fe06099a9984072ac4e6d691aeeab8bd6d9d04313cb19dfcb90579be3261c5"
+        },
+        {
+          "name": "get_agent",
+          "title": "Per-agent stats and identity",
+          "description": "One wallet in its paying role: its resolved identity and its own settlement aggregates. Every figure is that wallet's own — there are no site-wide totals on this endpoint.\n\nWraps GET /v0/agents/{wallet}.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- wallet: The wallet queried, lowercased.\n- role: The role it was queried in: `agent` or `merchant`.\n- coverage: **Read this first.** `known` false means the index has never observed this address, so every figure below is a zero meaning \"not observed\" — not \"observed to be nothing\". Also `first_seen`, `last_seen`, `settlements_scanned`, `scan_truncated` and `scan_cap`.\n- entities: Resolved identity rows: display name, ENS, ERC-8004 card, role, first and last seen.\n- erc8004_agents: ERC-8004 registrations whose on-chain agentWallet is this address.\n- aggregates: That wallet's own totals: inbound/outbound USD and counts, distinct counterparties, chain split. `basis` says what they were computed over — `index_rollup` is the whole history, `scanned_settlements` is the capped scan and is a floor when `coverage.scan_truncated` is set. `distinct_counterparties` excludes the wallet itself on both bases. `chain_split` is the exception and carries its own `chain_split_basis`: the rollup is keyed by wallet and holds no chain dimension, so that split is ALWAYS the scan and is capped with it, whatever the object-level `basis` says.\n- data_quality: The risk annotation. **Route on `verdict`, not on `note`.** `verdict` is one of `unobserved` (never seen — nothing assessed), `patterns_detected`, `no_patterns_detected`, or `insufficient_evidence` — the last meaning the address WAS observed, nothing fired, and not enough of its history was examined for that to rule anything out. `checks` carries every check with its `threshold`, what was `observed`, its own `basis`, and `conclusive`: a check that FIRED is always conclusive (a pattern seen in a sample happened), a check that did not fire on a truncated scan is not. `note` says the same thing in a sentence and is derived from the two.\n- recent: A slice of its activity, `recent_limit` rows (default 5). Each row also carries `is_self_payment` (payer = payee, annotated rather than only excluded — a third of the feed can be self-payment) and `evidence`: `{ verified, method, probability, tier }`. `verified` is THREE-VALUED — `true` a named facilitator relayed it, `false` examined with no EIP-3009 marker, and `null` gasless and authorized but NOT ESTABLISHED as x402, which is not the same as disproven. `tier` is `proven` | `probable` | `unproven` | `not_x402` | `ungraded`.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "recent_limit": {
+                "default": 5,
+                "description": "Settlement rows to embed in the profile. 0 omits them. Default 5 — this was an unbounded 25, which is most of the payload on a surface where a response is billed as context tokens.",
+                "maximum": 50,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "wallet": {
+                "description": "An EVM address (`0x` + 40 hex digits; case-insensitive, lowercased before lookup) or a Solana address (base58; case-sensitive, used exactly as given). An address the index has not observed answers `coverage.known: false`, not zeros.",
+                "type": "string"
+              }
+            },
+            "required": ["wallet"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Per-agent stats and identity"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:cd457a75b000f529eb3ddba8a9730cc697c231b9f8f050cda50b97c1d2db9253"
+        },
+        {
+          "name": "get_capability",
+          "title": "One capability: who offers it, and what it costs",
+          "description": "Every indexed endpoint that does this job, with the market's going rate. `price.spot` is the call-WEIGHTED price, not the median — a median counts one wallet's forty near-identical listings as forty votes for its price. Check `price.spot_basis`: `median` means no offer reported any calls and the figure is a fallback, which does not mean the same thing as a market rate. `truncated: true` means the offer list is a floor. `catalog_read_at` says when the figures were read.\n\nWraps GET /v0/unified/{slug}.\nAccess: no API key required.\n\nReturns:\n- capability: The registry entry: the job, its priced unit, and its canonical request/response.\n- price: Going rate (`spot`), its basis, and the min / p25 / median / p75 / max spread.\n- stats: How many offers, distinct providers, distinct hosts, and how many were answering when last probed.\n- models: For inference capabilities: which model families are sold here, and by how many providers.\n- offers: Each endpoint, its listed price, its index against spot (100 = the going rate), and its reported 30-day demand.\n- truncated: True when the candidate read hit its cap, so the offer list is a floor rather than the whole market.\n- catalog_read_at: When the catalog rows behind these figures were read. A capability is read at most once an hour and answered from that read in between.\n- stale: True when that read is over an hour old and a newer one is not in yet. Never older than a day: past that the endpoint answers 503 instead.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 50,
+                "description": "Rows to return. Clamped to 200; values outside the range are clamped, not rejected.",
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "probable": {
+                "default": false,
+                "description": "Include endpoints the matcher was not confident about. Off by default: grouping two endpoints that do different jobs invents a cheaper competitor that does not exist.",
+                "type": "boolean"
+              },
+              "slug": {
+                "description": "Capability slug, from `/v0/unified`.",
+                "type": "string"
+              }
+            },
+            "required": ["slug"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "One capability: who offers it, and what it costs"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:27f700d25906c9e0f57a81b7b315755fd8aa48ed93fd8ddd92be427b8954a8fb"
+        },
+        {
+          "name": "get_graph",
+          "title": "Payment graph: nodes and payer→payee edges",
+          "description": "Entities as nodes and settlements aggregated into edges, over a bounded window. Two window forms, and exactly one may be sent: `window=N` is a row count running to the live tip (briefly cacheable); `days=N` covers **whole UTC days only**, excluding today, so an answer is stable for the day. Use `days` for anything an agent will cache. Self-payments are excluded from BOTH edges and node totals and counted in `meta.excluded`, so `sum(node.window_usd)` is exactly twice `sum(edge.usd)`.\n\nWraps GET /v0/graph.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- applied: Every parameter as APPLIED, not as requested — both windows, the edge cap, the facilitator caps, the chain, the filters. Read this rather than assuming the request was honoured verbatim. `days` and `window` can BOTH be non-null: a wallet-focused day window is read row by row, so a row cap applies inside the declared range and `complete` says whether it bit.\n- complete: Whether the declared window was read in full. False means a row cap stopped the read inside the range — the response then covers the newest `applied.window` settlements in it, not the whole of it, and `meta.warnings` says so. Only `?days=` with `?wallet=` can be false.\n- days: The whole-UTC-day window applied, or `null` on the `window=N` path.\n- since: Inclusive start of the day window, or `null` on the `window=N` path.\n- until: Exclusive end of the day window (midnight today), or `null` on the `window=N` path.\n- since_day: The `since` bound as a UTC date, or `null`.\n- until_day: The `until` bound as a UTC date, or `null`.\n- mode: `daily` when the answer came from the per-day rollup, which covers the window exactly; `raw` when it was folded from settlement rows.\n- bucket: What one source row represented: `day` under `mode: daily`, `settlement` under `raw`.\n- truncated: True when the edge cap dropped edges the window contained.\n- nodes: One entry per wallet: role, display name, ENS, and its window totals.\n- edges: Aggregated payer→payee pairs with volume and count.\n- series: Per-day bucket totals across the window. `null` on the `window=N` path, which is a row count with no day grain to bucket into.\n- facilitators: Relayers seen in the window, largest first and capped to `applied.facilitators`. `usd`/`count` are the relayer's own window totals; `links` name only wallets present in `nodes`, capped to `applied.facilitator_links`, with `links_total` and `links_truncated` beside them.\n- window: How the window was read: rows requested, fetched and used.\n- meta: The chain served, `as_of`, and `excluded` — the self-payments, low-confidence rows, over-cap edges and over-cap facilitators the window held but the graph does not show, so node and edge totals can be reconciled. `below_min_usd` is `null` when `min_usd` was sent: that filter runs at read time, so its exclusions never reach this response and cannot be counted.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "chain": {
+                "description": "A chain by name (`Base`, `Solana`, `Robinhood Chain`) or by CAIP-2 id. Defaults to the chain this deployment indexes (`eip155:8453` in production, `eip155:84532` on staging) — the same default every endpoint on this API uses. A chain the index does not carry is refused with 400 listing the supported set, never answered with an empty list.",
+                "type": "string"
+              },
+              "days": {
+                "description": "Whole UTC days, excluding today, honoured exactly: `days=1` is one day. Mutually exclusive with `window`. Out of `[1,180]` is refused rather than clamped.",
+                "maximum": 180,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "edges": {
+                "description": "Hard cap on edges returned, highest volume first. Honoured exactly; `truncated` says whether it bit.",
+                "maximum": 4000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "min_probability": {
+                "default": 0.5,
+                "description": "Minimum x402 confidence, in `[0,1]`. Default 0.5.",
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "min_usd": {
+                "description": "Drop settlements below this USD value.",
+                "type": "number"
+              },
+              "via": {
+                "description": "Restrict to settlements relayed by this facilitator key or wallet.",
+                "type": "string"
+              },
+              "wallet": {
+                "description": "Restrict to edges touching this wallet. Must be a well-formed EVM address (case-insensitive) or Solana address (base58, case-sensitive).",
+                "type": "string"
+              },
+              "window": {
+                "default": 500,
+                "description": "Row count back from the live tip. Mutually exclusive with `days` — sending both is refused with 400, not silently resolved in favour of one.",
+                "maximum": 1000,
+                "minimum": 50,
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Payment graph: nodes and payer→payee edges"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:433bf21511132704a296bb82f62e58e8f5b3b79082be12f9bd7a56bc89a45b56"
+        },
+        {
+          "name": "get_leaderboard",
+          "title": "ERC-8004 agents by registry feedback score",
+          "description": "Agents ordered by the ERC-8004 reputation score, which is the on-chain registry's number and not a Roundhouse rating. Unscored agents sort last rather than dropping out, so a board where nothing has been scored still comes back looking ordered — check `meta.page_scored_agents`, which is how many rows on the page carry a score at all. Zero means the order is the `agent_id` tie-break and nothing more. It pages by `offset` rather than a cursor, because a rank is a position and `score` is nullable — a keyset has nothing stable to compare against across the scored/unscored boundary.\n\nWraps GET /v0/leaderboard.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- leaderboard: Agent rows in score order, unscored last.\n- next_offset: Offset for the next page, or `null`.\n- meta: The chain served, `as_of`, and `page_scored_agents` — rows on this page with a non-null score. A `no_agent_on_this_page_has_a_score` warning when that is zero.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "include_spam": {
+                "description": "Set to `1` to include agents with no feedback, which are hidden by default.",
+                "enum": ["1"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Rows to return. Clamped to 100; values outside the range are clamped, not rejected.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Rows to skip. Use the returned `next_offset`.",
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "ERC-8004 agents by registry feedback score"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:97dbb16a193bea70007b8a3bd814d985056e71807ceebb41edff9d4a04f5ea6c"
+        },
+        {
+          "name": "get_merchant",
+          "title": "Per-merchant stats and identity",
+          "description": "The same shape as `/agents/{wallet}`, for a wallet in its receiving role.\n\nWraps GET /v0/merchants/{wallet}.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- wallet: The wallet queried, lowercased.\n- role: The role it was queried in: `agent` or `merchant`.\n- coverage: **Read this first.** `known` false means the index has never observed this address, so every figure below is a zero meaning \"not observed\" — not \"observed to be nothing\". Also `first_seen`, `last_seen`, `settlements_scanned`, `scan_truncated` and `scan_cap`.\n- entities: Resolved identity rows: display name, ENS, ERC-8004 card, role, first and last seen.\n- erc8004_agents: ERC-8004 registrations whose on-chain agentWallet is this address.\n- aggregates: That wallet's own totals: inbound/outbound USD and counts, distinct counterparties, chain split. `basis` says what they were computed over — `index_rollup` is the whole history, `scanned_settlements` is the capped scan and is a floor when `coverage.scan_truncated` is set. `distinct_counterparties` excludes the wallet itself on both bases. `chain_split` is the exception and carries its own `chain_split_basis`: the rollup is keyed by wallet and holds no chain dimension, so that split is ALWAYS the scan and is capped with it, whatever the object-level `basis` says.\n- data_quality: The risk annotation. **Route on `verdict`, not on `note`.** `verdict` is one of `unobserved` (never seen — nothing assessed), `patterns_detected`, `no_patterns_detected`, or `insufficient_evidence` — the last meaning the address WAS observed, nothing fired, and not enough of its history was examined for that to rule anything out. `checks` carries every check with its `threshold`, what was `observed`, its own `basis`, and `conclusive`: a check that FIRED is always conclusive (a pattern seen in a sample happened), a check that did not fire on a truncated scan is not. `note` says the same thing in a sentence and is derived from the two.\n- recent: A slice of its activity, `recent_limit` rows (default 5). Each row also carries `is_self_payment` (payer = payee, annotated rather than only excluded — a third of the feed can be self-payment) and `evidence`: `{ verified, method, probability, tier }`. `verified` is THREE-VALUED — `true` a named facilitator relayed it, `false` examined with no EIP-3009 marker, and `null` gasless and authorized but NOT ESTABLISHED as x402, which is not the same as disproven. `tier` is `proven` | `probable` | `unproven` | `not_x402` | `ungraded`.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "recent_limit": {
+                "default": 5,
+                "description": "Settlement rows to embed in the profile. 0 omits them. Default 5 — this was an unbounded 25, which is most of the payload on a surface where a response is billed as context tokens.",
+                "maximum": 50,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "wallet": {
+                "description": "An EVM address (`0x` + 40 hex digits; case-insensitive, lowercased before lookup) or a Solana address (base58; case-sensitive, used exactly as given). An address the index has not observed answers `coverage.known: false`, not zeros.",
+                "type": "string"
+              }
+            },
+            "required": ["wallet"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Per-merchant stats and identity"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:46aad346c3fe412ccc434ce11cdd0be23bedd8d23eeda81eeda5dbf24d65020e"
+        },
+        {
+          "name": "list_agent_feedback",
+          "title": "ERC-8004 feedback for one agent",
+          "description": "Raw feedback entries from the ReputationRegistry for a single agent id.\n\nWraps GET /v0/agents/{agentId}/feedback.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- agent_id: The id queried.\n- chain: The chain the feedback was read from.\n- feedback: Feedback entries.\n- meta: The chain served and `as_of`. On an EMPTY list it also carries `dataset_last_written_at`, `dataset_row_count` and any `warnings` (e.g. `endpoints_catalog_stale`) — so a zero can be read as a quiet market or a stalled ingest rather than guessed at.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "agentId": {
+                "description": "ERC-8004 agent id.",
+                "type": "string"
+              },
+              "chain": {
+                "description": "CAIP-2 chain id. An agent id is not unique across chains.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Rows to return. Clamped to 100; values outside the range are clamped, not rejected.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["agentId"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "ERC-8004 feedback for one agent"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:88c0c86f8f1218cf58e2f44d2fe0549bff31480c57d4131163a65b70273217ea"
+        },
+        {
+          "name": "list_agents",
+          "title": "Indexed ERC-8004 agents",
+          "description": "Agents read from the on-chain IdentityRegistry, with their registration card and payment wallet. `score` is the ERC-8004 reputation score derived from on-chain feedback — it is the REGISTRY's number, not a Roundhouse rating, and it is null for every agent no counterparty has left feedback for. Roundhouse publishes no trust score of its own.\n\nWraps GET /v0/agents.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- agents: Agent rows with identity, wallet and the ERC-8004 `score` (null where the registry holds no feedback). `x402_support` is the registration card's own declaration; `last_activity_at` and `activity_status` are the observed halves, derived from settlements and feedback.\n- next_before: Cursor for the next page, or `null`.\n- meta: The chain served and `as_of`. On an EMPTY list it also carries `dataset_last_written_at`, `dataset_row_count` and any `warnings` (e.g. `endpoints_catalog_stale`) — so a zero can be read as a quiet market or a stalled ingest rather than guessed at.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "description": "Opaque cursor from a previous response's `next_before`. It encodes the whole sort key, tiebreaker included, so a page boundary inside a group of rows sharing a timestamp does not skip the rest. Do not parse it or build one by hand.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Rows to return. Clamped to 100; values outside the range are clamped, not rejected.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "q": {
+                "description": "Free-text search over name and description.",
+                "type": "string"
+              },
+              "x402": {
+                "description": "The earlier name for `x402_declared`, kept because it is published and a caller sending it wants the same rows. Prefer `x402_declared`, whose name says what it reads. Sending both uses `x402_declared`.",
+                "enum": ["true"],
+                "type": "string"
+              },
+              "x402_declared": {
+                "description": "Set to `true` to keep only agents whose own ERC-8004 registration card declares x402 support (`x402Support: true`). This is the agent's CLAIM ABOUT ITSELF, copied out of a document its owner wrote, and it is not evidence of anything: four of five agents on a page of this filter had `last_activity_at: null`, `activity_status: \"unknown\"` and no feedback — never observed doing anything. It was named `x402` and documented as \"observed on-chain x402 payments\", which is the one confusion this index exists to prevent. The old name still works and means the same thing. There is no observed equivalent yet: `agents` carries no per-wallet settlement column, and the weekly activity scan that would populate one covers five agents a run against tens of thousands, so a filter built on it would answer \"not observed\" about agents nobody has looked at. To screen on evidence today, take the `agent_wallet` and call `get_agent` / `list_entity_settlements` with it.",
+                "enum": ["true"],
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Indexed ERC-8004 agents"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0484fafbb9847449cf6eb43b6ff6add79e7bf204cd7477968624e4f997ff7811"
+        },
+        {
+          "name": "list_capabilities",
+          "title": "The capability catalogue",
+          "description": "Every job the catalog is grouped by, with the canonical request and response each provider of that job is mapped onto — which is what lets an agent swap one endpoint for another without changing its code. Static: no market figures here, because each one costs its own catalog walk. Ask `/unified/{slug}` for a capability's offers and going rate. Send `fields=compact` when you are only choosing a capability: the full response carries both IO schemas for all of them.\n\nWraps GET /v0/unified.\nAccess: no API key required.\n\nReturns:\n- capabilities: Slug, name, group, priced unit and — on `fields=full` — summary and the canonical input/output fields.\n- count: How many capabilities the registry defines.\n- fields: Which shape was served: `full` or `compact`.\n- note: Where the market figures for one capability live.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "fields": {
+                "default": "full",
+                "description": "`compact` returns slug, name, group and unit only — enough to pick a capability, without 34 pairs of IO schemas in the payload.",
+                "enum": ["full", "compact"],
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "The capability catalogue"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:19df13e1e12a1a0942046980a4637fe78a873072f981eb66fbfbca078dd1a857"
+        },
+        {
+          "name": "list_entity_settlements",
+          "title": "Settlements for one wallet",
+          "description": "Settlements where this wallet is either the payer or the payee, newest first. Walkable deeply in time order: `(payer, block_time desc)` and `(payee, block_time desc)` cover it, so page N costs what page 1 does and a wallet's whole history can be paged for velocity or trend.\n\nWraps GET /v0/entities/{wallet}/settlements.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- wallet: The wallet queried, lowercased.\n- settlements: Settlement rows, newest first, decorated with resolved display names. Each row also carries `is_self_payment` (payer = payee, annotated rather than only excluded — a third of the feed can be self-payment) and `evidence`: `{ verified, method, probability, tier }`. `verified` is THREE-VALUED — `true` a named facilitator relayed it, `false` examined with no EIP-3009 marker, and `null` gasless and authorized but NOT ESTABLISHED as x402, which is not the same as disproven. `tier` is `proven` | `probable` | `unproven` | `not_x402` | `ungraded`.\n- next_before: Cursor for the next page, or `null`.\n- meta: The chain served and `as_of`. On a non-empty page `meta` also carries `page_self_payments`, `page_self_payment_usd`, `page_gross_usd` and `page_organic_usd`. All four are THIS PAGE only, as the names say: they are not site-wide figures and summing them across pages is not a total.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "description": "Opaque cursor from a previous response's `next_before`. It encodes the whole sort key, tiebreaker included, so a page boundary inside a group of rows sharing a timestamp does not skip the rest. Do not parse it or build one by hand.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Rows to return. Clamped to 100; values outside the range are clamped, not rejected.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "wallet": {
+                "description": "An EVM address (`0x` + 40 hex digits; case-insensitive, lowercased before lookup) or a Solana address (base58; case-sensitive, used exactly as given). An address the index has not observed answers `coverage.known: false`, not zeros.",
+                "type": "string"
+              }
+            },
+            "required": ["wallet"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Settlements for one wallet"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c6105d9c9bef287cdffd781dae353ec1fa009fecef0035cd8b6eebc1688009fe"
+        },
+        {
+          "name": "list_facilitators",
+          "title": "Relayers, per chain",
+          "description": "The facilitators seen relaying settlements, with their known relayer wallets. Paged: this used to return up to 200 rows unpaged, most of their columns null. Null-valued columns are omitted from each row.\n\nWraps GET /v0/facilitators.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- chain: The chain served — this deployment's default when none was named.\n- facilitators: Facilitator rows, busiest first. Null-valued fields are omitted.\n- next_offset: Offset for the next page, or `null`.\n- meta: The chain served and `as_of`. On an EMPTY list it also carries `dataset_last_written_at`, `dataset_row_count` and any `warnings` (e.g. `endpoints_catalog_stale`) — so a zero can be read as a quiet market or a stalled ingest rather than guessed at.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "chain": {
+                "description": "A chain by name (`Base`, `Solana`, `Robinhood Chain`) or by CAIP-2 id. Defaults to the chain this deployment indexes (`eip155:8453` in production, `eip155:84532` on staging) — the same default every endpoint on this API uses. A chain the index does not carry is refused with 400 listing the supported set, never answered with an empty list.",
+                "type": "string"
+              },
+              "enriched_only": {
+                "description": "Keep only relayers whose nonce and gas balance have been read. A row without `enriched_at` has nothing populated but its address.",
+                "enum": ["true"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Rows to return. Clamped to 200; values outside the range are clamped, not rejected.",
+                "maximum": 200,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Rows to skip. Use the returned `next_offset`.",
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Relayers, per chain"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:914b59a9f73ff21370f74056c53aa2b961f0ae35edfdcedf777ca99eb8ac496b"
+        },
+        {
+          "name": "list_flows",
+          "title": "Live transactions",
+          "description": "The newest settlements across every indexed chain, payer to payee. This is the same feed the `/flows` page renders.\n\nWraps GET /v0/flows.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- flows: Settlement rows, newest first, decorated with resolved display names. Each row also carries `is_self_payment` (payer = payee, annotated rather than only excluded — a third of the feed can be self-payment) and `evidence`: `{ verified, method, probability, tier }`. `verified` is THREE-VALUED — `true` a named facilitator relayed it, `false` examined with no EIP-3009 marker, and `null` gasless and authorized but NOT ESTABLISHED as x402, which is not the same as disproven. `tier` is `proven` | `probable` | `unproven` | `not_x402` | `ungraded`.\n- next_before: Cursor for the next page, or `null` at the end of the list.\n- meta: The chain served and `as_of`. On a non-empty page `meta` also carries `page_self_payments`, `page_self_payment_usd`, `page_gross_usd` and `page_organic_usd`. All four are THIS PAGE only, as the names say: they are not site-wide figures and summing them across pages is not a total. On an EMPTY list it instead carries `dataset_last_written_at`, `dataset_row_count` and any `warnings`.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "description": "Opaque cursor from a previous response's `next_before`. It encodes the whole sort key, tiebreaker included, so a page boundary inside a group of rows sharing a timestamp does not skip the rest. Do not parse it or build one by hand.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Rows to return. Clamped to 100; values outside the range are clamped, not rejected.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Live transactions"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:b9a3af9749bc85981adef8e6b3b327027524996d87fe15bae42107a1e3b035b9"
+        },
+        {
+          "name": "list_services",
+          "title": "Indexed x402 service directory",
+          "description": "The x402 service catalog. Without `q` it is ordered by the catalog's own reported 30-day call count (reported by the source, not indexed by Roundhouse); with `q` it is a relevance search grouped by service, so a mirror host or a listing repeated by several directories is one result. Each row carries the verified volume of the SERVICE it belongs to (settlements a known facilitator relayed, summed over every wallet the service accepts payment at, since `volume_since`), because a settlement carries no resource URL: the figure repeats on each of a service's endpoints and is not that endpoint's own. `concentrated` is true when one payer is at least half of 30-day volume, and `shared_pay_to` when the wallet serves many unrelated listings. A listing is a claim; the observed columns are evidence, so prefer `is_live` with non-zero `l30_unique_payers`. Note the path stays `/v0/endpoints` although the human page moved to `/services`; renaming it would break published integrations.\n\nWraps GET /v0/endpoints.\nAccess: no API key required.\n\nReturns:\n- endpoints: Catalog rows with price, network, payTo, liveness and observed demand.\n- next_offset: Offset for the next page, or `null` when this page was the last.\n- meta: The chain served and `as_of`. On an EMPTY list it also carries `dataset_last_written_at`, `dataset_row_count` and any `warnings` (e.g. `endpoints_catalog_stale`) — so a zero can be read as a quiet market or a stalled ingest rather than guessed at.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "fields": {
+                "default": "full",
+                "description": "`compact` returns name, resource, price, network, payTo and liveness only — no description, icon or tags — which is roughly a third of the payload.",
+                "enum": ["full", "compact"],
+                "type": "string"
+              },
+              "group": {
+                "default": "endpoint",
+                "description": "`endpoint` (default) returns one endpoint per matched service. `service` returns `services`, each with its `endpoints` (up to six matches) and the service's volume, for a caller that wants the whole service.",
+                "enum": ["endpoint", "service"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Rows to return. Clamped to 200; values outside the range are clamped, not rejected.",
+                "maximum": 50,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Rows to skip. Use the returned `next_offset`.",
+                "type": "integer"
+              },
+              "q": {
+                "description": "Free-text search over name, description, tags, the service's own web description and the URL's host and path words. Every word must match (any word, when none does), and related terms are expanded, so `virtual card` and `send bank payment` find a card or payout service whose name says neither. Results are one per service.",
+                "type": "string"
+              },
+              "sort": {
+                "default": "calls",
+                "description": "`calls` (default) orders by the catalog's own reported call count. `verified_volume` ranks SERVICES by verified settled volume over the last 30 days, largest first, and returns each one's most-called endpoint: the one read that answers \"which services have agents paid the most\". Cannot be combined with `q`, which ranks by relevance.",
+                "enum": ["calls", "verified_volume"],
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Indexed x402 service directory"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:24020f5a62565d86d53479a0323041ee317ed86e9e97252136cb469303aaa3e3"
+        },
+        {
+          "name": "list_transactions",
+          "title": "Global settlement feed",
+          "description": "Every indexed settlement, newest first, filterable by how confidently it is known to be an x402 payment.\n\nWraps GET /v0/transactions.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- transactions: Settlement rows, newest first. Each row also carries `is_self_payment` (payer = payee, annotated rather than only excluded — a third of the feed can be self-payment) and `evidence`: `{ verified, method, probability, tier }`. `verified` is THREE-VALUED — `true` a named facilitator relayed it, `false` examined with no EIP-3009 marker, and `null` gasless and authorized but NOT ESTABLISHED as x402, which is not the same as disproven. `tier` is `proven` | `probable` | `unproven` | `not_x402` | `ungraded`.\n- next_before: Cursor for the next page, or `null`. Minted from the rows READ, not the rows shown, so `exclude_self_payments` cannot end the walk early.\n- meta: The chain served and `as_of`. On a non-empty page `meta` also carries `page_self_payments`, `page_self_payment_usd`, `page_gross_usd` and `page_organic_usd`. All four are THIS PAGE only, as the names say: they are not site-wide figures and summing them across pages is not a total. `self_payments_excluded` is set when the page was filtered.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "description": "Opaque cursor from a previous response's `next_before`. It encodes the whole sort key, tiebreaker included, so a page boundary inside a group of rows sharing a timestamp does not skip the rest. Do not parse it or build one by hand.",
+                "type": "string"
+              },
+              "exclude_self_payments": {
+                "description": "Set to `true` to drop rows where payer = payee. Off by default: a feed is a record of what happened and a wallet paying itself did happen, so the rows are ANNOTATED (`is_self_payment`) rather than hidden. Applied after the page is read, so a filtered page can be short of `limit` while more rows remain — keep following `next_before`.",
+                "enum": ["true", "false", "1", "0"],
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Rows to return. Clamped to 100; values outside the range are clamped, not rejected.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "min_probability": {
+                "description": "Keep only rows at or above this x402 confidence. `1.0` is proven by a named facilitator having relayed it; `0.05` is a bare transfer to a catalogued address. Read `evidence` on the row rather than thresholding this number blind — the ladder has five rungs and the gap that matters is `verified: true` against `verified: null`, not a decimal.",
+                "type": "number"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Global settlement feed"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:68bb0205b7ba3eb94f037839aca65ee37af81829683a2958412062a9ba4e2517"
+        },
+        {
+          "name": "list_wallets",
+          "title": "Every address the index has seen",
+          "description": "All settling wallets, filterable by the role they were seen in.\n\nWraps GET /v0/wallets.\nAccess: requires an API key (Authorization: Bearer rh_live_… or x-api-key).\n\nReturns:\n- wallets: Wallet rows with role and last seen.\n- next_before: Cursor for the next page, or `null`.\n- meta: The chain served and `as_of`. On an EMPTY list it also carries `dataset_last_written_at`, `dataset_row_count` and any `warnings` (e.g. `endpoints_catalog_stale`) — so a zero can be read as a quiet market or a stalled ingest rather than guessed at.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "before": {
+                "description": "Opaque cursor from a previous response's `next_before`. It encodes the whole sort key, tiebreaker included, so a page boundary inside a group of rows sharing a timestamp does not skip the rest. Do not parse it or build one by hand.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 50,
+                "description": "Rows to return. Clamped to 100; values outside the range are clamped, not rejected.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "role": {
+                "description": "Restrict to one observed role.",
+                "enum": ["agent", "merchant", "both", "unknown"],
+                "type": "string"
+              }
+            },
+            "required": [],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Every address the index has seen"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:e416b661a4695e84e8b3902b8004c3d42bef7ae492018fc21f0c281bb89c3a26"
+        },
+        {
+          "name": "recommend_capability_offers",
+          "title": "Shortlist endpoints for a capability",
+          "description": "A ranked shortlist of endpoints that do this job, under criteria you choose and the response echoes back. Every term is something the endpoint publishes about itself — its listed price against the going rate, and its own reported demand. Roundhouse does not endorse any provider, and there is no cross-capability ranking. Only confident matches are ever recommended.\n\nWraps GET /v0/unified/{slug}/recommend.\nAccess: no API key required.\n\nReturns:\n- capability: The registry entry for the job being shortlisted.\n- criteria: Your criteria, echoed — a recommendation whose basis is invisible is an opinion.\n- price: The capability's going rate, so each candidate's index has context.\n- candidates: Ranked endpoints, each with `reasons` for where it placed.\n- considered: How many confident offers were ranked before filters.\n- excluded: How many were dropped, by which filter.\n- truncated: True when the candidate read hit its cap.\n- catalog_read_at: When the catalog rows behind this shortlist were read.\n- stale: True when that read is over an hour old and a newer one is not in yet.\n- note: What the ranking is and is not — Roundhouse endorses no provider.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 5,
+                "description": "Rows to return. Clamped to 25; values outside the range are clamped, not rejected.",
+                "maximum": 25,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "live": {
+                "default": false,
+                "description": "Only endpoints answering when last probed.",
+                "type": "boolean"
+              },
+              "max_price": {
+                "description": "Hard ceiling in USDC per call. Endpoints with no published price are excluded when set.",
+                "type": "number"
+              },
+              "model": {
+                "description": "Require the endpoint to name this model family (inference capabilities only).",
+                "type": "string"
+              },
+              "prefer": {
+                "default": "balanced",
+                "description": "What to weight: cheapest, most-used, or an even split.",
+                "enum": ["balanced", "price", "demand"],
+                "type": "string"
+              },
+              "slug": {
+                "description": "Capability slug, from `/v0/unified`.",
+                "type": "string"
+              }
+            },
+            "required": ["slug"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Shortlist endpoints for a capability"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:3e1abce6b86c43a051a79534935e662d99fd34502661171ec8dd125f60d3fe7e"
+        },
+        {
+          "name": "run_sql",
+          "title": "Read-only SQL over the public dataset",
+          "description": "One `SELECT` (or `WITH`) over the public data-layer tables. Enforced in the database, not the worker: a read-only transaction as a role that can see only those tables, a statement timeout set by the TIER, and a hard 300-row cap. No semicolons, no comments, no multi-statement.\n\nPriced by the time it takes: one Query Unit per started 5 seconds, floor of 1 — so a query that answers quickly costs 1, which is what every query cost before this was metered. `tier` buys the ceiling (`standard` 15s, `extended` 60s and a paid plan); the tier maximum is HELD when the call starts and the unused part released the moment the duration is known, so `usage.units_charged` on the response is the settled figure. Call `get_account` for the tier table, or send `explain_only` to be quoted without running or paying for anything.\n\nWraps POST /v0/sql.\nAccess: an organization API key on any plan, metered against that organization’s Query Unit balance at 1 unit per started 5 seconds of query time. A paid plan buys the longer 60-second tier, not the route. A trial key belongs to no organization and is refused with the x402 price of one query instead of being served.\n\nReturns:\n- rows: Result rows.\n- row_count: Number of rows returned.\n- duration_ms: Server-side execution time. This is what the call is priced on.\n- authenticated: Whether a key was accepted.\n- tier: The CREDENTIAL: `anonymous`, `trial`, or an organization tier.\n- sql_tier: The QUERY: which ceiling this run was given and priced at. A separate field from `tier`, which has always meant the credential.\n- quote: What the query was quoted at before it ran: the tier's ceiling and price bounds, plus the planner's own `planner_cost` and `plan_rows`. The planner figures are ADVISORY — arbitrary units, uncalibrated against this schema — and never charge anything; settlement is from measured duration, which needs no calibration to be right.\n- usage: What this call cost and what is left. `units_charged` is SETTLED, not the hold: the tier maximum is taken up front and the unused part released once the duration is known.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 100,
+                "description": "Rows to return. Clamped to 300.",
+                "maximum": 300,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "sql": {
+                "description": "A single read-only SELECT (or WITH) statement over the public dataset. No semicolons, no comments, no platform internals. Row cap 300.",
+                "type": "string"
+              }
+            },
+            "required": ["sql"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Read-only SQL over the public dataset"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:988b8ef5a67efdb16ca01944823e1e6915d3f317f192bf5d91a6219ca7c2dc8a"
+        }
+      ],
+      "digest": "sha256:bccc47b6472dd1284ed2e8228ce5c7b83cafd01b81f2cda5a77fcf95d661db78"
+    }
+  }
+}

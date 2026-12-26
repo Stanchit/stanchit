@@ -1,0 +1,366 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "xyz.gobob/gateway": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://mcp.gobob.xyz/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "bob-gateway",
+        "version": "0.1.0"
+      },
+      "capabilities": {
+        "tools": {}
+      },
+      "instructions": "BOB Gateway swaps BTC <-> tokens on EVM chains and Tron (onramp: BTC -> token, offramp: token -> BTC), plus token swaps between those chains.\n\nFlow:\n1. `get_routes`, filtered by `src_chain`/`dst_chain` (the full list is large), to find a supported\n   route. Native BTC/ETH is the zero address.\n2. `get_quote` with the route's chains and tokens as `src_chain`, `src_token`, `dst_chain` and\n   `dst_token`. Amounts are integers in the source token's smallest unit (sats, wei, ...).\n   Pass `refund_address` (source-chain address): create-order refuses quotes without one.\n   An onramp also needs `sender` unless the calls carry the API key of a registered integrator\n   other than the BOB UI or multiswap.\n   For onramps, `get_max_spendable` gives the most a BTC address can send after fees, counting\n   every UTXO, including any holding ordinals, inscriptions or runes.\n3. `create_order` with the full quote object returned by `get_quote`, unchanged; for an onramp,\n   with the same API key (or none) the quote was requested with. Quotes expire quickly; requote\n   rather than reusing an old one, or after changing API key. Once the user has decided to swap,\n   `quote_and_create` does steps 2 and 3 in one call and returns both the quote and the order.\n4. The user signs and broadcasts with their own wallet. This server never holds keys and must\n   not be given any.\n   - Onramp: pay the returned `address` exactly the quoted amount (with `op_return_data` when\n     present), or sign the returned `psbt_hex`. Underpaying is not a way to pay: a short payment\n     may be filled for less, or returned minus the network fee or kept when too small to return;\n     a surplus goes back to the refund address minus the network fee, or is kept when too small\n     to return. The payment must reach the mempool within 10 minutes of `create_order`, when the\n     order expires; if the user cannot sign and broadcast by then, requote and create a new\n     order. A late payment is not swapped, and may be returned minus the network fee or kept.\n     The PSBT does not avoid ordinals, inscriptions or runes and may spend them as plain sats,\n     so an address holding any must not be the `sender`; without such a key, it cannot onramp\n     through this server. Deposits are detected on-chain\n     automatically; `register_tx` is only a convenience to broadcast an already-signed\n     transaction when the client has no Bitcoin connectivity.\n   - Offramp / token swap: send the returned `tx` from the sender address. When the source is\n     an ERC20/TRC20 token, that transaction pulls it from the sender, so first make sure the\n     sender's allowance for the returned `tx.to` covers the amount, and send an `approve` for\n     it if not; otherwise the transaction reverts.\n5. Track the order with `wait_for_order` and the order id (or the source txid): it returns as\n   soon as the status leaves `inProgress`, or after about 45 seconds with the order as it\n   stands, so call it again while `inProgress`. Onramps wait for Bitcoin confirmations;\n   `estimatedTimeInSecs` gives the expected time left, and `get_order` reads the order once.\n   `status` has a single key: `inProgress`, then `success` or `refunded`. A status paid in BTC\n   is reported before its transaction confirms: an offramp's `success` once the payout reaches\n   the mempool, an onramp's `refunded` in BTC just before the refund is sent. In the rare case\n   that transaction never lands, the order returns to `inProgress` or turns `failed`, so call\n   it final once the transaction confirms. `failed` means the swap did not complete; it can\n   still become `refunded` or `success`, so tell the user and check back later instead of\n   waiting. An onramp never paid keeps reporting `inProgress` after its 10 minutes, so stop\n   waiting on it. One paid late may be returned at a check between 1 hour and 7 days after it\n   expired, and then reports `refunded`, so check back on it hours later rather than waiting.\n   An offramp the solver does not fill also stays `inProgress`; only the Gateway operator can\n   refund its escrow, with the registry's `refundOrder` once the refund delay has passed, so\n   never ask the user to sign that call; direct them to BOB support instead. `get_orders`\n   lists a user's past orders.\n\nBefore asking a user to sign, show them the quoted output, fees and slippage. Never alter or\nfabricate quote fields: the onramp quote is signed by the API and edits are rejected.",
+      "tools": [
+        {
+          "name": "create_order",
+          "description": "Create an order from a quote. Returns the order id plus what the user must sign: a\ndeposit address / PSBT for onramps, or the EVM or Tron transaction otherwise.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "quote": {
+                "additionalProperties": true,
+                "description": "The quote object exactly as returned by `get_quote`, e.g. {\"onramp\": {...}}; not a string",
+                "type": "object"
+              }
+            },
+            "required": ["quote"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:69709e0bcbc32770d8df9d0773c2450846dc179abe38e85f8bc0e4ec4afeb829"
+        },
+        {
+          "name": "get_max_spendable",
+          "description": "Maximum BTC (sats) an address can send to an onramp after estimated network fees.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "address": {
+                "description": "Bitcoin address",
+                "type": "string"
+              }
+            },
+            "required": ["address"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c4f58dfed1f6400a7836262fcbdd74fcde0d823e4a063f1e8807509af8f8866b"
+        },
+        {
+          "name": "get_order",
+          "description": "Get an order's status and details.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "description": "Order id, source Bitcoin txid, or source EVM tx hash",
+                "type": "string"
+              }
+            },
+            "required": ["id"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c6a5df517d489080ed980505c5a39e8b63a93ec1b478681a8ff71d7b28d39730"
+        },
+        {
+          "name": "get_orders",
+          "description": "List orders for one or more user addresses, paginated.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "cursor": {
+                "description": "Cursor from a previous response's `nextCursor`",
+                "type": ["string", "null"]
+              },
+              "limit": {
+                "description": "Page size",
+                "format": "uint32",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "user_addresses": {
+                "description": "User addresses (up to 20), each encoded for its own chain",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["user_addresses"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0d2ec752f940dfa821c67bc9a815d1323db09231c6289bba533fc6c38a152663"
+        },
+        {
+          "name": "get_quote",
+          "description": "Get a quote for a swap (onramp quotes are signed by the API). Pass the returned object\nunchanged to `create_order`.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "affiliates": {
+                "description": "Affiliate fees as comma-separated `<address>:<bps>` pairs, e.g. \"0xabc...:50\". Addresses\nare EVM, except on a token swap to Tron, where a Tron address is also accepted.",
+                "type": ["string", "null"]
+              },
+              "amount": {
+                "description": "Amount to swap as an integer string in the source token's smallest unit",
+                "type": "string"
+              },
+              "dst_chain": {
+                "description": "Destination chain",
+                "type": "string"
+              },
+              "dst_token": {
+                "description": "Destination token address; \"0x0000000000000000000000000000000000000000\" for BTC/native",
+                "type": "string"
+              },
+              "recipient": {
+                "description": "Address receiving the funds, encoded for the destination chain",
+                "type": "string"
+              },
+              "refund_address": {
+                "description": "Refund address on the source chain. Optional here, required by create-order.",
+                "type": ["string", "null"]
+              },
+              "sender": {
+                "description": "Address sending the funds, encoded for the source chain. On onramps it lets create-order\nreturn a funded PSBT, which may spend the address's ordinals, inscriptions or runes as\nplain sats: omit it for an address holding any, which needs an integrator API key. An\nonramp without it is refused at create-order unless the request carries an integrator API\nkey (the caller's own, or the server's) registered to an integrator other than the BOB UI\nor multiswap.",
+                "type": ["string", "null"]
+              },
+              "slippage": {
+                "description": "Slippage tolerance in basis points (max 1000). Omit to let the gateway pick one per route.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "src_chain": {
+                "description": "Source chain, e.g. \"bitcoin\", \"ethereum\", \"base\", \"bob\", \"tron\"",
+                "type": "string"
+              },
+              "src_token": {
+                "description": "Source token address; \"0x0000000000000000000000000000000000000000\" for BTC/native",
+                "type": "string"
+              }
+            },
+            "required": ["amount", "dst_chain", "dst_token", "recipient", "src_chain", "src_token"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:2fe0b04e0b2e7d3f7ca3b80eed2de24ab365baf663528e68767d32ab8257ce94"
+        },
+        {
+          "name": "get_routes",
+          "description": "List supported swap routes (source/destination chain and token pairs).",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "dst_chain": {
+                "description": "Only routes to this chain, e.g. \"ethereum\"",
+                "type": ["string", "null"]
+              },
+              "src_chain": {
+                "description": "Only routes from this chain, e.g. \"bitcoin\"",
+                "type": ["string", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:b630881ae92a6d15e523e84b67447b5dfc8c2dc36b43aa0993b205be078e9695"
+        },
+        {
+          "name": "quote_and_create",
+          "description": "Get a quote and create an order from it in one call, returning both as `quote` and\n`order`. Takes the `get_quote` arguments, with `refund_address` required. Creating an\norder screens its addresses, so use this only once the user wants to swap, and `get_quote`\nto check a price.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "affiliates": {
+                "description": "Affiliate fees as comma-separated `<address>:<bps>` pairs, e.g. \"0xabc...:50\". Addresses\nare EVM, except on a token swap to Tron, where a Tron address is also accepted.",
+                "type": ["string", "null"]
+              },
+              "amount": {
+                "description": "Amount to swap as an integer string in the source token's smallest unit",
+                "type": "string"
+              },
+              "dst_chain": {
+                "description": "Destination chain",
+                "type": "string"
+              },
+              "dst_token": {
+                "description": "Destination token address; \"0x0000000000000000000000000000000000000000\" for BTC/native",
+                "type": "string"
+              },
+              "recipient": {
+                "description": "Address receiving the funds, encoded for the destination chain",
+                "type": "string"
+              },
+              "refund_address": {
+                "description": "Refund address on the source chain",
+                "type": "string"
+              },
+              "sender": {
+                "description": "Address sending the funds, encoded for the source chain. On onramps it lets create-order\nreturn a funded PSBT, which may spend the address's ordinals, inscriptions or runes as\nplain sats: omit it for an address holding any, which needs an integrator API key. An\nonramp without it is refused at create-order unless the request carries an integrator API\nkey (the caller's own, or the server's) registered to an integrator other than the BOB UI\nor multiswap.",
+                "type": ["string", "null"]
+              },
+              "slippage": {
+                "description": "Slippage tolerance in basis points (max 1000). Omit to let the gateway pick one per route.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "src_chain": {
+                "description": "Source chain, e.g. \"bitcoin\", \"ethereum\", \"base\", \"bob\", \"tron\"",
+                "type": "string"
+              },
+              "src_token": {
+                "description": "Source token address; \"0x0000000000000000000000000000000000000000\" for BTC/native",
+                "type": "string"
+              }
+            },
+            "required": ["amount", "dst_chain", "dst_token", "recipient", "refund_address", "src_chain", "src_token"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:0f6898f6fbe80feade87e3660c243717f18985d194d3cc3593361ccb27ca3659"
+        },
+        {
+          "name": "register_tx",
+          "description": "Broadcast an already-signed onramp Bitcoin transaction through the gateway. Optional:\ndeposits are detected on-chain without it. The broadcast cannot be undone.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "bitcoin_tx_hex": {
+                "description": "Hex-encoded, fully signed Bitcoin transaction paying the order's deposit address",
+                "type": "string"
+              },
+              "order_id": {
+                "description": "Onramp order id returned by `create_order`",
+                "type": "string"
+              }
+            },
+            "required": ["bitcoin_tx_hex", "order_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:35b31e103e15cae968d3618d6cb3cf046ce47f391acafb13255498aa61c15132"
+        },
+        {
+          "name": "wait_for_order",
+          "description": "Wait for an order's status to leave `inProgress`, reading it every 15 seconds for up to\nabout 45. Returns the order as `get_order` does, as soon as its status changes or once\nthe wait is over; call again while it is still `inProgress`. Under heavy load it may\nreturn after a single read. Reports progress when the client asks for it.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "id": {
+                "description": "Order id, source Bitcoin txid, or source EVM tx hash",
+                "type": "string"
+              }
+            },
+            "required": ["id"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:17e3f2d8bdfbe60bf0b708d3570c83eb0ba940dc5f5c54d0ea4afba274cc901b"
+        }
+      ],
+      "digest": "sha256:9bb9fc28295c1636c3effeec173a2953f0134f5e539ebe46f75634b2d2b59eac"
+    }
+  }
+}

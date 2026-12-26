@@ -1,0 +1,1268 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.cyanheads/usda-mcp-server": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://usda.caseyjhand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "usda-mcp-server",
+        "title": "usda-mcp-server",
+        "version": "0.3.0",
+        "description": "Search foods, compare nutrients, and look up the full USDA FoodData Central database via MCP. STDIO or Streamable HTTP."
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {
+            "directoryRead": true
+          }
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "USDA FoodData Central (FDC) — authoritative US food composition database (~400K+ foods). Key workflow: usda_search_foods → fdcId → usda_get_food (single), usda_get_foods (batch), or usda_compare_foods (comparison). Use usda_list_nutrients to resolve nutrient names to numeric IDs before filtering.",
+      "tools": [
+        {
+          "name": "usda_compare_foods",
+          "title": "Compare USDA Foods",
+          "description": "Compare nutrients side-by-side for 2–5 foods. Returns a structured table — one row per nutrient, one column per food — formatted as markdown. Best for \"spinach vs kale iron\" or \"which has more protein?\" questions. Accepts up to 500 FDC IDs: repeats are dropped, the first 5 distinct IDs are compared, and the rest are returned in deferredIds without being requested from FDC, with a notice naming the follow-up call. Omit nutrients[] to use the 12 most common defaults (energy, protein, fat, saturated fat, carbs, fiber, sugars, sodium, potassium, calcium, iron, vitamin C); a food that lacks the default energy (1008) or total sugars (2000) value has that cell filled from its equivalent nutrient — energy from 2048, then 2047; sugars from 1063 — and each fill is listed in substitutions. Provide nutrients[] with specific FDC IDs to compare different nutrients; an explicit list is compared as given, repeats dropped, without fills. All values are scaled to the same basis, quantity in unit: default 100 g, so unit=\"oz\" alone compares per 100 oz and quantity alone is grams. A Branded food FDC reports per 100 ml (basisUnit \"ml\") or per 100 of a label unit that fixes neither (basisUnit absent) is compared on that basis without conversion, and a notice names it. If one or more FDC IDs are not found, the comparison proceeds with the valid foods — only throws too_few_foods when fdcIds holds fewer than 2 distinct IDs or fewer than 2 of the compared IDs return data. IDs FDC does not return before the call's deadline (slow Foundation records, most often) or keeps failing on are left out, listed in deferredIds ahead of any past the first 5, and named in a notice; when that leaves fewer than 2 foods, the call fails with retry_deadline_exceeded instead, or with too_few_foods when even answers for those IDs could not make 2 foods.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "fdcIds": {
+                "description": "FDC IDs to compare — 2 to 500 entries (a server configured with strict limits rejects more than 5). Repeats are dropped; the first 5 distinct IDs are compared and the rest are returned in deferredIds. Use usda_search_foods to discover IDs.",
+                "items": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 500,
+                "minItems": 2,
+                "type": "array"
+              },
+              "nutrients": {
+                "description": "Nutrient IDs to include in the comparison. Defaults to the 12 most common: energy (1008), protein (1003), total fat (1004), saturated fat (1258), carbohydrate (1005), fiber (1079), total sugars (2000), sodium (1093), potassium (1092), calcium (1087), iron (1089), vitamin C (1162). Under the defaults, a food missing energy or total sugars has that cell filled from its equivalent nutrient (listed in substitutions); IDs given here are compared as given, repeats dropped. Use usda_list_nutrients to look up other IDs.",
+                "items": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "quantity": {
+                "default": 100,
+                "description": "Amount of food, in unit, that every value is scaled to. Must be positive. Default 100.",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "unit": {
+                "default": "g",
+                "description": "Unit for quantity. Default \"g\". Does not support \"serving\" (each food's portion weight differs, so a serving basis would not compare equal amounts).",
+                "enum": ["g", "oz", "lb", "kg"],
+                "type": "string"
+              }
+            },
+            "required": ["fdcIds"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["basis", "foods", "nutrients"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "basis": {
+                "additionalProperties": false,
+                "description": "The common scaling basis applied to all nutrient values.",
+                "properties": {
+                  "gramWeight": {
+                    "description": "Gram weight resolved from quantity and unit — every column is per this many grams, except that a food with basisUnit \"ml\" is per this many millilitres and one with no basisUnit per this many label units, compared without conversion.",
+                    "type": "number"
+                  },
+                  "quantity": {
+                    "description": "Quantity applied, in unit — the requested value or the default 100.",
+                    "type": "number"
+                  },
+                  "unit": {
+                    "description": "Unit applied (g, oz, lb, or kg) — the requested value or the default \"g\".",
+                    "type": "string"
+                  }
+                },
+                "required": ["gramWeight", "quantity", "unit"],
+                "type": "object"
+              },
+              "deferredIds": {
+                "description": "Distinct requested IDs this call did not compare, in request order: any of the first 5 FDC did not return before the call's deadline or kept failing on, then those past the first 5, which were never requested from FDC. The comparison leaves them out: they appear in neither foods nor missingData. Call usda_compare_foods with them and the same nutrients, quantity, and unit (pair a single one with an ID already compared), or fetch an unanswered one with usda_get_food. Absent when every distinct ID was requested and FDC answered each one.",
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `too_few_foods`: fdcIds holds fewer than 2 distinct IDs, or fewer than 2 of the compared IDs returned data, making comparison impossible. `retry_deadline_exceeded`: FDC did not answer within the call's 45-second budget, across every attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["too_few_foods", "retry_deadline_exceeded"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "foods": {
+                "description": "The compared foods, in the same order as the values arrays below.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One of the compared foods.",
+                  "properties": {
+                    "basisUnit": {
+                      "description": "What the per-100 nutrient values are measured in: \"g\" for every non-Branded food and for Branded labels in g/GRM/GM, \"ml\" for Branded labels in ml/MLT. Absent when the label unit (e.g. IU, MG) fixes neither, so the basis is unverified.",
+                      "enum": ["g", "ml"],
+                      "type": "string"
+                    },
+                    "dataType": {
+                      "description": "FDC data source: SR Legacy, Foundation, Survey (FNDDS), or Branded.",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "Full USDA food name (e.g. \"Spinach, raw\").",
+                      "type": "string"
+                    },
+                    "fdcId": {
+                      "description": "FDC ID.",
+                      "type": "number"
+                    },
+                    "servingSizeUnit": {
+                      "description": "Label serving unit as FDC reports it (e.g. \"GRM\", \"MLT\", \"IU\"); it sets basisUnit. Branded items only.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["dataType", "description", "fdcId"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "missingData": {
+                "description": "Foods or food+nutrient pairs where data was unavailable. A cell filled from an equivalent nutrient is listed in substitutions, not here. Absent when all data was present.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A food or food+nutrient pair where data was unavailable.",
+                  "properties": {
+                    "fdcId": {
+                      "description": "FDC ID that had missing data.",
+                      "type": "number"
+                    },
+                    "nutrientId": {
+                      "description": "Nutrient ID that was missing, or null when the entire food was not found.",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["fdcId", "nutrientId"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Present when deferredIds is, or a compared food is not reported per 100 g. First, how many distinct IDs past the first 5 were not requested, which of the first 5 FDC did not return before the deadline or kept failing on, and the call that fetches them; then the basis caveat naming each food not per 100 g: an ml food compared per basis.gramWeight millilitres, or a food whose per-100 basis is unverified, both without conversion.",
+                "type": "string"
+              },
+              "nutrients": {
+                "description": "Nutrient rows — one entry per requested nutrient, with per-food values in the values[] array.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One nutrient row with per-food values.",
+                  "properties": {
+                    "id": {
+                      "description": "FDC nutrient ID.",
+                      "type": "number"
+                    },
+                    "name": {
+                      "description": "Nutrient name (e.g. \"Protein\", \"Energy\").",
+                      "type": "string"
+                    },
+                    "unit": {
+                      "description": "Measurement unit (e.g. \"G\", \"MG\", \"KCAL\").",
+                      "type": "string"
+                    },
+                    "values": {
+                      "description": "One value per food in the same order as foods[]. null when data is unavailable for that food.",
+                      "items": {
+                        "type": ["number", "null"]
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["id", "name", "unit", "values"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "substitutions": {
+                "description": "Default-row cells filled from an equivalent nutrient because the food does not report the row ID, in nutrients[] then foods[] order. Absent when nothing was filled.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One default-row cell filled from an equivalent nutrient.",
+                  "properties": {
+                    "fdcId": {
+                      "description": "FDC ID of the food whose cell was filled.",
+                      "type": "number"
+                    },
+                    "requested": {
+                      "description": "Nutrient ID of the row: 1008 (energy) or 2000 (total sugars).",
+                      "type": "number"
+                    },
+                    "used": {
+                      "description": "Nutrient ID the value was taken from: 2048 or 2047 for energy, 1063 for sugars.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["fdcId", "requested", "used"],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:c77d5ec4a82595d08ded671494d2ef02fdab758f728b61bce8e18cc26c727965"
+        },
+        {
+          "name": "usda_get_food",
+          "title": "Get USDA Food",
+          "description": "Get the full nutrient profile for one food by FDC ID. Returns all available nutrients (or a filtered subset via the nutrients[] param) with optional per-portion scaling. Use usda_search_foods to discover FDC IDs. Values are per 100 g (basisUnit \"g\"), except Branded foods FDC reports per 100 ml (basisUnit \"ml\") or per 100 of a label unit that fixes neither (basisUnit absent, basis unverified). Provide unit, optionally with quantity, to scale all nutrient values from that basis to that amount (e.g. quantity=200, unit=\"g\" → per-200g values); a mass unit is applied to an ml or label-unit basis without conversion, and a notice says so. quantity defaults to 100 for g, oz, lb, and kg and to 1 for serving. Serving uses the valid portion FDC displays first (lowest sequenceNumber), or a positive finite Branded label size in g/GRM/GM (case-insensitive) when no portion exists; quantity multiplies that weight. A label in any other unit sets the basis rather than a serving weight, so it requires an explicit mass-unit request. quantity without unit is rejected. Narrow nutrients[] to specific IDs to reduce response size for focused queries. Set provenance=true to add to each nutrient how FDC obtained its value (derivation code, description, and source), its sample count (dataPoints), and the sample min, max, and median scaled with amount, each only where FDC sends it.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "fdcId": {
+                "description": "FDC ID of the food. Use usda_search_foods to discover IDs.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "nutrients": {
+                "description": "Filter to specific nutrient IDs (e.g. [1003, 1004, 1005, 1008] for protein, fat, carbs, energy). Use usda_list_nutrients to look up IDs. Omit to return all available nutrients. Requested IDs the food does not report are listed in missingNutrients.",
+                "items": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "provenance": {
+                "default": false,
+                "description": "Add to each nutrient what FDC records about its value: derivation (code, description, source), dataPoints (sample count), and min, max, median (sample spread, scaled with amount). Each is present only where FDC sends it: Survey (FNDDS) foods send none, Branded foods only a derivation. Off by default; it makes the response two to three times as large.",
+                "type": "boolean"
+              },
+              "quantity": {
+                "description": "Amount of food, in unit, to scale nutrient values to. Must be positive. Requires unit. Defaults to 100 when unit is g, oz, lb, or kg, and to 1 when unit is \"serving\". Omit both quantity and unit for the per-100 values FDC reports (per 100 g, or per 100 ml when basisUnit is \"ml\").",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "unit": {
+                "description": "Unit for quantity. \"serving\" uses the weight of the valid portion FDC displays first (lowest sequenceNumber), or a Branded label size in g/GRM/GM (case-insensitive) when no portion exists, multiplied by quantity. Required when quantity is provided. Given alone, scales to 100 g, oz, lb, or kg, or to 1 serving.",
+                "enum": ["g", "oz", "lb", "kg", "serving"],
+                "type": "string"
+              }
+            },
+            "required": ["fdcId"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["dataType", "description", "fdcId", "nutrients"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "allPortions": {
+                "description": "All named portions for this food, in FDC's display order: ascending sequenceNumber, ties as FDC lists them, unnumbered portions last.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A named portion for this food.",
+                  "properties": {
+                    "amount": {
+                      "description": "How many of the described unit gramWeight covers (0.5 for \"0.5 cup\"), when FDC sends one. Absent for Survey (FNDDS) portions, whose description carries the amount.",
+                      "type": "number"
+                    },
+                    "description": {
+                      "description": "Portion description (e.g. \"0.5 cup\", \"1 small/regular\").",
+                      "type": "string"
+                    },
+                    "gramWeight": {
+                      "description": "Gram weight of this portion.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["description", "gramWeight"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "basisUnit": {
+                "description": "What the per-100 nutrient values are measured in: \"g\" for every non-Branded food and for Branded labels in g/GRM/GM, \"ml\" for Branded labels in ml/MLT. Absent when the label unit (e.g. IU, MG) fixes neither, so the basis is unverified.",
+                "enum": ["g", "ml"],
+                "type": "string"
+              },
+              "brandName": {
+                "description": "Brand name. Branded items only.",
+                "type": "string"
+              },
+              "brandOwner": {
+                "description": "Brand owner. Branded items only.",
+                "type": "string"
+              },
+              "dataType": {
+                "description": "FDC data source: SR Legacy, Foundation, Survey (FNDDS), or Branded.",
+                "type": "string"
+              },
+              "description": {
+                "description": "Full USDA food name (e.g. \"Chicken, broilers or fryers, breast, meat only, raw\").",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `not_found`: The FDC ID does not exist in the database. `quantity_without_unit`: quantity is provided but unit is omitted. `no_portion_data`: unit=\"serving\" was requested but the food has no valid portion or supported Branded gram-label serving. `retry_deadline_exceeded`: FDC did not answer within the call's 45-second budget, across every attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["not_found", "quantity_without_unit", "no_portion_data", "retry_deadline_exceeded"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "fdcId": {
+                "description": "FDC ID of the food.",
+                "type": "number"
+              },
+              "foodCategory": {
+                "description": "USDA food category (e.g. \"Poultry Products\"): the food category for SR Legacy and Foundation, the label category for Branded, the WWEIA category for Survey (FNDDS). Absent when FDC reports none.",
+                "type": "string"
+              },
+              "gtinUpc": {
+                "description": "GTIN/UPC barcode as FDC stores it, leading zeros kept (e.g. \"011110044174\"). Branded items only.",
+                "type": "string"
+              },
+              "householdServingFullText": {
+                "description": "Serving as the label words it (e.g. \"1 cup\"). Branded items only.",
+                "type": "string"
+              },
+              "ingredients": {
+                "description": "Ingredient list from label. Branded items only.",
+                "type": "string"
+              },
+              "missingNutrients": {
+                "description": "Requested nutrient IDs this food's profile does not report, deduplicated, in request order. Absent when nutrients[] was omitted or every requested ID is present.",
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Basis caveat when a food not reported per 100 g is scaled: the resolved amount was applied to its per-100 ml or unverified label-unit basis without conversion.",
+                "type": "string"
+              },
+              "nutrients": {
+                "description": "Nutrient values for this food, per 100 of basisUnit or scaled to the scaledTo basis.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A single nutrient entry with ID, name, amount, and unit.",
+                  "properties": {
+                    "amount": {
+                      "description": "Nutrient amount — per 100 of basisUnit, or per scaledTo.gramWeight when unit is provided.",
+                      "type": "number"
+                    },
+                    "dataPoints": {
+                      "description": "Number of samples behind the value, as FDC sends it; with provenance=true only. SR Legacy sends it on every value (0 for calculated and assumed values), Foundation on analytical values; Branded and Survey (FNDDS) send none. A count, never scaled.",
+                      "type": "number"
+                    },
+                    "derivation": {
+                      "additionalProperties": false,
+                      "description": "How FDC obtained the value; with provenance=true only. Foundation and Branded send one on every value, SR Legacy on some (a measured SR Legacy value can carry only dataPoints), Survey (FNDDS) on none. Absent when FDC sends none, never inferred. Code \"Z\" is an assumed zero, not a measurement.",
+                      "properties": {
+                        "code": {
+                          "description": "FDC derivation code (e.g. \"A\", \"NC\", \"Z\", \"LCCS\").",
+                          "type": "string"
+                        },
+                        "description": {
+                          "description": "What the code means, as FDC words it (e.g. \"Analytical\", \"Calculated\", \"Summed\").",
+                          "type": "string"
+                        },
+                        "source": {
+                          "description": "Source category FDC files the derivation under (e.g. \"Analytical or derived from analytical\", \"Calculated or imputed\", \"Assumed zero\"). Absent when FDC sends none.",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["code", "description"],
+                      "type": "object"
+                    },
+                    "id": {
+                      "description": "FDC nutrient ID.",
+                      "type": "number"
+                    },
+                    "max": {
+                      "description": "Highest sample value, in the same unit and basis as amount and scaled with it; with provenance=true only. Foundation sends it on most values, SR Legacy on some; Branded and Survey (FNDDS) send none.",
+                      "type": "number"
+                    },
+                    "median": {
+                      "description": "Median sample value, in the same unit and basis as amount and scaled with it; with provenance=true only. Foundation sends it on most values; SR Legacy, Branded, and Survey (FNDDS) send none.",
+                      "type": "number"
+                    },
+                    "min": {
+                      "description": "Lowest sample value, in the same unit and basis as amount and scaled with it; with provenance=true only. Foundation sends it on most values, SR Legacy on some; Branded and Survey (FNDDS) send none.",
+                      "type": "number"
+                    },
+                    "name": {
+                      "description": "Nutrient name (e.g. \"Protein\", \"Energy\", \"Iron, Fe\").",
+                      "type": "string"
+                    },
+                    "number": {
+                      "description": "SR reference number (legacy identifier).",
+                      "type": "string"
+                    },
+                    "unit": {
+                      "description": "Measurement unit (e.g. \"G\", \"MG\", \"KCAL\").",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["amount", "id", "name", "number", "unit"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "publicationDate": {
+                "description": "Date this food entry was published in FDC, as YYYY-MM-DD (e.g. \"2019-04-01\"). A date FDC sends in another form is returned as sent.",
+                "type": "string"
+              },
+              "scaledTo": {
+                "additionalProperties": false,
+                "description": "Scaling basis when unit was provided. Absent when returning per-100 values.",
+                "properties": {
+                  "gramWeight": {
+                    "description": "Amount resolved from quantity and unit (for serving, quantity × servingInfo.gramWeight); all nutrient values are per this many grams. With basisUnit \"ml\" it is applied as millilitres, and with no basisUnit as label units, without conversion.",
+                    "type": "number"
+                  },
+                  "quantity": {
+                    "description": "Quantity applied — the requested value, or the default for unit (100 for g, oz, lb, kg; 1 for serving).",
+                    "type": "number"
+                  },
+                  "unit": {
+                    "description": "Unit provided in the request (g, oz, lb, kg, or serving).",
+                    "type": "string"
+                  }
+                },
+                "required": ["gramWeight", "quantity", "unit"],
+                "type": "object"
+              },
+              "servingInfo": {
+                "additionalProperties": false,
+                "description": "The portion one serving weighs: the first of allPortions (the one FDC displays first), or, when the food has no portion, a Branded gram-label serving identified in its description.",
+                "properties": {
+                  "amount": {
+                    "description": "How many of the described unit gramWeight covers (0.5 for \"0.5 cup\"), when FDC sends one. Absent for Survey (FNDDS) portions, whose description carries the amount, and for a label serving.",
+                    "type": "number"
+                  },
+                  "description": {
+                    "description": "Portion description: the Survey (FNDDS) portion text, or the amount, measure unit, and modifier (e.g. \"0.5 cup\"); for a Branded gram label, \"Label serving:\" with its size, unit, and household text.",
+                    "type": "string"
+                  },
+                  "gramWeight": {
+                    "description": "Gram weight of this portion.",
+                    "type": "number"
+                  }
+                },
+                "required": ["description", "gramWeight"],
+                "type": "object"
+              },
+              "servingSize": {
+                "description": "Serving size from the product label, in servingSizeUnit. Branded items only.",
+                "type": "number"
+              },
+              "servingSizeUnit": {
+                "description": "Unit for servingSize as FDC reports it (e.g. \"GRM\", \"MLT\", \"IU\"); it sets basisUnit. Branded items only.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:8cbf47c5debca300803300edc977f2715f8e2f5e5613fed6f9074312a9fe0998"
+        },
+        {
+          "name": "usda_get_foods",
+          "title": "Get USDA Foods (Batch)",
+          "description": "Fetch nutrient profiles for several foods at once. More efficient than calling usda_get_food N times when you already have multiple FDC IDs. Accepts up to 500 IDs: repeats are dropped, the first 20 distinct IDs are fetched, and the rest are returned in deferredIds for a follow-up call. IDs FDC does not return before the call's deadline (slow Foundation records, most often) or keeps failing on also come back in deferredIds, ahead of those, named in a notice. Values are per 100 of each food's basisUnit, with no portion scaling: per 100 g (basisUnit \"g\"), except Branded foods FDC reports per 100 ml (basisUnit \"ml\") or per 100 of a label unit that fixes neither (basisUnit absent, basis unverified). Use the nutrients[] filter to limit response size — strongly recommended for batch calls; requested IDs a food does not report are listed in its missingNutrients. Set provenance=true to add to each nutrient how FDC obtained its value (derivation code, description, and source), its sample count (dataPoints), and the sample min, max, and median, each only where FDC sends it. For side-by-side comparison with a formatted table, use usda_compare_foods instead. Failed IDs (not found or no data) are reported in the failed[] array rather than aborting the entire batch.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "fdcIds": {
+                "description": "FDC IDs to fetch — 2 to 500 entries (a server configured with strict limits rejects more than 20). Repeats are dropped; the first 20 distinct IDs are fetched and the rest are returned in deferredIds. Use usda_search_foods to discover IDs.",
+                "items": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "maxItems": 500,
+                "minItems": 2,
+                "type": "array"
+              },
+              "nutrients": {
+                "description": "Filter to specific nutrient IDs (e.g. [1003, 1004, 1005, 1008]). Strongly recommended — full profiles can be large. Use usda_list_nutrients to look up IDs. Requested IDs a food does not report are listed in its missingNutrients.",
+                "items": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "provenance": {
+                "default": false,
+                "description": "Add to each nutrient what FDC records about its value: derivation (code, description, source), dataPoints (sample count), and min, max, median (sample spread, per 100 of basisUnit like amount). Each is present only where FDC sends it: Survey (FNDDS) foods send none, Branded foods only a derivation. Off by default; it makes the response two to three times as large.",
+                "type": "boolean"
+              }
+            },
+            "required": ["fdcIds"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["failed", "foods"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "deferredIds": {
+                "description": "Distinct requested IDs this call did not fetch, in request order: any FDC did not return before the call's deadline or kept failing on, then those past the first 20, which were never requested from FDC. foods and failed cover neither. Pass them to usda_get_foods again, or a single one to usda_get_food, with the same nutrients and provenance. Absent when every distinct ID was fetched.",
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `retry_deadline_exceeded`: FDC did not answer within the call's 45-second budget, across every attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["retry_deadline_exceeded"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "failed": {
+                "description": "IDs that returned no data. Check these with usda_search_foods to verify they exist.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A failed food fetch with the FDC ID and error reason.",
+                  "properties": {
+                    "error": {
+                      "description": "Why this ID failed — not found, no data returned, etc.",
+                      "type": "string"
+                    },
+                    "fdcId": {
+                      "description": "FDC ID that could not be fetched.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["error", "fdcId"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "foods": {
+                "description": "Successfully fetched foods.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Nutrient profile for one food.",
+                  "properties": {
+                    "basisUnit": {
+                      "description": "What the per-100 nutrient values are measured in: \"g\" for every non-Branded food and for Branded labels in g/GRM/GM, \"ml\" for Branded labels in ml/MLT. Absent when the label unit (e.g. IU, MG) fixes neither, so the basis is unverified.",
+                      "enum": ["g", "ml"],
+                      "type": "string"
+                    },
+                    "dataType": {
+                      "description": "FDC data source: SR Legacy, Foundation, Survey (FNDDS), or Branded.",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "Full USDA food name (e.g. \"Chicken, broilers or fryers, breast, meat only, raw\").",
+                      "type": "string"
+                    },
+                    "fdcId": {
+                      "description": "FDC ID of this food.",
+                      "type": "number"
+                    },
+                    "missingNutrients": {
+                      "description": "Requested nutrient IDs this food's profile does not report, deduplicated, in request order. Absent when nutrients[] was omitted or every requested ID is present.",
+                      "items": {
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "nutrients": {
+                      "description": "Nutrient values per 100 of basisUnit.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "A nutrient entry with ID, name, amount, and unit.",
+                        "properties": {
+                          "amount": {
+                            "description": "Amount per 100 of basisUnit.",
+                            "type": "number"
+                          },
+                          "dataPoints": {
+                            "description": "Number of samples behind the value, as FDC sends it; with provenance=true only. SR Legacy sends it on every value (0 for calculated and assumed values), Foundation on analytical values; Branded and Survey (FNDDS) send none. A count, never scaled.",
+                            "type": "number"
+                          },
+                          "derivation": {
+                            "additionalProperties": false,
+                            "description": "How FDC obtained the value; with provenance=true only. Foundation and Branded send one on every value, SR Legacy on some (a measured SR Legacy value can carry only dataPoints), Survey (FNDDS) on none. Absent when FDC sends none, never inferred. Code \"Z\" is an assumed zero, not a measurement.",
+                            "properties": {
+                              "code": {
+                                "description": "FDC derivation code (e.g. \"A\", \"NC\", \"Z\", \"LCCS\").",
+                                "type": "string"
+                              },
+                              "description": {
+                                "description": "What the code means, as FDC words it (e.g. \"Analytical\", \"Calculated\", \"Summed\").",
+                                "type": "string"
+                              },
+                              "source": {
+                                "description": "Source category FDC files the derivation under (e.g. \"Analytical or derived from analytical\", \"Calculated or imputed\", \"Assumed zero\"). Absent when FDC sends none.",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["code", "description"],
+                            "type": "object"
+                          },
+                          "id": {
+                            "description": "FDC nutrient ID.",
+                            "type": "number"
+                          },
+                          "max": {
+                            "description": "Highest sample value, in the same unit and basis as amount and scaled with it; with provenance=true only. Foundation sends it on most values, SR Legacy on some; Branded and Survey (FNDDS) send none.",
+                            "type": "number"
+                          },
+                          "median": {
+                            "description": "Median sample value, in the same unit and basis as amount and scaled with it; with provenance=true only. Foundation sends it on most values; SR Legacy, Branded, and Survey (FNDDS) send none.",
+                            "type": "number"
+                          },
+                          "min": {
+                            "description": "Lowest sample value, in the same unit and basis as amount and scaled with it; with provenance=true only. Foundation sends it on most values, SR Legacy on some; Branded and Survey (FNDDS) send none.",
+                            "type": "number"
+                          },
+                          "name": {
+                            "description": "Nutrient name.",
+                            "type": "string"
+                          },
+                          "number": {
+                            "description": "SR reference number.",
+                            "type": "string"
+                          },
+                          "unit": {
+                            "description": "Measurement unit (e.g. \"G\", \"MG\", \"KCAL\").",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["amount", "id", "name", "number", "unit"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "servingSizeUnit": {
+                      "description": "Label serving unit as FDC reports it (e.g. \"GRM\", \"MLT\", \"IU\"); it sets basisUnit. Branded items only.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["dataType", "description", "fdcId", "nutrients"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Deferral notice when deferredIds is present: how many of the distinct IDs past the first 20 were not fetched, which fetched IDs FDC did not return before the deadline or kept failing on, and the call that fetches them.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:8ae813fc412b4f036d0a149d7bf67ba5960d189170a951758cf603e8e9ec667c"
+        },
+        {
+          "name": "usda_list_nutrients",
+          "title": "List USDA Nutrients",
+          "description": "Look up the FDC nutrient reference table — 269 nutrients with their numeric IDs, names, SR reference numbers, units, and categories. Use to resolve a nutrient name (e.g. \"vitamin C\") to its FDC ID (1162) before passing it to the nutrients[] filter on other tools. Pass query to match a name, ID, or SR number, and category (macronutrients, vitamins, minerals, lipids, amino_acids, or other) to narrow to one group. The data is static — call once and reuse the IDs.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "category": {
+                "description": "Filter to a nutrient category. Options: macronutrients, vitamins, minerals, lipids, amino_acids, other. Omit both category and query to list all 269 tracked nutrients.",
+                "enum": ["macronutrients", "vitamins", "minerals", "lipids", "amino_acids", "other"],
+                "type": "string"
+              },
+              "query": {
+                "description": "Part of a nutrient name, matched case-insensitively (e.g. \"lutein\", \"18:1\"), or a whole FDC nutrient ID (\"1062\") or SR number (\"268\"). Combines with category. A blank query is ignored.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["nutrients"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "effectiveQuery": {
+                "description": "The trimmed query, echoed when no nutrient matches it.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode.",
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Present when no nutrient matches the filters: what to try instead.",
+                "type": "string"
+              },
+              "nutrients": {
+                "description": "Nutrient reference entries matching category and query, or the whole table when both are omitted. Grouped by category, in FDC rank order within each.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A nutrient reference entry with ID, name, unit, and category.",
+                  "properties": {
+                    "category": {
+                      "description": "Nutrient category grouping.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "FDC nutrient ID — pass this to nutrients[] params on other tools.",
+                      "type": "number"
+                    },
+                    "name": {
+                      "description": "Human-readable nutrient name (e.g. \"Protein\", \"Iron, Fe\").",
+                      "type": "string"
+                    },
+                    "number": {
+                      "description": "SR reference number (legacy identifier, e.g. \"203\"); empty when FDC assigns none.",
+                      "type": "string"
+                    },
+                    "unit": {
+                      "description": "Measurement unit (e.g. \"G\", \"MG\", \"UG\", \"KCAL\").",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["category", "id", "name", "number", "unit"],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:695fb228f7e67714b2c2d07b2ece0afe887159f927d88fa316c3baeee1c68998"
+        },
+        {
+          "name": "usda_search_foods",
+          "title": "Search USDA Foods",
+          "description": "Search USDA FoodData Central foods by keyword. Returns matching foods with FDC IDs and available preview nutrients: protein (1003), fat (1004), carbohydrate (1005), fiber (1079, and 2033 for AOAC 2011.25 total dietary fiber, a separate measure some Foundation foods report beside or instead of 1079), and energy (1008, 1062, 2047, 2048), preserving distinct fiber and energy measures. Missing nutrients are omitted. Use the returned fdcId with usda_get_food for other nutrients or the full profile, or usda_compare_foods for side-by-side comparisons. When dataType is omitted, defaults to SR Legacy (common whole foods with complete profiles), to Branded when brandOwner is set (only Branded records carry one), or to Branded and Survey (FNDDS) when the query is 8–14 digits alone (a UPC/GTIN barcode or an FNDDS food code). A 12–14-digit barcode with a valid check digit also matches the other digit forms FDC stores it in. Set dataType to [\"Branded\"] for packaged products. Pass brandOwner (e.g. \"General Mills\") to narrow branded results.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "brandOwner": {
+                "description": "Filter branded results by brand owner name (e.g. \"General Mills\", \"Kraft\"). Matched as one phrase, ignoring case and punctuation: \"Kellogg Company\" matches owners holding those words in that order. A value containing * or ? is sent as wildcard terms instead, each word matched on its own (e.g. \"Kellog*\"). For other operators, use field syntax in query (e.g. \"+cereal +brandOwner:Kellog*\"). Only Branded records carry one, so setting this defaults dataType to [\"Branded\"] unless dataType is given explicitly.",
+                "type": "string"
+              },
+              "dataType": {
+                "description": "FDC data sources to search. Omitting this defaults to [\"SR Legacy\"] (common whole foods, complete nutrient profiles), to [\"Branded\"] when brandOwner is set, or to [\"Branded\", \"Survey (FNDDS)\"] when the query is 8–14 digits alone (a UPC/GTIN barcode or an FNDDS food code). Include \"Branded\" for packaged products. Multiple values allowed.",
+                "items": {
+                  "enum": ["SR Legacy", "Foundation", "Survey (FNDDS)", "Branded"],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "foodCategory": {
+                "description": "Filter by USDA food category (e.g. \"Poultry Products\", \"Vegetables and Vegetable Products\"). Matched as one phrase, ignoring case and punctuation. A value containing * or ? is sent as wildcard terms instead, each word matched on its own (e.g. \"Poult*\"); a whole word followed by * can match nothing (\"Poultry*\" does), so shorten it. For other operators, use field syntax in query (e.g. chicken -foodCategory:\"Fast Foods\" excludes a category).",
+                "type": "string"
+              },
+              "pageNumber": {
+                "default": 1,
+                "description": "Page number (1-based), counted at the pageSize served. Use with totalPages to paginate. FDC serves only the first 100,000 results of a search, so a page whose pageSize × pageNumber exceeds 100,000 fails with result_window_exceeded, naming the last reachable page, unless it is also past the last page. A page past the last returns empty foods with a notice naming the last reachable page when the query has matches.",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "pageSize": {
+                "default": 10,
+                "description": "Number of results per page. Default 10; a larger value returns at most 200 and says so (a server configured with strict limits rejects more than 200).",
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "query": {
+                "description": "Search terms — food name, ingredient, or UPC/GTIN code. Examples: \"chicken breast raw\", \"banana\", \"02114029705\". If a plain accented name has no hits, the search tries it once without accents. A food matching any one unqualified word counts, so a multi-word query also returns foods holding only some of its words; set requireAllWords, or prefix each word with +, to require them all. A query of 8–14 digits alone matches a Branded UPC/GTIN code or an 8-digit Survey (FNDDS) food code. A 12-, 13-, or 14-digit code with a valid GTIN check digit (a printed UPC-A or EAN-13) also matches the other digit forms FDC stores that GTIN in: leading zeros added or dropped down to 12 digits, and the 12-digit form without its check digit. Any other code matches only as FDC stores it, leading zeros included. FDC reads Lucene syntax: \"quoted phrases\", +required and -excluded terms, AND/OR/NOT, wildcards (chick*), fuzzy matches (beeef~), boosts (beef^5), grouping parentheses, field:value, regex terms (/chick.*/), and ranges ([a TO c], {a TO c}). Any other slash, bracket, or brace (1/8, w/o, beef [raw]), any unpaired parenthesis, and every double quote when the query holds an odd number of them are sent as literal characters.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "requireAllWords": {
+                "default": false,
+                "description": "Match only foods containing every query word (FDC requireAllWords). Default false: a food matching any one word counts. Explicit OR and \"quoted phrases\" keep their meaning.",
+                "type": "boolean"
+              }
+            },
+            "required": ["query"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["currentPage", "foods", "totalCount", "totalHits", "totalPages"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "currentPage": {
+                "description": "Current page number (1-based); the requested page for exhausted pages.",
+                "type": "number"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `query_empty`: The query is empty or contains only whitespace. `query_syntax`: FDC rejected the query syntax, e.g. a dangling operator or a trailing backslash. `search_unavailable`: FDC rejected a plain search or omitted the hit count or an expected page of results. `no_results`: No foods matched the query in the specified data sources. `result_window_exceeded`: pageSize × pageNumber, at the pageSize served, exceeds the first 100,000 results FDC serves for a search, on a page that holds matches. `retry_deadline_exceeded`: FDC did not answer within the call's 45-second budget, across every attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["query_empty", "query_syntax", "search_unavailable", "no_results", "result_window_exceeded", "retry_deadline_exceeded"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "foods": {
+                "description": "Foods matching the search query.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A food item matching the search query.",
+                  "properties": {
+                    "basisUnit": {
+                      "description": "What the nutrient amounts are per 100 of: \"g\" for every non-Branded food and for Branded labels in g, GRM, or GM; \"ml\" for Branded labels in ml or MLT. Absent when the Branded label unit (e.g. IU, MG), or its absence, fixes neither: the amounts are then per 100 label units, basis unverified.",
+                      "enum": ["ml", "g"],
+                      "type": "string"
+                    },
+                    "brandName": {
+                      "description": "Brand name. Present for Branded items only.",
+                      "type": "string"
+                    },
+                    "brandOwner": {
+                      "description": "Brand owner name. Present for Branded items only.",
+                      "type": "string"
+                    },
+                    "dataType": {
+                      "description": "FDC data source: SR Legacy, Foundation, Survey (FNDDS), or Branded.",
+                      "type": "string"
+                    },
+                    "description": {
+                      "description": "USDA food description (e.g. \"Chicken, broilers or fryers, breast, meat only, raw\").",
+                      "type": "string"
+                    },
+                    "fdcId": {
+                      "description": "FDC ID — pass to usda_get_food, usda_get_foods, or usda_compare_foods.",
+                      "type": "number"
+                    },
+                    "foodCategory": {
+                      "description": "USDA food category (e.g. \"Poultry Products\"). Absent for some branded items.",
+                      "type": "string"
+                    },
+                    "gtinUpc": {
+                      "description": "UPC/GTIN barcode as FDC stores it, leading zeros kept (e.g. \"02114029705\"). After a 12–14-digit query it can differ from the query in leading zeros or a missing check digit, naming the stored form that matched. Branded only; a query of exactly these digits finds the product again.",
+                      "type": "string"
+                    },
+                    "householdServingFullText": {
+                      "description": "Serving description as it appears on the label (e.g. \"1 cup\", \"1 oz\"). Branded only.",
+                      "type": "string"
+                    },
+                    "nutrients": {
+                      "description": "Available preview nutrients on the food's per-100 basis (basisUnit): protein (1003), fat (1004), carbohydrate (1005), fiber (1079, and 2033 for AOAC 2011.25 total dietary fiber, a separate measure), and energy (1008, 1062, 2047, 2048). Source order, values and distinct fiber and energy measures are preserved. Missing entries are omitted; use usda_get_food for other nutrients.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "A preview nutrient entry with ID, name, and amount on the food's per-100 basis (basisUnit).",
+                        "properties": {
+                          "amount": {
+                            "description": "Amount per 100 g, per 100 ml when basisUnit is \"ml\", or per 100 label units when basisUnit is absent.",
+                            "type": "number"
+                          },
+                          "id": {
+                            "description": "FDC nutrient ID.",
+                            "type": "number"
+                          },
+                          "name": {
+                            "description": "Nutrient name.",
+                            "type": "string"
+                          },
+                          "unit": {
+                            "description": "Unit (e.g. \"G\", \"MG\", \"KCAL\").",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["amount", "id", "name", "unit"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "publishedDate": {
+                      "description": "Date the food entry was published in FDC.",
+                      "type": "string"
+                    },
+                    "servingSize": {
+                      "description": "Serving size from the product label, in servingSizeUnit. Branded only.",
+                      "type": "number"
+                    },
+                    "servingSizeUnit": {
+                      "description": "Unit for servingSize as FDC reports it (e.g. \"GRM\", \"MLT\", \"IU\"); it sets basisUnit. Branded only.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["dataType", "description", "fdcId", "nutrients"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Reports a search without accents or plain words missing from the first page of any-word results. Provides guidance when the requested pageSize is above FDC's maximum of 200 and pages are served at 200, when the requested page is past the last reachable page, or when more foods match than the first 100,000 FDC serves.",
+                "type": "string"
+              },
+              "totalCount": {
+                "description": "Total foods matching the query across all pages.",
+                "type": "number"
+              },
+              "totalHits": {
+                "description": "Total number of foods matching the query across all pages.",
+                "type": "number"
+              },
+              "totalPages": {
+                "description": "Total number of pages at the pageSize served (the one requested, or 200 when more was requested), as FDC counts them. FDC serves only the first 100,000 results of a search, so when totalHits exceeds 100,000, pages past 100,000 / pageSize (rounded down) are out of reach.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:bdf70660cfa649075f858040a93dcd3767e0eda1f15be150af4893b92a5e8d84"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "usda://nutrients",
+          "name": "USDA Nutrient Reference",
+          "title": "USDA Nutrient Reference",
+          "description": "Access the complete FDC nutrient reference — all 269 tracked nutrients with their numeric IDs, names, SR reference numbers, units, and categories. Use to resolve nutrient names to FDC IDs for the nutrients[] filter on usda_get_food, usda_get_foods, and usda_compare_foods; usda_list_nutrients returns the same rows filtered by category or query.",
+          "mimeType": "application/json",
+          "digest": "sha256:c078aae46a06efd7027559857e9ba525e458faeccb76269964546bf7f171fac0"
+        },
+        {
+          "uri": "skill://usda-guide/SKILL.md",
+          "name": "usda-guide",
+          "description": "Use usda_* tools for food comparisons, portion-based nutrition, and packaged-food lookups when preparation, serving weights, or missing nutrients affect the answer. Establish matching food records and measurement bases before drawing conclusions.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:f9bdae052a032c1ac2dd6129c967d8903432c42c437505ae7e2afb3cda0d128f"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "usda://food/{fdcId}",
+          "name": "USDA Food Profile",
+          "title": "USDA Food Profile",
+          "description": "Full nutrient profile for a specific food by FDC ID. Returns all available nutrients per 100 of basisUnit: per 100 g, or per 100 ml for a Branded food labeled in ml; absent basisUnit means a label unit that fixes neither. Equivalent to usda_get_food without portion scaling. Use usda_search_foods to discover FDC IDs.",
+          "mimeType": "application/json",
+          "digest": "sha256:9bbc71305a19c9e21a2a3a5bb99909e4e32e9dbd79e3dc00988e6c2d74034d4a"
+        },
+        {
+          "uriTemplate": "skill://{+path}",
+          "name": "io.modelcontextprotocol/skills",
+          "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
+        }
+      ],
+      "digest": "sha256:dac74c5aa394cae7d2079578f6cdb414207bdeb182169b409e049d942f009ca4"
+    }
+  }
+}

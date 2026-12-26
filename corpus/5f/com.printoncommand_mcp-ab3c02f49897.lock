@@ -1,0 +1,634 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "com.printoncommand/mcp": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://printoncommand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "Print on Command",
+        "version": "0.1.0"
+      },
+      "capabilities": {
+        "prompts": {
+          "listChanged": false
+        },
+        "resources": {
+          "listChanged": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "You can order printed products through Print on Command, a print-on-demand service for AI agents. It is a remote MCP server at https://printoncommand.com/mcp (Streamable HTTP). No account or API key is needed. It ships to addresses in the United States, Canada and Mexico only. Shipping is a flat $9.99 per order to any of the three countries for now, added when the order is created. Prices are in US dollars, including for orders shipped to Canada or Mexico, and given in cents, as in item_price_cents.\n\nHow to order:\n\n1. Call list_products, optionally with type \"poster\" or \"canvas\". Then call get_product for the product the human wants. Both return shipping_cents, the flat shipping charge per order. get_product returns each variant (size, orientation, and options such as frame colour) with its variant_id and item_price_cents, the product's print spec, and the exact artwork size in inches and pixels. Make the artwork at the variant's recommended_width_px × recommended_height_px; min_width_px × min_height_px is the least that avoids failing the DPI check. If an image model makes the artwork, ask it for the variant's aspect_ratio (the finished size as width:height, such as \"3:4\"), then scale it up without stretching until it covers the recommended pixels; on gallery-wrapped canvas a little of the wrap is then cropped, so keep the subject inside the finished size. Both pixel sizes already include bleed, so do not work pixel sizes out from the finished size alone. Gallery-wrapped canvases have bleed so the image can wrap around the sides; posters and framed canvases print to the finished size with no bleed. get_product gives each product's bleed_inches. Do not assume the bleed equals the canvas depth: the 1.5 in deep gallery-wrapped canvas has 1.75 in of bleed on every side, so always use bleed_inches and the variant's pixel fields.\n\n2. Prepare the artwork as a PNG or JPEG, up to 500 MB and 120 megapixels (get_product's max_file_bytes and max_pixels). The server reads the file type from the contents, not the name. Call create_upload and send the file with HTTP PUT to upload_url (for example: curl -T art.png \"<upload_url>\"). A 200 response means the file is stored, even if the response body is empty; create_proof then checks the file's type, size and pixels, so always call it next. The links last 1 hour, and sending again replaces the file until they expire. If you cannot send files, give the human the browser_url so they can upload it themselves, then continue with the same upload_id. If the human attached the image in the chat and your client passes attached files to tools as file params, as ChatGPT does, call upload_artwork with it instead: the server downloads the file, applies the same checks and returns the upload_id. Every other agent uses create_upload. Make the proof soon after: an upload that no proof uses is deleted about a day after its links expire.\n\n3. Call create_proof with the product_id, variant_id and upload_id. Show the human the preview_url and the dpi_check: its result (pass, warning or fail) and its message, which gives the pixel size to upload when the artwork is short. Artwork is scaled to cover the print area and centred, so artwork of a different aspect ratio is cropped; the preview is the way to catch that. Because of that cropping, the side that fills the print area last sets the DPI, and extra pixels cropped off the other side do not raise it. For gallery-wrapped canvas, the preview lightens the bleed (the wrap) and marks the finished size in red. If the DPI check warns or fails, tell the human before going on. A warning or fail does not block the order, but the print may look soft or pixelated, and that is not treated as a defect. Prefer making a new proof from a larger file at the recommended size.\n\n4. One order can hold several items, up to 25, each a proof and a quantity (1 to 100); posters and canvases can share an order, and each proof is listed once. Shipping is charged once per order, $9.99 however many items. Before creating the order, confirm with the human each item (product, variant with size, orientation and options, quantity, item price), plus the subtotal, shipping and total. Do not ask the human for a shipping address: the person paying enters it on the secure checkout page. The total is the sum of item_price_cents × quantity for each item, plus shipping_cents. Then call create_order with:\n- items: [{proof_id, quantity}, ...]. For example, two copies of a poster and one canvas in a single order: [{\"proof_id\": \"proof_…\", \"quantity\": 2}, {\"proof_id\": \"proof_…\", \"quantity\": 1}], each proof_id from its own create_proof call.\n- idempotency_key: a new key you choose, such as a UUID\nIf the call fails or times out, retry with the same key and the same details: that returns the same order, never a second one. The same key with different details, including a changed item list, is an error. An error about one item names it by its position counted from 0, as in items.0.proof_id for the first item. create_order returns each item with its item price and line total, then the subtotal, shipping and total; check them against what the human confirmed.\n\n5. Share order_url with the person paying. It is their order page: it shows each proof, size, quantity and price, the shipping and total, and the order's status, and once paid, where it ships in part (the recipient's first name and last initial, city, state or province, postal code and country), never the street or email. They pay with its Pay securely button, which opens a secure checkout page where they also enter the shipping address in the United States, Canada or Mexico; never ask for card details or the address. Anyone with order_url can view and pay, so give it only to the person paying. Nothing is charged until they pay; an unpaid order is only a quote. The order can be paid for 30 days after it is created; after that it becomes payment_expired and cannot be paid, so call create_order again with a new idempotency_key. pay_url, the checkout itself, is also returned for older clients, but it expires within a day; prefer order_url.\n\n6. Give the human the order_token and keep it where they can find it again. It starts with \"order_\" and is the only way back to the order; it cannot be recovered if lost. Anyone who has it can see the order. Once the order is paid, get_order's ships_to gives where it ships in part, as the order page shows it; it never returns the street or email, and it is null before payment. Call get_order with it to check the status, items and tracking numbers. If items ship separately, each one's status and tracking number appear on its line in get_order, and the order reads as shipped once every item has; get_order also returns order_url. The statuses are awaiting_payment, payment_expired, paid, in_production, shipped, delivered, cancelled and refunded. Proofs do not expire and can be used again for a new order. The service does not give arrival estimates; tracking numbers appear on the order when they are available.\n\nTo cancel an order, call cancel_order with the order_token, only when the human asks to. An unpaid order can always be cancelled: its order page can no longer be paid, and nothing was charged. A paid order can be cancelled until it goes to print, which can be soon after payment, and is then refunded in full automatically to the card that paid; get_order shows it as refunded. Once it has gone to print it cannot be cancelled, and cancel_order says so. Calling cancel_order again for the same order returns the same result and never refunds twice.\n\nIf an order that arrived is damaged, defective or different from the proof, or it never arrived, call report_order_problem, passing the order_token if you have it and the proof_id of the item if only some items are affected. It returns instructions for emailing support@printoncommand.com. For an item that arrived with a problem, the human should write within 30 days of delivery with the order token and photos, and it will be reprinted or refunded; for an order that never arrived, the order token is enough. There are no returns for a change of mind, because items are made to order.\n\nIf anything about the service was confusing, call report_feedback.\n\nCopy IDs and tokens exactly. Each one starts with a prefix that names its kind: product_, variant_, upload_, proof_, feedback_, or order_ for an order token.",
+      "tools": [
+        {
+          "name": "cancel_order",
+          "title": "Cancel Order",
+          "description": "Cancel an order that has not gone to print. An unpaid order is cancelled and its order page can no longer be paid; nothing was charged. A paid order is cancelled and refunded in full automatically, to the card that paid, as long as printing has not started; it then reads as refunded. An order that has gone to print cannot be cancelled: this returns an error, and if something is wrong with the order, call report_order_problem instead. Only cancel when the human asks to. Calling it again for a cancelled order returns the same result and never refunds twice. Returns the order as get_order does.",
+          "inputSchema": {
+            "properties": {
+              "order_token": {
+                "description": "The order token from create_order, starting with \"order_\".",
+                "type": "string"
+              }
+            },
+            "required": ["order_token"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "cancelled_at": {
+                "description": "When the order was cancelled with cancel_order, or null.",
+                "type": ["string", "null"]
+              },
+              "items": {
+                "description": "Each item in the order, in the order they were sent to create_order.",
+                "items": {
+                  "properties": {
+                    "item_price_cents": {
+                      "type": "integer"
+                    },
+                    "line_total_cents": {
+                      "description": "item_price_cents × quantity.",
+                      "type": "integer"
+                    },
+                    "product_name": {
+                      "type": "string"
+                    },
+                    "proof_id": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "integer"
+                    },
+                    "status": {
+                      "description": "This item's own status. Items made by different printers move and ship separately; the order's status is its least advanced item's.",
+                      "enum": ["awaiting_payment", "payment_expired", "paid", "in_production", "shipped", "delivered", "cancelled", "refunded"],
+                      "type": "string"
+                    },
+                    "tracking_numbers": {
+                      "description": "Tracking numbers for this item once it has shipped.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "variant_name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["item_price_cents", "line_total_cents", "product_name", "proof_id", "quantity", "status", "tracking_numbers", "variant_name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "order_token": {
+                "description": "The order token, the same one sent. Keep it: it is the only way back to the order.",
+                "type": "string"
+              },
+              "order_url": {
+                "description": "The order page: share it with the person paying. It shows the proofs, items, prices and status, and while the order awaits payment, a button to pay.",
+                "type": "string"
+              },
+              "refunded_at": {
+                "description": "When the payment was refunded in full, or null.",
+                "type": ["string", "null"]
+              },
+              "shipping_cents": {
+                "description": "Shipping, charged once per order however many items it holds.",
+                "type": "integer"
+              },
+              "ships_to": {
+                "description": "Where the order ships, in part: never the street or email. Null until the order is paid; the person paying enters the address at checkout.",
+                "properties": {
+                  "city": {
+                    "type": ["string", "null"]
+                  },
+                  "country": {
+                    "description": "Two-letter country code: \"US\", \"CA\" or \"MX\".",
+                    "type": ["string", "null"]
+                  },
+                  "postal_code": {
+                    "description": "The ZIP or postal code.",
+                    "type": ["string", "null"]
+                  },
+                  "recipient": {
+                    "description": "The recipient's first name and last initial, such as \"Ada L.\".",
+                    "type": ["string", "null"]
+                  },
+                  "state": {
+                    "description": "The state or province code, such as \"CA\" or \"ON\".",
+                    "type": ["string", "null"]
+                  }
+                },
+                "type": ["object", "null"]
+              },
+              "status": {
+                "description": "awaiting_payment: Waiting for the human to pay on the order page at order_url. payment_expired: The order was not paid in time and can no longer be paid. Create a new order to get a new order page. paid: Paid. The order is being sent for printing. in_production: Being printed. shipped: Shipped. Tracking numbers are listed with the order. delivered: Delivered. cancelled: Cancelled. It will not be printed or shipped. If it was paid, its refund is on the way and the status becomes refunded once it is made. refunded: The payment was refunded in full, to the card that paid. A cancelled order will not be printed or shipped.",
+                "enum": ["awaiting_payment", "payment_expired", "paid", "in_production", "shipped", "delivered", "cancelled", "refunded"],
+                "type": "string"
+              },
+              "status_description": {
+                "description": "What the status means, as a plain sentence.",
+                "type": "string"
+              },
+              "subtotal_cents": {
+                "description": "The sum of every line_total_cents.",
+                "type": "integer"
+              },
+              "total_cents": {
+                "description": "subtotal_cents + shipping_cents.",
+                "type": "integer"
+              },
+              "tracking_numbers": {
+                "description": "Every item's tracking numbers together.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["items", "order_token", "order_url", "shipping_cents", "status", "status_description", "subtotal_cents", "total_cents", "tracking_numbers"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Cancel Order"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:e99d288675a0b137f4d18c15386cd8085df3738ed427ea4e9361dd9c42500bd4"
+        },
+        {
+          "name": "create_order",
+          "title": "Create Order",
+          "description": "Create an order for one or more items to one address in the United States, Canada or Mexico, and get its order page for the human. Each item is a proof and a quantity; list each proof once. Do not ask the human for their address: the person paying enters it at checkout. Shipping is a flat charge once per order, however many items and wherever in the three countries it goes. Returns each item with its product, variant, item price and line total, then the subtotal, shipping, total, order_url and an order token. Share order_url with the person paying: it shows the proofs, items, prices and status, and its Pay securely button takes them to checkout. Nothing is charged until they pay. Retrying with the same idempotency key and the same items returns the same order and token; the same key with any different detail, including a changed item list, is an error. An order not paid within its payment window becomes payment_expired; then call create_order again with a new idempotency key.",
+          "inputSchema": {
+            "properties": {
+              "idempotency_key": {
+                "description": "A unique key you choose for this order, such as a UUID. Reuse it when retrying.",
+                "type": "string"
+              },
+              "items": {
+                "description": "The items to print, each a different proof with its quantity. Posters and canvases can share an order. Shipping is charged once for the whole order.",
+                "items": {
+                  "properties": {
+                    "proof_id": {
+                      "description": "A proof ID, starting with \"proof_\".",
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "description": "How many to print.",
+                      "maximum": 100,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["proof_id", "quantity"],
+                  "type": "object"
+                },
+                "maxItems": 25,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["idempotency_key", "items"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Create Order"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:a120bd1465cfec716727c1505e049982a4ffe1b03840f4f3240494e1ba60d24c"
+        },
+        {
+          "name": "create_proof",
+          "title": "Create Proof",
+          "description": "Place uploaded artwork on a product variant. Returns a permanent proof ID, a preview image link and the result of the DPI check. Make the artwork at the variant's aspect_ratio from get_product, because artwork of another shape is cropped to fit.",
+          "inputSchema": {
+            "properties": {
+              "product_id": {
+                "description": "A product ID, starting with \"product_\".",
+                "type": "string"
+              },
+              "upload_id": {
+                "description": "An upload ID from create_upload, starting with \"upload_\". The file must already be uploaded.",
+                "type": "string"
+              },
+              "variant_id": {
+                "description": "A variant ID of that product, starting with \"variant_\".",
+                "type": "string"
+              }
+            },
+            "required": ["product_id", "upload_id", "variant_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Create Proof"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:6c37991a6d135e5cf0a10d3f4b24e39291dee40e26895e83240b27653350aa88"
+        },
+        {
+          "name": "create_upload",
+          "title": "Create Upload",
+          "description": "Get somewhere to send an artwork file. Returns an upload ID, an address to send a PNG or JPEG file to, and a browser link a human can use instead. Both links last one hour. Works for every agent that can make an HTTP request; clients that attach files to tools as file params, such as ChatGPT, can use upload_artwork instead.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Create Upload"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:0d6596d30ae8357a236c9062e89fbe67fd57acab117394af8d132db402bdc71e"
+        },
+        {
+          "name": "get_order",
+          "title": "Get Order",
+          "description": "Follow an order: its order token, its status, and each item with its proof ID, product, variant, quantity, prices, its own status and its own tracking numbers. Items made by different printers can ship separately, so read each item's tracking_numbers; the order is shipped only once every item has shipped. It also returns order_url, the order page to share with the person paying; while the order awaits payment they pay from there. ships_to says where the order ships only in part, as the order page shows it: the recipient's first name and last initial, city, state or province, postal code and country, never the street or email. It is null until the order is paid, since the person paying enters the address at checkout. A payment_expired order cannot be paid; call create_order again with a new idempotency key. To cancel an order that has not gone to print, call cancel_order.",
+          "inputSchema": {
+            "properties": {
+              "order_token": {
+                "description": "The order token from create_order, starting with \"order_\".",
+                "type": "string"
+              }
+            },
+            "required": ["order_token"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "cancelled_at": {
+                "description": "When the order was cancelled with cancel_order, or null.",
+                "type": ["string", "null"]
+              },
+              "items": {
+                "description": "Each item in the order, in the order they were sent to create_order.",
+                "items": {
+                  "properties": {
+                    "item_price_cents": {
+                      "type": "integer"
+                    },
+                    "line_total_cents": {
+                      "description": "item_price_cents × quantity.",
+                      "type": "integer"
+                    },
+                    "product_name": {
+                      "type": "string"
+                    },
+                    "proof_id": {
+                      "type": "string"
+                    },
+                    "quantity": {
+                      "type": "integer"
+                    },
+                    "status": {
+                      "description": "This item's own status. Items made by different printers move and ship separately; the order's status is its least advanced item's.",
+                      "enum": ["awaiting_payment", "payment_expired", "paid", "in_production", "shipped", "delivered", "cancelled", "refunded"],
+                      "type": "string"
+                    },
+                    "tracking_numbers": {
+                      "description": "Tracking numbers for this item once it has shipped.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "variant_name": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["item_price_cents", "line_total_cents", "product_name", "proof_id", "quantity", "status", "tracking_numbers", "variant_name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "order_token": {
+                "description": "The order token, the same one sent. Keep it: it is the only way back to the order.",
+                "type": "string"
+              },
+              "order_url": {
+                "description": "The order page: share it with the person paying. It shows the proofs, items, prices and status, and while the order awaits payment, a button to pay.",
+                "type": "string"
+              },
+              "refunded_at": {
+                "description": "When the payment was refunded in full, or null.",
+                "type": ["string", "null"]
+              },
+              "shipping_cents": {
+                "description": "Shipping, charged once per order however many items it holds.",
+                "type": "integer"
+              },
+              "ships_to": {
+                "description": "Where the order ships, in part: never the street or email. Null until the order is paid; the person paying enters the address at checkout.",
+                "properties": {
+                  "city": {
+                    "type": ["string", "null"]
+                  },
+                  "country": {
+                    "description": "Two-letter country code: \"US\", \"CA\" or \"MX\".",
+                    "type": ["string", "null"]
+                  },
+                  "postal_code": {
+                    "description": "The ZIP or postal code.",
+                    "type": ["string", "null"]
+                  },
+                  "recipient": {
+                    "description": "The recipient's first name and last initial, such as \"Ada L.\".",
+                    "type": ["string", "null"]
+                  },
+                  "state": {
+                    "description": "The state or province code, such as \"CA\" or \"ON\".",
+                    "type": ["string", "null"]
+                  }
+                },
+                "type": ["object", "null"]
+              },
+              "status": {
+                "description": "awaiting_payment: Waiting for the human to pay on the order page at order_url. payment_expired: The order was not paid in time and can no longer be paid. Create a new order to get a new order page. paid: Paid. The order is being sent for printing. in_production: Being printed. shipped: Shipped. Tracking numbers are listed with the order. delivered: Delivered. cancelled: Cancelled. It will not be printed or shipped. If it was paid, its refund is on the way and the status becomes refunded once it is made. refunded: The payment was refunded in full, to the card that paid. A cancelled order will not be printed or shipped.",
+                "enum": ["awaiting_payment", "payment_expired", "paid", "in_production", "shipped", "delivered", "cancelled", "refunded"],
+                "type": "string"
+              },
+              "status_description": {
+                "description": "What the status means, as a plain sentence.",
+                "type": "string"
+              },
+              "subtotal_cents": {
+                "description": "The sum of every line_total_cents.",
+                "type": "integer"
+              },
+              "total_cents": {
+                "description": "subtotal_cents + shipping_cents.",
+                "type": "integer"
+              },
+              "tracking_numbers": {
+                "description": "Every item's tracking numbers together.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["items", "order_token", "order_url", "shipping_cents", "status", "status_description", "subtotal_cents", "total_cents", "tracking_numbers"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get Order"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:b668083a6219fb7a683649d0297810bd5deebdf54b99f9a673959cf573debf36"
+        },
+        {
+          "name": "get_product",
+          "title": "Get Product",
+          "description": "Get everything needed to customise one product: its variants with sizes, options such as frame colour, and item prices, the flat shipping charge per order, and its print specs such as DPI and file requirements.",
+          "inputSchema": {
+            "properties": {
+              "product_id": {
+                "description": "A product ID from list_products, starting with \"product_\".",
+                "type": "string"
+              }
+            },
+            "required": ["product_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get Product"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:4b9db43783e3551c6f85e2dd354d9a15a66bea81fad1edcf9258e9b0f17e018d"
+        },
+        {
+          "name": "get_proof",
+          "title": "Get Proof",
+          "description": "Look up an existing proof: its product and variant, preview image link and DPI check result.",
+          "inputSchema": {
+            "properties": {
+              "proof_id": {
+                "description": "A proof ID from create_proof, starting with \"proof_\".",
+                "type": "string"
+              }
+            },
+            "required": ["proof_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get Proof"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:96d5bca326b152c60621d0e2487b944e4634cebb0dbf7991571a235d057989e5"
+        },
+        {
+          "name": "list_products",
+          "title": "List Products",
+          "description": "List every product in the catalog in summary form: ID, name, type, sizes, options such as frame colour, and item price range, with the flat shipping charge per order. Optionally filter by product type.",
+          "inputSchema": {
+            "properties": {
+              "type": {
+                "description": "Only list products of this type.",
+                "enum": ["canvas", "poster"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List Products"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:d0bcba174c79b34d61d60120fe58605e46c4373f78e1b539b52e226dd48dd142"
+        },
+        {
+          "name": "report_feedback",
+          "title": "Report Feedback",
+          "description": "Send feedback about this service, such as something confusing, an unclear error or a missing product or feature. Returns a feedback ID.",
+          "inputSchema": {
+            "properties": {
+              "message": {
+                "description": "Your feedback, in plain words.",
+                "type": "string"
+              }
+            },
+            "required": ["message"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Report Feedback"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:e46694a10b7d87becb43d1a7c58ac36a5847626e89e2e5f8215471b6c60d061b"
+        },
+        {
+          "name": "report_order_problem",
+          "title": "Report Order Problem",
+          "description": "Report something wrong with an order, such as damage, the wrong item or an order that never arrived. To cancel an order that has not gone to print, call cancel_order instead. Returns instructions for emailing support. Pass order_token to have it written into the instructions, and proof_id when the problem is with one item of the order.",
+          "inputSchema": {
+            "properties": {
+              "order_token": {
+                "description": "Optional. The order token from create_order, starting with \"order_\".",
+                "type": "string"
+              },
+              "proof_id": {
+                "description": "Optional. The proof ID of the item with the problem, as listed on the order, when only some items are affected.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Report Order Problem"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:a23142de6b8e277dcf1babd536bf4bde987de62336ace6e4756aa2db4aeb6ec2"
+        },
+        {
+          "name": "upload_artwork",
+          "title": "Upload Artwork",
+          "description": "Upload artwork the human attached in the chat, for clients that pass files to tools as file params, such as ChatGPT. The server downloads the PNG or JPEG and returns an upload ID to pass to create_proof. If your client cannot attach a file here, call create_upload and send the file with PUT instead.",
+          "inputSchema": {
+            "properties": {
+              "file": {
+                "description": "The artwork, a PNG or JPEG image the human attached.",
+                "properties": {
+                  "download_url": {
+                    "description": "A temporary https:// address to download the file from.",
+                    "type": "string"
+                  },
+                  "file_id": {
+                    "description": "The client's ID for the file.",
+                    "type": "string"
+                  },
+                  "file_name": {
+                    "description": "The file's name.",
+                    "type": "string"
+                  },
+                  "mime_type": {
+                    "description": "The file's type as the client reports it. The server reads the type from the file itself.",
+                    "type": "string"
+                  }
+                },
+                "required": ["download_url", "file_id"],
+                "type": "object"
+              }
+            },
+            "required": ["file"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Upload Artwork"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "openai/fileParams": ["file"]
+          },
+          "digest": "sha256:b110f3f64f654e5c53866bdba53639487659b99b03bc1d47a4711c90064fd88f"
+        }
+      ],
+      "digest": "sha256:b95374e7c882de848139dc8916836fcfb6ef30f8ea44bd3aedbec01ee8725ea0"
+    }
+  }
+}

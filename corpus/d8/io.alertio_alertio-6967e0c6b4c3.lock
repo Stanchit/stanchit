@@ -1,0 +1,840 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.alertio/alertio": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://www.alertio.io/api/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "Alertio",
+        "version": "1.2.0"
+      },
+      "capabilities": {
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Alertio is a real-time DeFi risk intelligence server covering EVM, Solana, and TON chains. No API key required.\n\nTOOLS — use when the user provides a specific wallet address or asks a targeted question:\n- scan_wallet: scan an EVM wallet across Aave V3/V4, Spark, Morpho, Euler, Moonwell\n- scan_solana_wallet: scan a Solana wallet on Kamino\n- scan_ton_wallet: scan a TON wallet on EVAA\n- simulate_liquidation: stress-test an EVM wallet against a collateral price drop\n- get_stablecoin_pegs: check USD peg deviations for top stablecoins (filterable by symbol)\n- get_market_utilization: check Aave V3 borrow/supply rates and utilization (filterable by asset and chain)\n\nRESOURCES — live market snapshots, read these for current context without needing wallet addresses:\n- alertio://markets/aave-v3: Aave V3 utilization and APYs across 6 chains\n- alertio://markets/spark: Spark Protocol market rates on Ethereum\n- alertio://markets/moonwell: Moonwell market rates on Base (includes WELL rewards)\n- alertio://markets/morpho-vaults: Morpho vault APYs and TVL\n- alertio://markets/kamino: Kamino lending market rates on Solana\n- alertio://markets/kamino-vaults: Kamino vault APYs on Solana\n- alertio://stablecoins/pegs: current peg status for top 15 stablecoins\n- alertio://markets/funding-rates: Binance and Bybit perpetual funding rates (per 8h)\n- alertio://markets/open-interest: Binance and Bybit open interest changes (1h window)\n\nRISK LEVELS: SAFE (HF ≥ 2.0) · AT RISK (1.3 ≤ HF < 2.0) · DANGER (1.0 ≤ HF < 1.3) · LIQUIDATED (HF < 1.0)",
+      "tools": [
+        {
+          "name": "calculate_health_factor",
+          "title": "Calculate Health Factor",
+          "description": "Calculates a lending health factor from position inputs, with no wallet or on-chain lookup required. Give it collateral (one or more assets, each with its own liquidation threshold) and the debt, and it returns the health factor, the blended threshold, the collateral drop that would trigger liquidation, and the collateral value at which liquidation begins. Optionally simulates a collateral price drop and a change in the borrowed asset's price. Formula: HF = (Σ collateral value × liquidation threshold) ÷ debt. Works for Aave, Morpho, Spark, Kamino and any protocol using the standard formula. Use this when asked: \"What is my health factor if I supply 5 ETH at 80% and borrow $6,500?\", \"How far can ETH fall before I get liquidated?\", \"What happens to my HF if I add collateral or repay?\", \"Work out the health factor for this position\".",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "collateral": {
+                "description": "Collateral legs. Pass one entry per supplied asset; each keeps its own liquidation threshold and the blended figure is derived.",
+                "items": {
+                  "properties": {
+                    "liquidation_threshold_pct": {
+                      "description": "This asset's liquidation threshold as a percentage, e.g. 80 for 80%. Not the max LTV — the threshold is the higher line where liquidation begins.",
+                      "maximum": 100,
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "symbol": {
+                      "description": "Optional label for this leg, e.g. \"ETH\" or \"wBTC\". Only used in the readable output.",
+                      "type": "string"
+                    },
+                    "value_usd": {
+                      "description": "Value of this collateral asset in USD, e.g. 10000 for 5 ETH at $2,000",
+                      "exclusiveMinimum": 0,
+                      "type": "number"
+                    }
+                  },
+                  "required": ["liquidation_threshold_pct", "value_usd"],
+                  "type": "object"
+                },
+                "maxItems": 20,
+                "minItems": 1,
+                "type": "array"
+              },
+              "collateral_drop_pct": {
+                "description": "Optional: simulate the collateral falling by this percentage, e.g. 30 for a 30% crash.",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "debt_change_pct": {
+                "description": "Optional: simulate the borrowed asset's price moving by this percentage. Positive grows the debt and pushes HF down (borrowing a volatile asset); 0 or omitted is stablecoin debt.",
+                "minimum": -100,
+                "type": "number"
+              },
+              "debt_usd": {
+                "description": "Total borrowed value in USD. Zero means no debt, so no liquidation risk.",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["collateral", "debt_usd"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "blendedThresholdPct": {
+                "description": "Weighted liquidation threshold across all collateral legs",
+                "type": "number"
+              },
+              "collateralValueUsd": {
+                "description": "Total collateral value across every leg",
+                "type": "number"
+              },
+              "debtUsd": {
+                "description": "Total debt used in the calculation",
+                "type": "number"
+              },
+              "dropToLiquidationPct": {
+                "description": "How far the collateral can fall before the health factor reaches 1.0",
+                "type": "number"
+              },
+              "healthFactor": {
+                "description": "Health factor, or null when there is no debt — with nothing borrowed there is no liquidation point",
+                "type": ["number", "null"]
+              },
+              "liquidationAtCollateralValueUsd": {
+                "description": "Total collateral value at which liquidation begins, or null when there is no debt",
+                "type": ["number", "null"]
+              },
+              "riskAdjustedCollateralUsd": {
+                "description": "Collateral value after each leg is discounted by its own liquidation threshold",
+                "type": "number"
+              },
+              "riskLevel": {
+                "anyOf": [
+                  {
+                    "enum": ["SAFE", "AT RISK", "DANGER", "LIQUIDATED"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Risk tier, or null when there is no debt"
+              },
+              "simulated": {
+                "additionalProperties": false,
+                "description": "Present only when a simulation was requested",
+                "properties": {
+                  "collateralDropPct": {
+                    "description": "Collateral drop applied",
+                    "type": "number"
+                  },
+                  "debtChangePct": {
+                    "description": "Debt price change applied",
+                    "type": "number"
+                  },
+                  "healthFactor": {
+                    "description": "Health factor after the simulation, null when there is no debt",
+                    "type": ["number", "null"]
+                  },
+                  "liquidated": {
+                    "description": "True if the simulated health factor is below 1.0",
+                    "type": "boolean"
+                  },
+                  "riskLevel": {
+                    "anyOf": [
+                      {
+                        "enum": ["SAFE", "AT RISK", "DANGER", "LIQUIDATED"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Risk tier after the simulation"
+                  }
+                },
+                "required": ["collateralDropPct", "debtChangePct", "healthFactor", "liquidated", "riskLevel"],
+                "type": "object"
+              }
+            },
+            "required": ["blendedThresholdPct", "collateralValueUsd", "debtUsd", "dropToLiquidationPct", "healthFactor", "liquidationAtCollateralValueUsd", "riskAdjustedCollateralUsd", "riskLevel"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:77a0dbceecc379ce06d87715a4d4d148de0bc452d96c6d48aab55e3cf78f5466"
+        },
+        {
+          "name": "get_market_utilization",
+          "title": "Aave V3 Market Utilization",
+          "description": "Returns Aave V3 lending market utilization rates, supply APY, and borrow APY across 6 chains (Ethereum, Base, Arbitrum, Polygon, Optimism, Avalanche). High utilization above the optimal rate causes borrow APY to spike sharply. Also shows if a market is frozen or paused. Use this when asked: \"What is the USDC utilization on Aave Ethereum?\", \"Is there room to borrow WETH on Base?\", \"Which Aave markets are above optimal utilization?\", \"What is the current borrow rate for USDC on Arbitrum?\", \"Are any Aave markets frozen?\"",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "asset": {
+                "description": "Optional: filter by asset symbol, e.g. \"USDC\" or \"WETH\". Case-insensitive. Omit for all assets across all chains.",
+                "type": "string"
+              },
+              "chain": {
+                "description": "Optional: filter by chain name. Omit for all 6 chains.",
+                "enum": ["ethereum", "base", "arbitrum", "polygon", "optimism", "avalanche"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "aboveOptimalCount": {
+                "description": "Number of markets above optimal utilization",
+                "type": "number"
+              },
+              "frozenCount": {
+                "description": "Number of frozen markets",
+                "type": "number"
+              },
+              "markets": {
+                "description": "Aave V3 market utilization data",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "asset": {
+                      "description": "Asset symbol",
+                      "type": "string"
+                    },
+                    "borrowApy": {
+                      "description": "Current borrow APY",
+                      "type": "number"
+                    },
+                    "chain": {
+                      "description": "Chain name",
+                      "type": "string"
+                    },
+                    "frozen": {
+                      "description": "True if the market is frozen",
+                      "type": "boolean"
+                    },
+                    "optimalPct": {
+                      "description": "Optimal utilization threshold",
+                      "type": "number"
+                    },
+                    "overOptimal": {
+                      "description": "True if utilization exceeds the optimal threshold",
+                      "type": "boolean"
+                    },
+                    "paused": {
+                      "description": "True if the market is paused",
+                      "type": "boolean"
+                    },
+                    "supplyApy": {
+                      "description": "Current supply APY",
+                      "type": "number"
+                    },
+                    "utilizationPct": {
+                      "description": "Current utilization percentage",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["asset", "borrowApy", "chain", "frozen", "optimalPct", "overOptimal", "paused", "supplyApy", "utilizationPct"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "pausedCount": {
+                "description": "Number of paused markets",
+                "type": "number"
+              }
+            },
+            "required": ["aboveOptimalCount", "frozenCount", "markets", "pausedCount"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:9c5a61758d5260873308e6b159d59c02313132ef828556ec2426886cfb1353c9"
+        },
+        {
+          "name": "get_stablecoin_pegs",
+          "title": "Stablecoin Peg Status",
+          "description": "Returns real-time USD peg data for the top stablecoins (USDT, USDC, DAI, FRAX, crvUSD, USDS, GHO, and more) sourced from DeFiLlama. Shows current price, deviation from $1.00, and market cap. Flags any coin deviating more than 0.5% as a depeg signal. Use this when asked: \"Is USDC currently depegged?\", \"Which stablecoins are showing depeg signals right now?\", \"What is DAI trading at?\", \"Are any stablecoins losing their peg?\"",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "symbol": {
+                "description": "Optional: filter to a single stablecoin by symbol, e.g. \"USDC\", \"DAI\", \"USDT\". Case-insensitive. Omit to get all top stablecoins.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "coins": {
+                "description": "Stablecoin peg status",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "deviationPct": {
+                      "description": "Price deviation from $1.00 in percent (negative = below peg)",
+                      "type": "number"
+                    },
+                    "isDepegged": {
+                      "description": "True if deviation exceeds 0.5%",
+                      "type": "boolean"
+                    },
+                    "mcapUsd": {
+                      "description": "Market capitalization in USD",
+                      "type": "number"
+                    },
+                    "priceUsd": {
+                      "description": "Current USD price",
+                      "type": "number"
+                    },
+                    "symbol": {
+                      "description": "Stablecoin ticker symbol",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["deviationPct", "isDepegged", "mcapUsd", "priceUsd", "symbol"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "depeggedSymbols": {
+                "description": "Symbols currently showing a depeg signal (>0.5% deviation)",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["coins", "depeggedSymbols"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f9c7c8be70a89b935abeab1db3aad5c82d1cc76a126be32c3fc2199cdbc23ce2"
+        },
+        {
+          "name": "scan_solana_wallet",
+          "title": "Scan Solana Wallet",
+          "description": "Scans a Solana wallet address for Kamino lending positions and returns active borrowing positions with health factors and liquidation risk. Health factor < 1.0 means the position is liquidatable. Use this when asked: \"Check Kamino health for this Solana wallet\", \"Is this Solana address at risk of liquidation?\", \"What is this wallet borrowing on Solana?\"",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "wallet": {
+                "description": "Solana wallet address in base58 format — 32 to 44 characters using base58 alphabet (no 0, O, I, or l), e.g. 7xKX…AbCD",
+                "pattern": "^[1-9A-HJ-NP-Za-km-z]{32,44}$",
+                "type": "string"
+              }
+            },
+            "required": ["wallet"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "positions": {
+                "description": "Active borrowing positions on Solana",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "collateralUsd": {
+                      "description": "Collateral value in USD",
+                      "type": "number"
+                    },
+                    "debtUsd": {
+                      "description": "Debt value in USD",
+                      "type": "number"
+                    },
+                    "healthFactor": {
+                      "description": "Health factor",
+                      "type": ["number", "null"]
+                    },
+                    "protocol": {
+                      "description": "Protocol name (Kamino)",
+                      "type": "string"
+                    },
+                    "riskLevel": {
+                      "description": "Current risk tier",
+                      "enum": ["SAFE", "AT RISK", "DANGER", "LIQUIDATED"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["collateralUsd", "debtUsd", "healthFactor", "protocol", "riskLevel"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalPositions": {
+                "description": "Total active borrowing positions found on Solana",
+                "type": "number"
+              }
+            },
+            "required": ["positions", "totalPositions"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:933263110ff48c451c183762d22961b7ffa1369129d5f4681eb3eec5074dcaab"
+        },
+        {
+          "name": "scan_ton_wallet",
+          "title": "Scan TON Wallet",
+          "description": "Scans a TON wallet address on the EVAA lending protocol and returns the active borrowing position with health factor and liquidation risk. Health factor < 1.0 means the position is liquidatable. Use this when asked: \"What is the EVAA health factor for this TON wallet?\", \"Is this TON address at risk on EVAA?\", \"Check lending risk for EQ…\"",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "wallet": {
+                "description": "TON wallet address in friendly format — must start with EQ or UQ and be exactly 48 characters, e.g. EQD…wxYZ",
+                "maxLength": 48,
+                "minLength": 48,
+                "type": "string"
+              }
+            },
+            "required": ["wallet"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "collateralUsd": {
+                "description": "Collateral value in USD",
+                "type": "number"
+              },
+              "debtUsd": {
+                "description": "Debt value in USD",
+                "type": "number"
+              },
+              "healthFactor": {
+                "description": "Health factor, null if collateral price unavailable",
+                "type": ["number", "null"]
+              },
+              "riskLevel": {
+                "anyOf": [
+                  {
+                    "enum": ["SAFE", "AT RISK", "DANGER", "LIQUIDATED"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Risk tier, null if health factor could not be computed"
+              },
+              "totalPositions": {
+                "description": "Number of active positions (0 or 1)",
+                "type": "number"
+              }
+            },
+            "required": ["collateralUsd", "debtUsd", "healthFactor", "riskLevel", "totalPositions"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:432da4f73b241fe265eed9c1965a39779c545d754ff18f400e0c463429a78bb3"
+        },
+        {
+          "name": "scan_wallet",
+          "title": "Scan EVM Wallet",
+          "description": "Scans an EVM wallet address across all supported lending protocols and returns every active borrowing position with health factors and liquidation risk. Covers Aave V3 (6 chains: Ethereum — Core, Prime and EtherFi markets — Base, Arbitrum, Polygon, Optimism, Avalanche), Aave V4 (Ethereum Core/Prime/Plus), Spark (Ethereum), Morpho (Ethereum, Base, Arbitrum), Euler (Ethereum, Monad), and Moonwell (Base, Optimism). Health factor < 1.0 means the position is liquidatable. Use this when asked: \"Is this wallet at risk of liquidation?\", \"Show all lending positions for 0x…\", \"Which protocols is this wallet borrowing from?\", \"Which of these wallets is closest to liquidation?\"",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "wallet": {
+                "description": "EVM wallet address — must start with 0x and be exactly 42 characters, e.g. 0xabc…1234",
+                "pattern": "^0x[0-9a-fA-F]{40}$",
+                "type": "string"
+              }
+            },
+            "required": ["wallet"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "positions": {
+                "description": "Active borrowing positions per protocol and chain",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "chain": {
+                      "description": "Chain name",
+                      "type": "string"
+                    },
+                    "collateralUsd": {
+                      "description": "Collateral value in USD",
+                      "type": "number"
+                    },
+                    "debtUsd": {
+                      "description": "Debt value in USD",
+                      "type": "number"
+                    },
+                    "healthFactor": {
+                      "description": "Health factor, null if not available",
+                      "type": ["number", "null"]
+                    },
+                    "protocol": {
+                      "description": "Protocol name (e.g. Aave V3, Morpho)",
+                      "type": "string"
+                    },
+                    "riskLevel": {
+                      "description": "Current risk tier",
+                      "enum": ["SAFE", "AT RISK", "DANGER", "LIQUIDATED"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["chain", "collateralUsd", "debtUsd", "healthFactor", "protocol", "riskLevel"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalPositions": {
+                "description": "Total active borrowing positions found across all protocols",
+                "type": "number"
+              }
+            },
+            "required": ["positions", "totalPositions"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:c06474c104d95f1080a25766bb87359240a5506199197266125e5aa94c331a96"
+        },
+        {
+          "name": "simulate_liquidation",
+          "title": "Simulate Liquidation",
+          "description": "Simulates the impact of a collateral price drop on all active EVM lending positions for a wallet (Aave V3/V4, Spark, Morpho, Euler, Moonwell). Formula: newHF = currentHF × (1 − drop%). Shows per-position health factor changes and flags which positions would move to AT RISK, DANGER, or LIQUIDATED. Use this when asked: \"What happens to this wallet if ETH drops 30%?\", \"Would this wallet survive a 40% market crash?\", \"Stress-test this address at -20% collateral\", \"Which positions are closest to liquidation if the market drops?\"",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "collateral_drop_pct": {
+                "description": "Percentage drop in collateral value to simulate, e.g. 30 for a 30% price crash. Range: 1–80.",
+                "maximum": 80,
+                "minimum": 1,
+                "type": "number"
+              },
+              "wallet": {
+                "description": "EVM wallet address — must start with 0x and be exactly 42 characters, e.g. 0xabc…1234",
+                "pattern": "^0x[0-9a-fA-F]{40}$",
+                "type": "string"
+              }
+            },
+            "required": ["collateral_drop_pct", "wallet"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "allSurvived": {
+                "description": "True if every position survives the simulated drop",
+                "type": "boolean"
+              },
+              "atRiskCount": {
+                "description": "Positions that would move to AT RISK or DANGER tier",
+                "type": "number"
+              },
+              "liquidatedCount": {
+                "description": "Positions that would be liquidated (HF < 1.0)",
+                "type": "number"
+              },
+              "positions": {
+                "description": "Per-position simulation results",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "currentHF": {
+                      "description": "Health factor before the drop",
+                      "type": "number"
+                    },
+                    "label": {
+                      "description": "Protocol and chain identifier",
+                      "type": "string"
+                    },
+                    "riskAfter": {
+                      "description": "Risk tier after the drop",
+                      "enum": ["SAFE", "AT RISK", "DANGER", "LIQUIDATED"],
+                      "type": "string"
+                    },
+                    "riskBefore": {
+                      "description": "Risk tier before the drop",
+                      "enum": ["SAFE", "AT RISK", "DANGER", "LIQUIDATED"],
+                      "type": "string"
+                    },
+                    "simulatedHF": {
+                      "description": "Health factor after the simulated drop",
+                      "type": "number"
+                    },
+                    "tierChanged": {
+                      "description": "True if the risk tier worsened",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["currentHF", "label", "riskAfter", "riskBefore", "simulatedHF", "tierChanged"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "scenarioDropPct": {
+                "description": "Simulated collateral price drop percentage",
+                "type": "number"
+              }
+            },
+            "required": ["allSurvived", "atRiskCount", "liquidatedCount", "positions", "scenarioDropPct"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:1284edac104b4b90fb46b68848a3bc2d245afdc7c1741af378134db57b2dd973"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "alertio://markets/aave-v3",
+          "name": "aave-v3-markets",
+          "title": "Aave V3 Markets",
+          "description": "Live Aave V3 lending market snapshot — utilization, supply APY, borrow APY, and status across all 6 supported chains (Ethereum, Base, Arbitrum, Polygon, Optimism, Avalanche). Updated on every read.",
+          "mimeType": "text/plain",
+          "digest": "sha256:cb0af98893b885bd15903101401fd4d81a74d2dd104d4a0be337966c4ec2c6f8"
+        },
+        {
+          "uri": "alertio://markets/funding-rates",
+          "name": "funding-rates",
+          "title": "Perp Funding Rates",
+          "description": "Live perpetual funding rates from Binance and Bybit for the perps Alertio supports (BTC, ETH, SOL, BNB, XRP and more). Positive rate means longs pay shorts; negative means shorts pay longs. Rates are per 8-hour period. Refreshed every 2 minutes.",
+          "mimeType": "text/plain",
+          "digest": "sha256:32ed0cd5b819f635a37e5c6daf096ede54b78f1ca3e0f118ea981ebfa394df07"
+        },
+        {
+          "uri": "alertio://markets/kamino",
+          "name": "kamino-markets",
+          "title": "Kamino Markets",
+          "description": "Live Kamino lending market snapshot on Solana — supply APY, borrow APY, utilization, and TVL across all Kamino lending markets (Main, JLP, Altcoin). Updated on every read.",
+          "mimeType": "text/plain",
+          "digest": "sha256:c54d87df0a758546e79e1d450995b57c27cbe8bca19accc4a2d93898a4946582"
+        },
+        {
+          "uri": "alertio://markets/kamino-vaults",
+          "name": "kamino-vaults",
+          "title": "Kamino Vaults",
+          "description": "Live Kamino vault snapshot on Solana — current APY, 7d APY, 30d APY, TVL, and utilization for all Kamino lending vaults. Updated on every read.",
+          "mimeType": "text/plain",
+          "digest": "sha256:e7a2253a2ed54c0685631064e997886d8b7e0361f49d06e04f6d7137c68a81f1"
+        },
+        {
+          "uri": "alertio://markets/moonwell",
+          "name": "moonwell-markets",
+          "title": "Moonwell Markets",
+          "description": "Live Moonwell lending market snapshot on Base — supply APY (including WELL rewards), borrow APY, utilization, and TVL. Updated on every read.",
+          "mimeType": "text/plain",
+          "digest": "sha256:9bbd3ec91f1e4ccbb3487749e9daa446b3adc7b6b525963d5f98519288252a78"
+        },
+        {
+          "uri": "alertio://markets/morpho-vaults",
+          "name": "morpho-vaults",
+          "title": "Morpho Vaults",
+          "description": "Live Morpho vault snapshot across Ethereum, Base, and Arbitrum — net APY (including rewards), TVL, utilization, and curator fee. Updated on every read.",
+          "mimeType": "text/plain",
+          "digest": "sha256:c7220f43a135678599a1adaa5de5337cf7889c392fde3abf29d462608c5f7627"
+        },
+        {
+          "uri": "alertio://markets/open-interest",
+          "name": "open-interest",
+          "title": "Perp Open Interest",
+          "description": "Live perpetual open interest changes over the past 1 hour from Binance and Bybit for major pairs (BTC, ETH, SOL, BNB, XRP). Shows current OI in USD and the 1-hour percentage change. Refreshed every 2 minutes.",
+          "mimeType": "text/plain",
+          "digest": "sha256:5fc41713d98144a5a0b10190d98aa09a5a7c761189b364f714dbfa1c50fc2935"
+        },
+        {
+          "uri": "alertio://markets/spark",
+          "name": "spark-markets",
+          "title": "Spark Markets",
+          "description": "Live Spark Protocol lending market snapshot on Ethereum — supply APY, borrow APY, utilization, and TVL for all assets. Updated on every read.",
+          "mimeType": "text/plain",
+          "digest": "sha256:ef25087cc3ad581ce7a0d692d7a51e566f0bf85cd4d63e4e4d3676f61ca079c7"
+        },
+        {
+          "uri": "alertio://stablecoins/pegs",
+          "name": "stablecoin-pegs",
+          "title": "Stablecoin Pegs",
+          "description": "Live USD peg status for the top 15 stablecoins by market cap (USDT, USDC, DAI, FRAX, crvUSD, USDS, GHO, and more) sourced from DeFiLlama. Flags any coin deviating more than 0.5% from $1.00 as a depeg signal. Updated on every read.",
+          "mimeType": "text/plain",
+          "digest": "sha256:839d6d31b7e4bc470742404a942d6d0635ae378ea074d6ca9f666a290949cfa8"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "aave-utilization",
+          "description": "Check Aave V3 lending market utilization rates and borrow APYs across all chains",
+          "arguments": [
+            {
+              "name": "asset",
+              "description": "Optional: filter by asset symbol, e.g. \"USDC\" or \"WETH\"",
+              "required": false
+            },
+            {
+              "name": "chain",
+              "description": "Optional: filter by chain, e.g. \"ethereum\", \"base\", \"arbitrum\"",
+              "required": false
+            }
+          ],
+          "digest": "sha256:94fe7a843e17d0964613417e983a6f37f994b6ff8215f71b20d50d835958fe31"
+        },
+        {
+          "name": "check-evm-wallet",
+          "description": "Scan an EVM wallet for active lending positions and liquidation risk across Aave V3/V4, Spark, Morpho, Euler, and Moonwell",
+          "arguments": [
+            {
+              "name": "wallet",
+              "description": "EVM wallet address (0x…, 42 characters)",
+              "required": true
+            }
+          ],
+          "digest": "sha256:55a2fa43dc0fb682224982f8d99d6e0e8c00700c6e1aa97caf549c8c9eaabd68"
+        },
+        {
+          "name": "check-solana-wallet",
+          "description": "Scan a Solana wallet for Kamino lending positions",
+          "arguments": [
+            {
+              "name": "wallet",
+              "description": "Solana wallet address (base58, 32–44 characters)",
+              "required": true
+            }
+          ],
+          "digest": "sha256:f296e1fea2d5c234a083abe2510bccf75550e309af0e6f54a6710ca13d4c8873"
+        },
+        {
+          "name": "check-ton-wallet",
+          "description": "Scan a TON wallet for lending positions on EVAA",
+          "arguments": [
+            {
+              "name": "wallet",
+              "description": "TON wallet address in friendly format (EQ… or UQ…, 48 characters)",
+              "required": true
+            }
+          ],
+          "digest": "sha256:962fe34a66c371e96048d3894f97b80a80e941f6331dcfd56cf9650b875d9823"
+        },
+        {
+          "name": "stablecoin-pegs",
+          "description": "Check the current USD peg status of top stablecoins and flag any depeg signals",
+          "arguments": [
+            {
+              "name": "symbol",
+              "description": "Optional: filter to a specific stablecoin, e.g. \"USDC\". Leave blank for all.",
+              "required": false
+            }
+          ],
+          "digest": "sha256:4a5783f04a4d06fc351e02ad14aafb8b63d3d65f3f88486b3c79133409c837b3"
+        },
+        {
+          "name": "stress-test-wallet",
+          "description": "Simulate a collateral price drop on all EVM lending positions and show which would be liquidated",
+          "arguments": [
+            {
+              "name": "wallet",
+              "description": "EVM wallet address (0x…, 42 characters)",
+              "required": true
+            },
+            {
+              "name": "drop",
+              "description": "Collateral price drop to simulate, e.g. \"30\" for a 30% crash",
+              "required": true
+            }
+          ],
+          "digest": "sha256:8b671e326431a918787aad33ddb41d53047d3258b46cb1d75c4c6ed1354c7d22"
+        }
+      ],
+      "digest": "sha256:a9867b6cab331c10dee69228c91acaf9217b39da2e0919d0eed5419700e2386a"
+    }
+  }
+}

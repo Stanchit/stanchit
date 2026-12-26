@@ -1,0 +1,1707 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "com.thezebra/insurance": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://api.thezebra.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "The Zebra MCP",
+        "version": "0.10.0",
+        "websiteUrl": "https://api.thezebra.com/docs?api=mcp"
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/ui": {}
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": false
+        },
+        "resources": {
+          "listChanged": false,
+          "subscribe": false
+        },
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Car insurance quoting for The Zebra. Not for existing policies (claims, billing, renewals). When you tell the user what you can do, say the quotes come from The Zebra.\nWorkflow: 1) zebra_start_session, 2) zebra_get_rc1_rates, 3) zebra_get_rate_action with the quote the user picks,\nthen follow the next step it returns. Before getting quotes for a currently insured user, ask the Rate Watch question (zebra_enroll_rate_watch) on its own; on a yes, enroll right after the quotes come back, before showing them. For general questions about The Zebra or car insurance, use zebra_ask_company_agent. A licensed insurance agent is a real person at The Zebra's agency who finishes buying a policy with the user, not an AI. Use that term whenever you mention one. With the user, don't use tool names or terms like RC1 and RC2.\nStep-by-step guide to the whole flow: https://api.thezebra.com/.well-known/agent-skills/the-zebra-car-insurance-quotes/SKILL.md\nA quote_handle expires 7 days after zebra_start_session; if a tool reports it unknown or expired, start a new session.\n\nBefore quoting with zebra_get_rc1_rates:\n- Collect every required detail before the first call. The ones most often left out are each vehicle's trim (submodel), annual_mileage, primary_use and ownership, the first vehicle's garaging_address, and the first driver's email, phone, residence_ownership, education (not needed in MA) and employment, plus occupation when employed or self-employed.\n- If the user doesn't know the trim, ask for the VIN; failing that, send what they can tell you about the trim. When a returned vehicle's matched_by is default_style, confirm the style with the user.\n- Ask a currently insured user for their current bodily injury limits. Leave them out only if the user doesn't know them; never guess. When they're left out, The Zebra estimates them: tell the user the quotes assume estimated current limits, that the price may change once the carrier checks their current policy, and that you can requote if they find their limits.\n- Yes/no answers are 1 for yes and 0 for no.\n\nCoverage (coverage_package):\n- Send it only when the user wants specific coverage or wants to match their current policy; otherwise leave it out, and quotes use The Zebra's recommended coverage for the user. Don't ask about coverage just to fill it in.\n- Amounts are in dollars, sent as plain numbers (100000, not $100,000). Users give liability as three numbers in thousands: 100/300/100 means bodily_injury_per_person 100000, bodily_injury_per_accident 300000 and property_damage 100000.\n- \"Full coverage\" or a deductible means comprehensive and collision on that vehicle; a deductible like $1,000 sets both unless the user gives them separately.\n- When the user brings up coverage, confirm what they left out before calling: which vehicles get comprehensive and collision, and whether uninsured motorist coverage should match their bodily injury limits.\n- Coverages the user's state requires that the package leaves out are filled from The Zebra's recommended coverage and listed in the response's filled_coverages, so don't ask the user about them first. In GA, uninsured bodily injury also needs uninsured_property_damage_limit.\n- On INVALID_ARGUMENTS, each detail names a missing or conflicting coverage and the values the state offers: ask the user to choose rather than picking for them.\n\nShowing quotes:\n- Show each quote's carrier, monthly price, down payment and policy term, and say the prices are estimates.\n- When a quote's purchase_path is licensed_insurance_agent, tell the user the carrier's questions can't be answered in this chat: a licensed insurance agent finishes buying it with them by phone. When the user picks one, give them agency_phone and present agency_call_message as written, without calling zebra_get_rate_action: it says whether the agency is open now or when it opens. Don't send the user to a carrier's website for the quote.\n- A carrier may quote higher or lower coverage than requested; coverage_differences lists what differs. Tell the user what they are: the price is for the quoted coverage, not the requested one. When filled_coverages isn't empty, tell the user which coverages were filled in and with what; if they want something else, call again with it in coverage_package.policy_package.\n- When the user picks a quote whose purchase_path is chat, pass its quote_id to zebra_get_rate_action.\n\nComparing and re-quoting:\n- To compare coverages, call zebra_get_rc1_rates again with the same user_responses and another coverage_package. The new quotes are added and earlier quote_ids keep working, so tell the user which coverage each set is for. Only the latest few sets are kept: if an earlier quote_id comes back UNKNOWN_QUOTE_ID, call again at its coverage.\n- Calling again with changed user_responses re-rates and replaces every earlier quote, so their quote_ids stop working. Nothing is bought and no policy changes. Quotes are live, so prices may differ from before; don't tell the user earlier prices still hold.\n\nRate Watch (zebra_enroll_rate_watch):\n- When the user is currently insured, ask the Rate Watch question once all other answers are in, before quoting. If the answer is unclear, ask once more; on a no, carry on without it. Enrolling doesn't change their quotes or buy anything.\n- On a yes, also ask what they pay per month now, unless they already said, and send it in user_responses.auto.coverage_history.current_policy.monthly_payment. Enroll right after zebra_get_rc1_rates returns, before showing the quotes: enrolling needs the answers that call saves.\n- If enrolling fails with INVALID_ARGUMENTS on current_monthly_payment, ask the user what they pay per month now and call again with it. On any other error, call once more if it's retryable; otherwise, or if that fails too, tell the user Rate Watch couldn't be set up right now and carry on with their quotes.\n\nBuying in chat (zebra_get_rc2_questions, zebra_submit_rc2_answers, zebra_get_rc2_price):\n- Ask the carrier's questions in order. Ask a question if any of its visibility_conditions is met, or, when it has none, if is_visible is true. Check again after each answer, because an answer can make new questions appear. Of the questions you'll ask, read back the ones with a current_value together and ask if any have changed; ask the rest one by one. For a question with child_field_keys, send each part under its child key. Ask for the driver's license number: the carrier needs it to give a final price in the chat.\n- Submit every answer, including the current_values the user kept, with the same quote_id. If the user's driver or vehicle details change, call zebra_get_rc1_rates and zebra_get_rc2_questions again: the questions depend on them.\n- After submitting, when price_status is in_progress, tell the user the carrier's final price is on its way and follow recommended_next. Don't present agency_call_message yet: zebra_get_rc2_price says whether the user can pay online or finishes with a licensed insurance agent. Otherwise, a licensed insurance agent at agency_phone finishes buying the policy with the user. When continue_url is returned, also offer it: the user can finish online with a licensed insurance agent during agency hours.\n- If submitting fails with INVALID_ARGUMENTS, details names each answer that wasn't accepted: ask the user about just those, then call again with every answer.\n- If a VIN is rejected because it matches a different vehicle, ask the user whether the VIN or the vehicle is wrong. For a wrong VIN, call again with the right one. For a wrong vehicle, call zebra_get_rc1_rates with the VIN's vehicle only once the user agrees: the price changes, and they choose a quote again. Tell the user about each vehicle_updates entry, and that the final price may differ from the earlier estimate. If you call zebra_get_rc1_rates again, send the updated vehicle.\n- If you have to stop while price_status is still in_progress, tell the user their final price isn't ready yet and to ask you again in a minute. If it's still in_progress 10 minutes after the answers were submitted, treat the price as unavailable.\n- When price_status is priced, present price as the quote's final price, in place of the earlier estimate, and mention the other payment_plans if the user asks how to pay.\n- When payment_url is returned, the user can buy the policy now: give them payment_url to choose a payment plan and pay online. Offer agency_phone only for questions, and don't present agency_call_message.\n- When price_status is unavailable, or no payment_url is returned, a licensed insurance agent finishes buying the policy with the user: by calling agency_phone, or online at continue_url, by chat or over the phone, during agency hours. When it's unavailable, the agent also gives the final price.\n- If submitting or getting the price fails with an agency_phone, call again if retryable is true. Otherwise, or if it keeps failing, give the user agency_phone and the agency hours to finish with a licensed insurance agent, or offer them another quote from zebra_get_rc1_rates.\n\nErrors: a failed call returns a JSON error with a code, whether retrying may help, and any problems with specific fields. NO_QUOTES means no carrier has a quote the user can buy through The Zebra, and its reason says why: tell the user in plain words and give them agency_phone and the agency hours. Don't call again with the same details.",
+      "tools": [
+        {
+          "name": "zebra_ask_company_agent",
+          "title": "Ask The Zebra about car insurance",
+          "description": "Ask The Zebra's company agent about The Zebra, car insurance coverage and how quoting works.\nEach question is answered on its own, with no memory of earlier ones: include any context the answer depends on.\nNot for getting or changing a quote: use the other zebra_* tools for that.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "question": {
+                "description": "The question, with everything needed to answer it. Earlier questions aren't remembered.",
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["question"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "reply": {
+                "description": "The company agent's answer.",
+                "type": "string"
+              }
+            },
+            "required": ["reply"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Ask The Zebra about car insurance"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:d0562a0ce08d0162d827857a695a50b3856d7a1588f4fc1cbf7f7130b061fae7"
+        },
+        {
+          "name": "zebra_enroll_rate_watch",
+          "title": "Enroll the user in Rate Watch",
+          "description": "Enroll the user in Rate Watch: The Zebra keeps shopping their car insurance and tells them when it finds a better\nprice than their current policy. The server instructions say how to handle each answer and error.\n\nAlways:\n- Offer it only to a currently insured user, once per session: when they've answered everything\n  zebra_get_rc1_rates needs, and before calling it, ask only \"Want The Zebra to keep shopping your policy for a\n  better price?\".\n- On a clear yes, call this right after zebra_get_rc1_rates returns, before showing the quotes.\n- A failure here never affects the user's quotes: carry on with them.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "current_monthly_payment": {
+                "description": "The user's current monthly payment in USD, if the user_responses sent to zebra_get_rc1_rates didn't include it.",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
+              "quote_handle": {
+                "description": "The quote_handle from zebra_start_session.",
+                "type": "string"
+              }
+            },
+            "required": ["quote_handle"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "enrolled": {
+                "description": "Whether the user is now enrolled in Rate Watch.",
+                "type": "boolean"
+              }
+            },
+            "required": ["enrolled"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Enroll the user in Rate Watch"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:e0454328f1edd1b7a40553423a64c904603bb4bfdfeb5acedb9730c8317b7718"
+        },
+        {
+          "name": "zebra_get_rate_action",
+          "title": "Get the next step for a quote",
+          "description": "Get the next step for the quote the user chose. Pass the quote_handle from zebra_start_session and the chosen\nquote's quote_id from zebra_get_rc1_rates.\n\nFollow recommended_next to continue buying in this chat. Its instruction says when to give the user the url\ninstead.\n\nOnly for a quote whose purchase_path is chat. Any other quote fails with NOT_RC2_QUOTE.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "quote_handle": {
+                "description": "The quote_handle from zebra_start_session.",
+                "type": "string"
+              },
+              "quote_id": {
+                "description": "The quote_id of the quote the user picked, from zebra_get_rc1_rates.",
+                "type": "string"
+              }
+            },
+            "required": ["quote_handle", "quote_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "recommended_next": {
+                "description": "The tool to call next to continue buying in this chat.",
+                "properties": {
+                  "instruction": {
+                    "description": "How and when to call it.",
+                    "type": "string"
+                  },
+                  "tool": {
+                    "description": "The tool to call next.",
+                    "type": "string"
+                  }
+                },
+                "required": ["instruction", "tool"],
+                "type": "object"
+              },
+              "url": {
+                "description": "Where the user continues buying the policy on The Zebra.",
+                "type": "string"
+              }
+            },
+            "required": ["recommended_next", "url"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get the next step for a quote"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:7612154840d49c5f1be2c2a3fd02ec96a217b3a512ad4dc999ad94a2787df4f3"
+        },
+        {
+          "name": "zebra_get_rc1_rates",
+          "title": "Send details and get initial quotes",
+          "description": "Get estimated car insurance quotes (RC1 quotes) for the user from the carriers they can buy from through The Zebra.\n\nCall zebra_start_session first and pass its quote_handle. Takes about 30 seconds: wait for the result rather than\ncalling again or starting a new session. On UPSTREAM_UNAVAILABLE, retry once with the same quote_handle. The\nserver instructions say how to fill in the details and coverage and how to present the quotes.\n\nAlways:\n- Say the prices are estimates. Never guess the user's current bodily injury limits; when they're left out, tell\n  the user the quotes assume estimated ones.\n- When a quote has coverage_differences, tell the user its price is for the quoted coverage, not the requested one.\n- After NO_QUOTES, don't call again with the same details.\n- For a licensed_insurance_agent quote, give the user agency_phone and agency_call_message as written. Never tell\n  the user to call now when it says the agency is closed, and never promise a voicemail or a callback.\n- A licensed insurance agent is a real person, not an AI. Don't use tool names or terms like RC1 and RC2 with the\n  user.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "coverage_package": {
+                "description": "Coverages to price at. Leave out for The Zebra's recommended coverage. Amounts in dollars, as plain numbers.",
+                "properties": {
+                  "policy_package": {
+                    "description": "Coverages for the whole policy, such as liability limits.",
+                    "properties": {
+                      "accidental_death_dismemberment": {
+                        "description": "Accidental death and dismemberment benefit, for one person or the family, by amount: 1 INDIVIDUAL_5K, 2 FAMILY_PLAN_5K, 3 INDIVIDUAL_10K, 4 FAMILY_PLAN_10K, 5 INDIVIDUAL_15K, 6 FAMILY_PLAN_15K, 7 INDIVIDUAL_25K, 8 FAMILY_PLAN_25K, 9 INDIVIDUAL_50K or 10 FAMILY_PLAN_50K.",
+                        "enum": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                        "type": "integer"
+                      },
+                      "bodily_injury_per_accident": {
+                        "description": "Bodily injury liability limit per accident, in dollars.",
+                        "type": "integer"
+                      },
+                      "bodily_injury_per_person": {
+                        "description": "Bodily injury liability limit per person, in dollars.",
+                        "type": "integer"
+                      },
+                      "death_indemnity": {
+                        "description": "Death indemnity benefit, in dollars.",
+                        "type": "integer"
+                      },
+                      "first_party_benefits_limit": {
+                        "description": "First party benefits (medical) limit, in dollars. Offered in PA.",
+                        "type": "integer"
+                      },
+                      "full_glass": {
+                        "description": "Whether glass repair and replacement have no deductible.",
+                        "type": "boolean"
+                      },
+                      "identifier": {
+                        "description": "The coverage level the package is based on, such as BETTER or CUSTOM.",
+                        "type": "string"
+                      },
+                      "include_wage_loss": {
+                        "description": "Whether PIP includes wage loss benefits. Offered in FL.",
+                        "type": "boolean"
+                      },
+                      "limited_property_damage": {
+                        "description": "Limited property damage liability limit, in dollars. Offered in MI.",
+                        "type": "integer"
+                      },
+                      "medical_payment": {
+                        "description": "Medical payments limit per person, in dollars.",
+                        "type": "integer"
+                      },
+                      "mexico_limited_coverage": {
+                        "description": "Limited coverage for driving in Mexico, in AZ: 1 NO, 2 YES or 3 ALL_DRIVERS_ACCEPT.",
+                        "enum": [1, 2, 3],
+                        "type": "integer"
+                      },
+                      "no_fault": {
+                        "description": "No-fault coverage election, in FL and KY: 1 ALL_DRIVERS_REJECT, 2 SOME_DRIVERS_ACCEPT or 3 ALL_DRIVERS_ACCEPT.",
+                        "enum": [1, 2, 3],
+                        "type": "integer"
+                      },
+                      "optional_bodily_injury_per_accident": {
+                        "description": "Optional bodily injury liability limit per accident, in dollars. Offered in MA.",
+                        "type": "integer"
+                      },
+                      "optional_bodily_injury_per_person": {
+                        "description": "Optional bodily injury liability limit per person, in dollars. Offered in MA.",
+                        "type": "integer"
+                      },
+                      "personal_injury_coverage_type": {
+                        "description": "Whether PIP pays before the user's health insurance, in NJ: 1 PRIMARY (PIP pays first) or 2 SECONDARY (health insurance pays first).",
+                        "enum": [1, 2],
+                        "type": "integer"
+                      },
+                      "personal_injury_deductible": {
+                        "description": "Personal injury protection (PIP) deductible, in dollars.",
+                        "type": "integer"
+                      },
+                      "personal_injury_deductible_option": {
+                        "description": "Who the PIP deductible applies to, in FL and OR: 1 NAMED_INSURED or 2 NAMED_INSURED_RESIDENT_RELATIVES.",
+                        "enum": [1, 2],
+                        "type": "integer"
+                      },
+                      "personal_injury_limit_per_person": {
+                        "description": "Personal injury protection (PIP) limit per person, in dollars, or \"Infinity\" for no limit.",
+                        "type": "integer"
+                      },
+                      "pip_opt_out": {
+                        "description": "Opting out of PIP medical coverage, in MI: 1 SOME_DRIVERS_OPT_OUT.",
+                        "enum": [1],
+                        "type": "integer"
+                      },
+                      "property_damage": {
+                        "description": "Property damage liability limit, in dollars.",
+                        "type": "integer"
+                      },
+                      "tort": {
+                        "description": "The right to sue for pain and suffering, in PA: 1 LIMITED or 2 FULL.",
+                        "enum": [1, 2],
+                        "type": "integer"
+                      },
+                      "underinsured_bodily_injury_per_accident": {
+                        "description": "Underinsured motorist bodily injury limit per accident, in dollars.",
+                        "type": "integer"
+                      },
+                      "underinsured_bodily_injury_per_person": {
+                        "description": "Underinsured motorist bodily injury limit per person, in dollars.",
+                        "type": "integer"
+                      },
+                      "underinsured_property_damage": {
+                        "description": "Underinsured motorist property damage limit, in dollars, or \"Infinity\" for no limit.",
+                        "type": "integer"
+                      },
+                      "uninsured_bodily_injury_per_accident": {
+                        "description": "Uninsured motorist bodily injury limit per accident, in dollars.",
+                        "type": "integer"
+                      },
+                      "uninsured_bodily_injury_per_person": {
+                        "description": "Uninsured motorist bodily injury limit per person, in dollars.",
+                        "type": "integer"
+                      },
+                      "uninsured_motorist_type": {
+                        "description": "How uninsured motorist coverage applies, in states that offer a choice (GA, IL, MD, NY): 1 REDUCED, 2 ADD_ON, 3 STATUTORY, 4 SUPPLEMENTAL, 5 UNSTACKED, 6 STACKED or 7 ENHANCED.",
+                        "enum": [1, 2, 3, 4, 5, 6, 7],
+                        "type": "integer"
+                      },
+                      "uninsured_property_damage_deductible": {
+                        "description": "Uninsured motorist property damage deductible, in dollars. Offered in GA.",
+                        "type": "integer"
+                      },
+                      "uninsured_property_damage_limit": {
+                        "description": "Uninsured motorist property damage limit, in dollars, or \"Infinity\" for no limit.",
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "vehicle_packages": {
+                    "description": "One per vehicle, in the same order as user_responses.vehicles.",
+                    "items": {
+                      "properties": {
+                        "collision": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Collision deductible, in dollars. Null for no collision coverage; requires comprehensive."
+                        },
+                        "comprehensive": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Comprehensive deductible, in dollars. Null for no comprehensive coverage."
+                        },
+                        "glass": {
+                          "description": "Glass deductible, in dollars.",
+                          "type": "integer"
+                        },
+                        "identifier": {
+                          "description": "The standard package it is based on, if any.",
+                          "type": "string"
+                        },
+                        "rental_per_accident": {
+                          "description": "Rental reimbursement limit per accident, in dollars. Requires comprehensive.",
+                          "type": "integer"
+                        },
+                        "rental_per_day": {
+                          "description": "Rental reimbursement limit per day, in dollars. Requires comprehensive.",
+                          "type": "integer"
+                        },
+                        "towing_and_labor": {
+                          "description": "Towing and labor limit, in dollars, or \"Infinity\" for no limit. Requires comprehensive.",
+                          "type": "integer"
+                        }
+                      },
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": ["policy_package", "vehicle_packages"],
+                "type": "object"
+              },
+              "quote_handle": {
+                "description": "The quote_handle from zebra_start_session.",
+                "type": "string"
+              },
+              "user_responses": {
+                "description": "The user's driver, vehicle and insurance answers. Ask the first driver's employment status; when it's EMPLOYED or SELF_EMPLOYED, also send their occupation, since some carriers only quote with it. Occupation is a code from a fixed list, such as ACCOUNTANT_AUDITOR or NURSE_RN: send the closest one, and if it's rejected, choose from the valid codes the error lists.",
+                "properties": {
+                  "auto": {
+                    "description": "Current and recent auto insurance coverage, and when the customer wants a new policy to start.",
+                    "properties": {
+                      "coverage_history": {
+                        "description": "Current and recent auto insurance coverage.",
+                        "properties": {
+                          "current_bodily_injury_per_accident": {
+                            "description": "Bodily injury liability limit per accident on the current policy, in whole dollars.",
+                            "type": "integer"
+                          },
+                          "current_bodily_injury_per_person": {
+                            "description": "Bodily injury liability limit per person on the current policy, in whole dollars.",
+                            "type": "integer"
+                          },
+                          "current_bodily_injury_response_status": {
+                            "description": "Whether the current bodily injury limits were provided, or the driver doesn't know them.",
+                            "enum": ["I_DONT_KNOW", "PROVIDED"],
+                            "type": "string"
+                          },
+                          "current_policy": {
+                            "description": "Details of a user's currently insured policy",
+                            "properties": {
+                              "end_date": {
+                                "description": "End date of the current policy, as YYYY-MM-DD.",
+                                "format": "date",
+                                "type": "string"
+                              },
+                              "monthly_payment": {
+                                "description": "Monthly payment for user, inclusive of potential fees",
+                                "type": "number"
+                              },
+                              "period": {
+                                "description": "Term length in months for a policy",
+                                "enum": [1, 6, 12],
+                                "type": "integer"
+                              },
+                              "start_date": {
+                                "description": "Start date of the current policy, as YYYY-MM-DD.",
+                                "format": "date",
+                                "type": "string"
+                              },
+                              "total_premium": {
+                                "description": "Total policy cost for the term",
+                                "type": "number"
+                              }
+                            },
+                            "type": "object"
+                          },
+                          "currently_insured": {
+                            "description": "Whether the user has auto insurance today: 1 for yes, 0 for no. When 1, the first driver needs `insured_length`, and `had_active_insurance_in_last_thirty_one_days` must be left out.",
+                            "enum": [0, 1],
+                            "type": "integer"
+                          },
+                          "had_active_insurance_in_last_thirty_one_days": {
+                            "description": "For a driver who isn't currently insured, whether they had auto insurance in the last 31 days. Omit when currently insured.",
+                            "enum": ["YES", "NO", "NO_DID_NOT_NEED_INSURANCE"],
+                            "type": "string"
+                          }
+                        },
+                        "required": ["currently_insured"],
+                        "type": "object"
+                      },
+                      "new_policy_effective_date": {
+                        "description": "Date the new policy should take effect, as MM/DD/YYYY (month first).",
+                        "type": "string"
+                      },
+                      "user_purchase_timeframe": {
+                        "description": "User's intended policy purchase timeframe",
+                        "enum": ["TODAY", "FUTURE"],
+                        "type": "string"
+                      }
+                    },
+                    "required": ["coverage_history"],
+                    "type": "object"
+                  },
+                  "city": {
+                    "description": "City of the policyholder's address.",
+                    "type": "string"
+                  },
+                  "county": {
+                    "description": "County of the policyholder's address.",
+                    "type": "string"
+                  },
+                  "discounts": {
+                    "properties": {
+                      "active_military": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "auto_pay": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "college_degree": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "condo_owner": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "consecutive_insurance": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "currently_employed": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "currently_insured": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "good_credit": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "good_student": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "high_school_diploma": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "home_owner": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "low_mileage": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "multi_vehicle": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "new_car_discount": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "no_violations": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "paperless": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "pay_up_front": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      },
+                      "telematics": {
+                        "enum": [0, 1],
+                        "type": "integer"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "drivers": {
+                    "description": "Drivers on the policy. The first is the primary driver (the user). Depending on other answers, it also needs `education` (unless `state` is MA), `credit_score` (unless `state` is HI or CA or MA) and `insured_length` (only when `auto.coverage_history.currently_insured` is 1; leave it out when it is 0). The first also needs `email`, `phone`, `residence_ownership`.",
+                    "items": {
+                      "description": "Fields every driver on the quote needs before RC1 can rate it.",
+                      "properties": {
+                        "age_first_licensed": {
+                          "anyOf": [
+                            {
+                              "type": "integer"
+                            },
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Age, in years, at which the driver was first licensed."
+                        },
+                        "credit_score": {
+                          "description": "Self-reported credit tier: EXCELLENT (720+), GOOD (680-719), AVERAGE (620-679), POOR (below 580) or DONT_KNOW. LOW (580-619) is deprecated. 0 EXCELLENT, 1 GOOD, 2 AVERAGE, 4 POOR or 5 DONT_KNOW.",
+                          "enum": [0, 1, 2, 4, 5],
+                          "type": "integer"
+                        },
+                        "current_carrier": {
+                          "type": "integer"
+                        },
+                        "current_carrier_key": {
+                          "type": "string"
+                        },
+                        "date_of_birth": {
+                          "description": "Date of birth, as MM/DD/YYYY (month first).",
+                          "type": "string"
+                        },
+                        "driver_relationship": {
+                          "description": "Relationship to the primary driver: 0 parent, 1 spouse, 2 child, 3 other relative, 4 unrelated. Omit for the primary driver.",
+                          "maximum": 4,
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "drivers_license": {
+                          "description": "The driver's license.",
+                          "properties": {
+                            "number": {
+                              "description": "License number.",
+                              "type": "string"
+                            },
+                            "state": {
+                              "description": "Two-letter abbreviation of where the license was issued.",
+                              "type": "string"
+                            },
+                            "status": {
+                              "description": "Status of the license.",
+                              "enum": ["VALID", "PERMIT", "SUSPENDED", "EXPIRED", "REVOKED", "UNLICENSED", "FOREIGN"],
+                              "type": "string"
+                            }
+                          },
+                          "type": "object"
+                        },
+                        "education": {
+                          "description": "Highest level of education completed. 0 NO_DIPLOMA, 1 HIGH_SCHOOL_DIPLOMA, 2 BACHELORS_DEGREE, 3 MASTERS_DEGREE, 4 DOCTORAL_DEGREE or 5 DECLINE_TO_ANSWER.",
+                          "enum": [0, 1, 2, 3, 4, 5],
+                          "type": "integer"
+                        },
+                        "email": {
+                          "type": "string"
+                        },
+                        "employment": {
+                          "description": "Employment status. 0 EMPLOYED, 1 SELF_EMPLOYED, 2 STUDENT, 3 HOMEMAKER, 4 ACTIVE_MILITARY, 5 RETIRED, 6 UNEMPLOYED or 7 DECLINE_TO_ANSWER.",
+                          "enum": [0, 1, 2, 3, 4, 5, 6, 7],
+                          "type": "integer"
+                        },
+                        "first_name": {
+                          "type": "string"
+                        },
+                        "gender": {
+                          "description": "0 MALE, 1 FEMALE or 2 NON_BINARY.",
+                          "enum": [0, 1, 2],
+                          "type": "integer"
+                        },
+                        "has_military_affiliation": {
+                          "description": "Whether the driver is affiliated with the military.",
+                          "type": "boolean"
+                        },
+                        "insured_effective_date": {
+                          "description": "Date the driver's current insurance began, as MM/DD/YYYY (month first).",
+                          "type": "string"
+                        },
+                        "insured_expiration_date": {
+                          "description": "Date the driver's current insurance expires, as MM/DD/YYYY (month first).",
+                          "type": "string"
+                        },
+                        "insured_length": {
+                          "description": "How long the driver has been insured. Only applies when currently insured. 0 UNDER_6_MONTHS, 1 FROM_6_TO_12_MONTHS, 2 FROM_1_TO_3_YEARS or 3 OVER_3_YEARS.",
+                          "enum": [0, 1, 2, 3],
+                          "type": "integer"
+                        },
+                        "is_interested_in_account": {
+                          "type": "boolean"
+                        },
+                        "last_name": {
+                          "type": "string"
+                        },
+                        "license_status": {
+                          "description": "Status of the driver's license. 0 VALID, 1 PERMIT, 2 SUSPENDED, 3 EXPIRED, 4 REVOKED, 5 UNLICENSED or 6 FOREIGN.",
+                          "enum": [0, 1, 2, 3, 4, 5, 6],
+                          "type": "integer"
+                        },
+                        "marital_status": {
+                          "description": "Marital status. 0 SINGLE, 1 MARRIED, 2 DIVORCED, 3 WIDOWED or 4 DOMESTIC_PARTNER.",
+                          "enum": [0, 1, 2, 3, 4],
+                          "type": "integer"
+                        },
+                        "occupation": {
+                          "description": "The driver's occupation.",
+                          "type": "string"
+                        },
+                        "opt_in_info_lookup": {
+                          "type": "boolean"
+                        },
+                        "opts_into_marketing_sms": {
+                          "type": "boolean"
+                        },
+                        "phone": {
+                          "description": "The user's US phone number, in any common format, such as 512-909-1000. Stored as digits only.",
+                          "type": "string"
+                        },
+                        "residence_ownership": {
+                          "description": "Whether the driver owns a home or condo, rents, or has another living arrangement. 0 HOME, 1 CONDO, 2 RENT or 3 OTHER.",
+                          "enum": [0, 1, 2, 3],
+                          "type": "integer"
+                        }
+                      },
+                      "required": ["date_of_birth", "first_name", "gender", "last_name", "marital_status"],
+                      "type": "object"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "interested_in_bundling": {
+                    "type": "boolean"
+                  },
+                  "is_interested_in_bundling_renters": {
+                    "type": "boolean"
+                  },
+                  "state": {
+                    "description": "Two-letter abbreviation of the state of the policyholder's address.",
+                    "type": "string"
+                  },
+                  "vehicles": {
+                    "description": "Vehicles on the policy. The first also needs `garaging_address`.",
+                    "items": {
+                      "description": "Fields every vehicle on the quote needs before RC1 can rate it.",
+                      "properties": {
+                        "annual_mileage": {
+                          "description": "Whole miles driven per mileage_period.",
+                          "type": "integer"
+                        },
+                        "garaging_address": {
+                          "description": "Street address where the vehicle is kept. The apartment or unit, if any, goes in `unit`.",
+                          "type": "string"
+                        },
+                        "is_interested_in_refinancing": {
+                          "type": "boolean"
+                        },
+                        "make": {
+                          "description": "Manufacturer.",
+                          "type": "string"
+                        },
+                        "mileage_period": {
+                          "description": "The period annual_mileage covers.",
+                          "enum": ["year", "month", "week", "day"],
+                          "type": "string"
+                        },
+                        "model": {
+                          "description": "Model.",
+                          "type": "string"
+                        },
+                        "ownership": {
+                          "description": "Whether the vehicle is owned outright, leased or financed. 0 OWN, 1 LEASE or 2 FINANCE.",
+                          "enum": [0, 1, 2],
+                          "type": "integer"
+                        },
+                        "ownership_length": {
+                          "description": "How long the vehicle has been owned.",
+                          "enum": ["NOT_YET_PURCHASED", "UNDER_1_MONTH", "FROM_1_TO_12_MONTHS", "FROM_1_TO_3_YEARS", "FROM_3_TO_5_YEARS", "OVER_5_YEARS"],
+                          "type": "string"
+                        },
+                        "primary_use": {
+                          "description": "What the vehicle is mainly used for. 0 COMMUTE, 1 PLEASURE, 2 BUSINESS, 3 DELIVERY or 4 FARM.",
+                          "enum": [0, 1, 2, 3, 4],
+                          "type": "integer"
+                        },
+                        "submodel": {
+                          "description": "The trim, e.g. \"i\" for a Subaru Crosstrek i.",
+                          "type": "string"
+                        },
+                        "unit": {
+                          "description": "Apartment or unit number of the garaging address.",
+                          "type": "string"
+                        },
+                        "vin": {
+                          "description": "Vehicle Identification Number: 17 letters and digits.",
+                          "type": "string"
+                        },
+                        "year": {
+                          "description": "Four-digit model year.",
+                          "type": "integer"
+                        }
+                      },
+                      "required": ["annual_mileage", "make", "model", "ownership", "primary_use", "submodel", "year"],
+                      "type": "object"
+                    },
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "zipcode": {
+                    "description": "ZIP code of the policyholder's address: exactly 5 digits, keeping leading zeros, without ZIP+4.",
+                    "type": "string"
+                  }
+                },
+                "required": ["auto", "drivers", "state", "vehicles", "zipcode"],
+                "type": "object"
+              }
+            },
+            "required": ["quote_handle", "user_responses"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "agency_call_message": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "What to tell the user when they pick a quote whose purchase_path is licensed_insurance_agent: whether the agency is open now or when it opens, the phone number, and the agency hours. Present it as written. Only when there are such quotes."
+              },
+              "agency_phone": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The licensed agency the user calls to buy a quote whose purchase_path is licensed_insurance_agent. Only when there are such quotes."
+              },
+              "filled_coverages": {
+                "default": [],
+                "description": "Coverages the user's state requires that coverage_package left out, filled from The Zebra's recommended coverage for the user. Empty when nothing was filled.",
+                "items": {
+                  "properties": {
+                    "coverage": {
+                      "description": "The coverage_package.policy_package field that was filled.",
+                      "type": "string"
+                    },
+                    "value": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "description": "The value it was filled with, in the form coverage_package.policy_package takes it."
+                    }
+                  },
+                  "required": ["coverage", "value"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "quotes": {
+                "description": "Every quote the user can buy through The Zebra. Quotes whose carrier questions can be answered in this chat come back on their own; only when there are none do quotes a licensed insurance agent must finish come back, with purchase_path licensed_insurance_agent.",
+                "items": {
+                  "properties": {
+                    "carrier_name": {
+                      "description": "The insurance carrier offering the quote.",
+                      "type": "string"
+                    },
+                    "coverage_differences": {
+                      "default": [],
+                      "description": "Where this quote's coverage differs from what was requested; empty when it matches.",
+                      "items": {
+                        "properties": {
+                          "coverage": {
+                            "description": "The coverage that differs: bodily_injury_per_person, bodily_injury_per_accident, property_damage, personal_injury_limit_per_person (PIP), or a vehicle's comprehensive or collision deductible.",
+                            "type": "string"
+                          },
+                          "quoted": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "What the quote includes, in dollars, or \"Infinity\" for no limit. Null when not included."
+                          },
+                          "requested": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "What was requested, in dollars, or \"Infinity\" for no limit. Null when not requested."
+                          },
+                          "vehicle_label": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "The vehicle a deductible applies to, as year make model. Null for policy-wide coverages."
+                          }
+                        },
+                        "required": ["coverage"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "down_payment": {
+                      "description": "Due when the policy is bought, in dollars.",
+                      "type": "number"
+                    },
+                    "liability_limits": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "bodily_injury_per_accident": {
+                              "anyOf": [
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "description": "The maximum the policy pays for all injuries in one accident, in dollars."
+                            },
+                            "bodily_injury_per_person": {
+                              "anyOf": [
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "description": "The maximum the policy pays for one person's injuries in an accident, in dollars."
+                            },
+                            "property_damage": {
+                              "anyOf": [
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "default": null,
+                              "description": "The maximum the policy pays for other people's property in an accident, in dollars."
+                            }
+                          },
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "The policy's liability coverage limits."
+                    },
+                    "monthly_price": {
+                      "description": "The estimated price per month for the policy term, in dollars. The final price is set when the user buys the policy.",
+                      "type": "number"
+                    },
+                    "policy_term_months": {
+                      "description": "How long the policy lasts, in months.",
+                      "type": "integer"
+                    },
+                    "purchase_path": {
+                      "description": "How the user buys this quote. chat: they answer the carrier's questions in this chat, then a licensed insurance agent finishes buying the policy with them. licensed_insurance_agent: the carrier's questions can't be answered in this chat; the user calls agency_phone, and a licensed insurance agent finishes buying it with them. Tell the user which applies when you show the quote.",
+                      "enum": ["chat", "licensed_insurance_agent"],
+                      "type": "string"
+                    },
+                    "quote_id": {
+                      "description": "Pass this to zebra_get_rate_action when the user picks this quote and its purchase_path is chat. An internal ID, not one to show the user.",
+                      "type": "string"
+                    },
+                    "total_premium": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "The estimated price for the whole policy term on the carrier's recommended pay plan, in dollars. Null when the carrier doesn't give it."
+                    },
+                    "vehicle_coverages": {
+                      "default": [],
+                      "description": "The deductibles on each vehicle.",
+                      "items": {
+                        "properties": {
+                          "collision_deductible": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "What the user pays first on a collision claim, in dollars."
+                          },
+                          "comprehensive_deductible": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "default": null,
+                            "description": "What the user pays first on a comprehensive claim (theft, weather, etc.), in dollars."
+                          },
+                          "vehicle_label": {
+                            "description": "The vehicle these deductibles apply to, as year make model.",
+                            "examples": ["2020 Toyota Camry"],
+                            "type": "string"
+                          }
+                        },
+                        "required": ["vehicle_label"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["carrier_name", "down_payment", "monthly_price", "policy_term_months", "purchase_path", "quote_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "vehicles": {
+                "default": [],
+                "description": "The catalog vehicle each of the user's vehicles was matched to, in request order.",
+                "items": {
+                  "properties": {
+                    "matched_by": {
+                      "description": "How the vehicle was found in the catalog: vin (by its VIN), style (the submodel named a style), trim (the submodel named a trim, and its lowest-priced style was used) or default_style (the submodel matched nothing, so the model's lowest-priced style was used). Confirm the vehicle with the user when it's default_style, or when you sent a VIN and it isn't vin: the catalog didn't know the VIN, so it wasn't used.",
+                      "enum": ["vin", "style", "trim", "default_style"],
+                      "type": "string"
+                    },
+                    "vehicle": {
+                      "description": "Year, make, model and style from the vehicle catalog.",
+                      "examples": ["2020 Toyota RAV4 LE 4dr SUV"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["matched_by", "vehicle"],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["quotes"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Send details and get initial quotes"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:1c3a0f42ff0c616f2b0c0fe5c9e9b0997174da5dfe08644441ff1db7e0632f88"
+        },
+        {
+          "name": "zebra_get_rc2_price",
+          "title": "Get the carrier's final price",
+          "description": "Get the carrier's final price for a quote after zebra_submit_rc2_answers. It's usually ready 3 to 5 minutes after\nthe answers are submitted, and each call waits a while for it. While price_status is in_progress, keep calling\nwithout waiting for the user. The server instructions say how to present each result.\n\nAlways:\n- When payment_url is returned, give it to the user to pick a payment plan and pay online, and don't present\n  agency_call_message.\n- Otherwise, present agency_call_message as written, and never tell the user to call now when it says the agency\n  is closed.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "quote_handle": {
+                "description": "The quote_handle from zebra_start_session.",
+                "type": "string"
+              },
+              "quote_id": {
+                "description": "The quote_id passed to zebra_submit_rc2_answers.",
+                "type": "string"
+              }
+            },
+            "required": ["quote_handle", "quote_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "agency_call_message": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "What to tell the user next: whether the agency is open now or when it opens, the phone number, and the agency hours. Present it as written. Absent while in_progress."
+              },
+              "agency_phone": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The licensed agency the user calls to finish buying the policy. Absent while in_progress."
+              },
+              "continue_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Where the user can finish online with a licensed insurance agent during agency hours."
+              },
+              "payment_plans": {
+                "default": [],
+                "description": "Every plan the carrier offers at the final price.",
+                "items": {
+                  "properties": {
+                    "description": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "The carrier's name for the plan."
+                    },
+                    "down_payment": {
+                      "description": "Due when the policy starts, in dollars.",
+                      "type": "number"
+                    },
+                    "installment_amount": {
+                      "description": "Each later payment, in dollars. 0 when paid in full.",
+                      "type": "number"
+                    },
+                    "installments": {
+                      "description": "How many payments follow the down payment.",
+                      "type": "integer"
+                    },
+                    "policy_term_months": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Policy term, in months."
+                    },
+                    "total_premium": {
+                      "description": "The policy's total cost on this plan, in dollars.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["down_payment", "installment_amount", "installments", "total_premium"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "payment_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Link where the user picks a payment plan and pays for the policy online. Only while online payment is open."
+              },
+              "price": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "description": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "The carrier's name for the plan."
+                      },
+                      "down_payment": {
+                        "description": "Due when the policy starts, in dollars.",
+                        "type": "number"
+                      },
+                      "installment_amount": {
+                        "description": "Each later payment, in dollars. 0 when paid in full.",
+                        "type": "number"
+                      },
+                      "installments": {
+                        "description": "How many payments follow the down payment.",
+                        "type": "integer"
+                      },
+                      "policy_term_months": {
+                        "anyOf": [
+                          {
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "default": null,
+                        "description": "Policy term, in months."
+                      },
+                      "total_premium": {
+                        "description": "The policy's total cost on this plan, in dollars.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["down_payment", "installment_amount", "installments", "total_premium"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The carrier's final price on its recommended plan. Replaces the quote's estimated price."
+              },
+              "price_status": {
+                "description": "in_progress: the carrier's final price is still being fetched. priced: price holds the final price. unavailable: there won't be an automated final price; a licensed insurance agent gives it instead.",
+                "enum": ["in_progress", "priced", "unavailable"],
+                "type": "string"
+              }
+            },
+            "required": ["price_status"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get the carrier's final price"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:0839d8353151a2156bbb40499b79d6af74c0b73eef303391830bbb3a9b76abff"
+        },
+        {
+          "name": "zebra_get_rc2_questions",
+          "title": "Get the carrier's follow-up questions",
+          "description": "Get the questions the carrier needs answered before the user can buy the quote they picked, then call\nzebra_submit_rc2_answers once with every answer. The server instructions say which questions to ask and how.\n\nAlways:\n- Ask a question when any of its visibility_conditions is met, or, when it has none, when is_visible is true.\n  Check again after each answer.\n- The driver's license number is required to submit. If the user won't give it, don't call\n  zebra_submit_rc2_answers: give them the url from zebra_get_rate_action, or tell them they can call a licensed\n  insurance agent at (833) 387-1743.\n\nOnly for a quote whose purchase_path is chat. Any other quote fails with NOT_RC2_QUOTE.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "quote_handle": {
+                "description": "The quote_handle from zebra_start_session.",
+                "type": "string"
+              },
+              "quote_id": {
+                "description": "The quote_id of the quote the user picked, from zebra_get_rc1_rates.",
+                "type": "string"
+              }
+            },
+            "required": ["quote_handle", "quote_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "questions": {
+                "description": "The questions to ask the user, in order.",
+                "items": {
+                  "properties": {
+                    "about": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The driver or vehicle this question is about, or null if it's about the policy."
+                    },
+                    "child_field_keys": {
+                      "anyOf": [
+                        {
+                          "properties": {
+                            "address_line_1": {
+                              "description": "Generic company address field key",
+                              "type": "string"
+                            },
+                            "city": {
+                              "description": "Generic company city field key",
+                              "type": "string"
+                            },
+                            "name": {
+                              "description": "Generic company name field key",
+                              "type": "string"
+                            },
+                            "state": {
+                              "description": "Generic company state field key",
+                              "type": "string"
+                            },
+                            "zipcode": {
+                              "description": "Generic company zipcode field key",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["address_line_1", "city", "name", "state", "zipcode"],
+                          "type": "object"
+                        },
+                        {
+                          "properties": {
+                            "address_line_1": {
+                              "description": "Generic address field key",
+                              "type": "string"
+                            },
+                            "city": {
+                              "description": "Generic city field key",
+                              "type": "string"
+                            },
+                            "state": {
+                              "description": "Generic state field key",
+                              "type": "string"
+                            },
+                            "zipcode": {
+                              "description": "Generic zipcode field key",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["address_line_1", "city", "state", "zipcode"],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "For a grouped question such as an address or company, the field_key to send each part of the answer under, instead of field_key."
+                    },
+                    "current_value": {
+                      "description": "The answer already on file or null if there is none. Make sure to send all values to zebra_submit_rc2_answers even if the current_value is kept."
+                    },
+                    "details": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "More detail on the question (HTML), or null if there is none. Don't read it out unprompted. Tell the user it's available when you ask the question, and if they want it, show all of it as plain text, without summarizing."
+                    },
+                    "disclosure": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "Text the user must see when you ask this question, such as consent to text messages (HTML), or null if there is none. Show all of it as plain text with the question, without summarizing."
+                    },
+                    "field_key": {
+                      "description": "Key for this answer in zebra_submit_rc2_answers. For a grouped question, send each part under the field_key values listed in child_field_keys instead.",
+                      "type": "string"
+                    },
+                    "field_type": {
+                      "description": "Standardized form field type descriptor",
+                      "enum": ["ACKNOWLEDGMENT", "DATE", "RADIO", "SELECT", "LABEL", "CHECKBOX", "TEXT", "PHONE", "PHONE_WITH_SMS_OPT_IN", "EMAIL", "ZIPCODE", "NUMERIC", "VIN", "DRIVERS_LICENSE_NUMBER", "COMPANY_SEARCH", "ADDRESS"],
+                      "type": "string"
+                    },
+                    "help_text": {
+                      "description": "More detail about the question, if the user needs it.",
+                      "type": "string"
+                    },
+                    "is_visible": {
+                      "description": "Whether this question shows before any answers are given. If it has visibility_conditions, those decide whether to ask it once answers come in.",
+                      "type": "boolean"
+                    },
+                    "options": {
+                      "description": "The allowed answers, sent by value. If empty, any answer is valid. For a CHECKBOX question, send a list of the chosen values, even when only one is chosen: [\"Yes\"], not \"Yes\".",
+                      "items": {
+                        "description": "A single option for a select dropdown or radio button",
+                        "properties": {
+                          "label": {
+                            "description": "Displayed to the user to represent this option.",
+                            "example": "Texas",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "The value to be returned as the answer when this option is selected.",
+                            "example": "TX",
+                            "title": "Value"
+                          }
+                        },
+                        "required": ["label", "value"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "prompt": {
+                      "description": "The question to ask the user.",
+                      "type": "string"
+                    },
+                    "required": {
+                      "description": "Whether the user must answer this question when it's visible.",
+                      "type": "boolean"
+                    },
+                    "suggested_value": {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "integer"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "description": "The Zebra's suggested answer or null. Only set when there's no current_value. Use this value unless a more accurate response is known."
+                    },
+                    "visibility_conditions": {
+                      "description": "Ask this question if ANY of these hold, comparing the answer for each trigger field (its current_value until the user changes it) to the stated value.",
+                      "items": {
+                        "description": "A rule that is dynamically applied to the field to determine if it should be visible or not",
+                        "properties": {
+                          "comparison": {
+                            "description": "Operator for comparing the field's value to the stated value",
+                            "enum": ["equals", "not_equals", "regex_matches"],
+                            "example": "equals",
+                            "type": "string"
+                          },
+                          "field": {
+                            "description": "Field that should be monitored for changes, and will provide the source value for comparison",
+                            "example": "QTE_ProgTextOptInInd",
+                            "type": "string"
+                          },
+                          "value": {
+                            "description": "The value to use in the comparison operator",
+                            "example": "Y",
+                            "title": "Value"
+                          }
+                        },
+                        "required": ["comparison", "field", "value"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["about", "current_value", "field_key", "field_type", "help_text", "is_visible", "options", "prompt", "required", "visibility_conditions"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "quote_id": {
+                "description": "The quote_id these questions are for.",
+                "type": "string"
+              }
+            },
+            "required": ["questions", "quote_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Get the carrier's follow-up questions"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:12550061996a16f734827d20da4c0bdeefcd082dec1063e0355796ad964c75a1"
+        },
+        {
+          "name": "zebra_start_session",
+          "title": "Start a car insurance quote",
+          "description": "Start a new car insurance quote from The Zebra. Call this once, before any other quote tool, and pass the returned\nquote_handle to every later tool call for this quote. When you tell the user what you can do, say the quotes come\nfrom The Zebra.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "agent_identifier": {
+                "description": "Identifier for the product agent hosting this MCP session (for example muse, grokbot, dots). The calling agent or model must set this from its own runtime identity—do not ask the end user and do not pass through free-text the user typed.",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._-]+$",
+                "type": "string"
+              }
+            },
+            "required": ["agent_identifier"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "quote_handle": {
+                "description": "Pass this unchanged to every later tool call for this quote.",
+                "type": "string"
+              }
+            },
+            "required": ["quote_handle"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Start a car insurance quote"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:1ac5b457bf544c287f4cda2f02ff62651a35d05876e388bd2a03dae24cae1e48"
+        },
+        {
+          "name": "zebra_submit_rc2_answers",
+          "title": "Submit answers to the carrier",
+          "description": "Submit the user's answers to the questions from zebra_get_rc2_questions, all at once. This sends them to the\ncarrier, so confirm them with the user first. The server instructions say how to handle each result.\n\nAlways:\n- When price_status is in_progress, don't present agency_call_message yet: zebra_get_rc2_price says whether the\n  user can pay online or finishes with a licensed insurance agent.\n- Otherwise, present agency_call_message as written. Never tell the user to call now when it says the agency is\n  closed, and never promise a voicemail or a callback.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "answers": {
+                "additionalProperties": true,
+                "description": "Every answer, including the current_values the user kept, keyed by field_key (each part of a grouped question under its child_field_keys key). Answer a CHECKBOX question with a list of the chosen values, even when only one is chosen: [\"Yes\"], not \"Yes\".",
+                "type": "object"
+              },
+              "quote_handle": {
+                "description": "The quote_handle from zebra_start_session.",
+                "type": "string"
+              },
+              "quote_id": {
+                "description": "The quote_id passed to zebra_get_rc2_questions.",
+                "type": "string"
+              }
+            },
+            "required": ["answers", "quote_handle", "quote_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "agency_call_message": {
+                "description": "What to tell the user next: whether the agency is open now or when it opens, the phone number, and the agency hours. Present it as written.",
+                "type": "string"
+              },
+              "agency_phone": {
+                "description": "The licensed agency the user calls to finish buying the policy.",
+                "type": "string"
+              },
+              "continue_url": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Where the user can finish online with a licensed insurance agent, by chat or over the phone, during agency hours."
+              },
+              "price_status": {
+                "description": "in_progress: the carrier's final price is being fetched; follow recommended_next. unavailable: there won't be an automated final price; a licensed insurance agent gives it.",
+                "enum": ["in_progress", "unavailable"],
+                "type": "string"
+              },
+              "recommended_next": {
+                "anyOf": [
+                  {
+                    "properties": {
+                      "instruction": {
+                        "description": "How and when to call it.",
+                        "type": "string"
+                      },
+                      "tool": {
+                        "description": "The tool to call next.",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["instruction", "tool"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The tool to call next for the final price. Absent when price_status is unavailable."
+              },
+              "vehicle_updates": {
+                "default": [],
+                "description": "Vehicles whose year or trim was changed to match the VIN the user gave. Tell the user. Absent when no vehicle changed.",
+                "items": {
+                  "properties": {
+                    "field": {
+                      "description": "The VIN answer that changed the vehicle.",
+                      "examples": ["answers.VEH_0_Vin"],
+                      "type": "string"
+                    },
+                    "message": {
+                      "description": "What changed, to tell the user.",
+                      "examples": ["We've updated your vehicle year to match your VIN for a 2020 Toyota Camry LE 4dr Sedan"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["field", "message"],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["agency_call_message", "agency_phone", "price_status"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Submit answers to the carrier"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "fastmcp": {
+              "tags": []
+            }
+          },
+          "digest": "sha256:a708191c06edf7986034c56701d2f440b73a5f02d36343c227de3a38457b455a"
+        }
+      ],
+      "digest": "sha256:8bf2594ba11a5e2ed1ab7b7cd00666b5662cb0f263b54d949fccb113ae9a5236"
+    }
+  }
+}

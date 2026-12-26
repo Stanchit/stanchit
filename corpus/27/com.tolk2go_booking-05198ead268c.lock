@@ -1,0 +1,805 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "com.tolk2go/booking": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://api.tolk2go.com/api/v1/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "tolk2go-public-booking",
+        "version": "2026.12.25.1"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Tolk2Go interpreter booking tools for one customer account. Workflow: (1) Discover IDs without a key: tolk2go_interpreting_list_languages, then tolk2go_interpreting_list_language_pairs with a language_id, tolk2go_interpreting_list_situations, and tolk2go_interpreting_list_qualifications when the customer needs a sworn or otherwise qualified interpreter. Catalogue situations (booking_flow catalog in the situation list, such as CBR for driving and other exams at the CBR): when the customer mentions an exam (an exam code such as VEE, or a name such as the theory exam for the truck licence), call tolk2go_interpreting_list_catalog, match the customer's words to an item code or name (codes may be misheard in voice input) and ask the customer to choose when several items match. Use start + duration_minutes as the end for fixed-price items and as the default and earliest end for hourly_travel items. Hourly travel items can cover a longer period if requested. For groups with location_mode configured_locations, call tolk2go_interpreting_list_catalog_locations and pick the exam location in the city the customer named (ask when there are several) instead of asking for the address. Search with type address, the item code as examCodeId, the end and the location's latitude and longitude, then create the request with catalog_item_code, exam_location and the CBR candidate number as client_reference (see below); candidate_name is optional. CBR exam requests are anonymous and the customer cannot change them afterwards; to change one, cancel it and create a new request. (2) Search with tolk2go_interpreting_search_availability (no key; same filters as the tolk2go.com search page) for the exact date, times, phone/video or on-site location, and keep the interpreter IDs and prices. (3) Every booking tool needs the customer's Tolk2Go account: clients with OAuth support (such as Claude and ChatGPT connectors) sign in through the connector; other clients send an account-scoped agent key as Authorization: Bearer <key>, which the customer obtains once by logging in via the REST API and calling POST /api/v1/agent-access-keys. When the situation has a reference with required true (for CBR the candidate number), ask the customer for it and pass it as client_reference; it must match the pattern. Create the request with tolk2go_interpreting_create_booking right after a fresh availability search, passing the chosen interpreters as preferred_interpreter_ids; they are asked for their availability first. (4) Tell the customer this is a request, not yet a booking: if the chosen interpreters are not available or do not answer in time, Tolk2Go automatically asks the next matching interpreters, up to 64 at a time, until one is available or no matching interpreter is left. The customer also gets an email or app notification as soon as an interpreter is available. Check tolk2go_interpreting_get_responses later; if asked about response times, refer to the customer FAQ instead of promising a time. (5) Call tolk2go_interpreting_preview_selection for the interpreter the customer chooses, show the customer the time, location, price incl. VAT, payment and cancellation terms, and get explicit approval. (6) Only then call tolk2go_interpreting_select_interpreter; give the customer the payment URL when one is returned and poll tolk2go_interpreting_get_booking until confirmed. Before asking for approval, show the customer_terms.url link from the selection preview. If customer_terms.changed is true, tell the customer their Customer Terms changed on customer_terms.effective_date. Use tolk2go_search_support_knowledge without a key for general questions about Tolk2Go. REST equivalent: https://api.tolk2go.com/api/v1/spec. Guide: https://www.tolk2go.com/llms.txt",
+      "tools": [
+        {
+          "name": "tolk2go_interpreting_cancel_booking",
+          "title": "Cancel a booking",
+          "description": "Cancel one of the signed-in customer's booking requests or bookings; this cannot be undone, so confirm with the customer first. A request that is still searching is withdrawn; a confirmed booking is cancelled under the cancellation terms shown by tolk2go_interpreting_preview_selection, so a late cancellation can be charged. Returns the booking_id with status cancelled, or an error when the booking cannot be cancelled (for example when it is already completed). The reason is optional.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "booking_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "idempotency_key": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": ["booking_id", "idempotency_key"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5b1313fa5f3057f451d015b24670a89c55bdebf59444a7540b2704edd019e626"
+        },
+        {
+          "name": "tolk2go_interpreting_create_booking",
+          "title": "Create an interpreter booking request",
+          "description": "Create an owner-scoped interpreter request for one start and end time. First get the IDs with the discovery tools and run tolk2go_interpreting_search_availability immediately before this call. preferred_interpreter_ids are the interpreters (one or more, from that search) who are asked first; offer several, or one when the customer wants a specific interpreter, for example one they booked before. If they are not available or do not answer in time, Tolk2Go automatically asks the next matching interpreters, up to 64 at a time. Tell the customer the request is out and check tolk2go_interpreting_get_responses later. Refer to the customer FAQ for response times.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "bookingTimezone": {
+                "description": "Required for remote bookings: the customer's IANA timezone, such as Europe/Amsterdam",
+                "type": "string"
+              },
+              "candidate_name": {
+                "description": "Optional, catalogue situations: name of the exam candidate when that is not the account holder",
+                "type": "string"
+              },
+              "catalog_item_code": {
+                "description": "Required for catalogue situations such as CBR: item code from tolk2go_interpreting_list_catalog; the booking gets its duration and price",
+                "type": "string"
+              },
+              "client_reference": {
+                "description": "The customer's own reference (at most 50 characters). Required when the situation's reference has required true, such as the CBR candidate number (5 or more digits)",
+                "maxLength": 50,
+                "type": "string"
+              },
+              "delivery_mode": {
+                "description": "How the interpreter works; send this or the older type/phone_type",
+                "properties": {
+                  "detail": {
+                    "description": "Required for other_remote: how the session takes place",
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "mode": {
+                    "enum": ["on_location", "remote"],
+                    "type": "string"
+                  },
+                  "option": {
+                    "description": "For remote: phone, tolk2go_video or other_remote",
+                    "type": "string"
+                  }
+                },
+                "required": ["mode"],
+                "type": "object"
+              },
+              "description": {
+                "type": "string"
+              },
+              "end": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "exam_location": {
+                "description": "For items in a group with location_mode configured_locations: location name from tolk2go_interpreting_list_catalog_locations; replaces location",
+                "type": "string"
+              },
+              "idempotency_key": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "language_pair_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "location": {
+                "properties": {
+                  "address": {
+                    "type": "string"
+                  },
+                  "lat": {
+                    "type": "number"
+                  },
+                  "lng": {
+                    "type": "number"
+                  }
+                },
+                "required": ["address", "lat", "lng"],
+                "type": "object"
+              },
+              "phone_type": {
+                "description": "Deprecated, use delivery_mode: video = remote/tolk2go_video",
+                "type": "string"
+              },
+              "preferred_interpreter_ids": {
+                "description": "Interpreter IDs from tolk2go_interpreting_search_availability",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              "situation_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "start": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "description": "Deprecated, use delivery_mode: address = on_location, phone = remote",
+                "enum": ["phone", "address"],
+                "type": "string"
+              }
+            },
+            "required": ["end", "idempotency_key", "language_pair_id", "preferred_interpreter_ids", "situation_id", "start"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:157a989eaa8b0af3cc026584009602f3e3de40640042d9e4f9d4269f6b7f7059"
+        },
+        {
+          "name": "tolk2go_interpreting_get_booking",
+          "title": "Get an interpreter booking",
+          "description": "Read the authoritative owner-scoped booking, payment, change and next-action state.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "booking_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["booking_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d18aab91f4cde0ac0b570c9cdefc453d88a5ba235e151a2ca8c9f3a5d33a6812"
+        },
+        {
+          "name": "tolk2go_interpreting_get_responses",
+          "title": "Get interpreter responses",
+          "description": "Poll which interpreters responded as available for an owned booking request, with their interpreter_id. An empty list means wait (see polling.recommended_after_seconds on the booking) and poll again. Next: tolk2go_interpreting_preview_selection.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "booking_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["booking_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ed4c4f7d504b7f5cdee1f90dd998f9e48e8f167c44239c015f66fab95e0fe31e"
+        },
+        {
+          "name": "tolk2go_interpreting_list_bookings",
+          "title": "List my interpreter bookings",
+          "description": "List this account’s interpreter bookings, optionally returning only changes after a timestamp or cursor.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "cursor": {
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "updated_since": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:fe50f2da966d4f776183341bb19dbff9bf623de99ffca76199392734a1aea76f"
+        },
+        {
+          "name": "tolk2go_interpreting_list_catalog",
+          "title": "List catalogue items (such as CBR exams)",
+          "description": "No key needed. For a situation with booking_flow catalog (such as cbr): its groups and items with code, name, duration_minutes and fixed price (excl. and incl. VAT; null for items priced per hour plus travel). Match what the customer says (a code such as VEE, or a name) to an item and ask the customer to choose when several match. Pass the item code as examCodeId to tolk2go_interpreting_search_availability and as catalog_item_code to tolk2go_interpreting_create_booking. End = start + duration_minutes for fixed-price items; hourly_travel items may end later.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "situation_id": {
+                "description": "ID or slug from tolk2go_interpreting_list_situations, e.g. cbr",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["situation_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:159d4639ad6d5419183311b34818028928947bfbcd4f9e329db8ad208b5497a8"
+        },
+        {
+          "name": "tolk2go_interpreting_list_catalog_locations",
+          "title": "List exam locations",
+          "description": "No key needed. The fixed exam locations (name, address, city, latitude, longitude) of a catalogue group with location_mode configured_locations, such as the CBR theory exam centres. Pick the one in the city the customer named (ask when there are several); search availability with its latitude and longitude and pass its name as exam_location to tolk2go_interpreting_create_booking. Do not ask the customer for the address.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "group_code": {
+                "description": "Group code from tolk2go_interpreting_list_catalog",
+                "minLength": 1,
+                "type": "string"
+              },
+              "situation_id": {
+                "description": "ID or slug from tolk2go_interpreting_list_situations, e.g. cbr",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["group_code", "situation_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:80352ee4e559ba9c94f32c3a9a1c4e3f5733a4f6a859ae0d08545c28064231b1"
+        },
+        {
+          "name": "tolk2go_interpreting_list_language_pairs",
+          "title": "List language pairs",
+          "description": "No key needed. List the bookable language pairs (for example Arabic–Dutch) with the language_pair_id that availability search and create_booking need. Filter with a language_id from tolk2go_interpreting_list_languages to keep the list short.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lang": {
+                "description": "Locale for names, e.g. nl, en, de or fr (default nl)",
+                "type": "string"
+              },
+              "language_id": {
+                "description": "Language ID from tolk2go_interpreting_list_languages",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a74949879e5aed1bf5cd3e322cdbdef57437dccb042897687ccad326cd3fe44c"
+        },
+        {
+          "name": "tolk2go_interpreting_list_languages",
+          "title": "List interpreting languages",
+          "description": "Step 1 of booking, no key needed. List the languages Tolk2Go interprets, with their IDs. Pass a language ID to tolk2go_interpreting_list_language_pairs.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:165ca1b4e7e31b82390a4a3f208bb04b9d46de9c3a8e3a2bbd0b115df5601ecc"
+        },
+        {
+          "name": "tolk2go_interpreting_list_pending_actions",
+          "title": "List actions waiting on the customer",
+          "description": "List what needs the customer across their open bookings, one entry per action: choose_interpreter (interpreters responded as available; next tolk2go_interpreting_get_responses and tolk2go_interpreting_preview_selection), pay (give the customer payment_url) or review_extra_cost (the interpreter proposed an extra cost; the customer accepts or declines it from the Tolk2Go email or app). An empty list means nothing waits on the customer. A change the customer requested waits on the interpreter and is not listed.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:691d15cca8c804f63c31e414caee2c769d8ae1f3d5266b42e46abae634d5d9a2"
+        },
+        {
+          "name": "tolk2go_interpreting_list_qualifications",
+          "title": "List interpreter qualifications",
+          "description": "No key needed. List the qualification types the search page filters on (such as Sworn Interpreter) and their providers (such as a national register). Pass the IDs as qualification_nodes to tolk2go_interpreting_search_availability when the customer requires a sworn or otherwise qualified interpreter.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lang": {
+                "description": "Locale for names, e.g. nl, en, de or fr (default nl)",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:852de6030e2fe097d6d99364a2a817746009ca70aa9b65f19742f86c027312ad"
+        },
+        {
+          "name": "tolk2go_interpreting_list_situations",
+          "title": "List situations",
+          "description": "No key needed. List the situations (such as medical, legal, business or CBR exams) with the situation_id that availability search and create_booking need. Pick the one that matches the assignment. Situations with booking_flow catalog (such as CBR) book an item from tolk2go_interpreting_list_catalog.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "lang": {
+                "description": "Locale for names, e.g. nl, en, de or fr (default nl)",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4425a8cab3e0936445afda037238d6488af30026711b9ece464d64452c0cd831"
+        },
+        {
+          "name": "tolk2go_interpreting_preview_selection",
+          "title": "Preview an interpreter selection",
+          "description": "Read-only. The exact proposal that tolk2go_interpreting_select_interpreter would commit to for this interpreter: time, phone/video or on-site location, price incl. VAT, payment terms (upfront amount, refundable security deposit, deadline) and cancellation terms. When payment.deposit_terms is set, tell the customer that the upfront amount includes a refundable security deposit. Show it to the customer and get explicit approval before selecting.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "booking_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "interpreter_id": {
+                "description": "interpreter_id from tolk2go_interpreting_get_responses",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["booking_id", "interpreter_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:25addf4f28867e7802bf1eef67f768ccb9f769a90e94aef8b834d3f3805761a7"
+        },
+        {
+          "name": "tolk2go_interpreting_request_change",
+          "title": "Request a booking change",
+          "description": "Request a change to one of the signed-in customer's bookings. Put the new values in changes, using the create_booking field names: start, end, bookingTimezone, delivery_mode, location, description, situation_id or language_pair_id. The change goes through Tolk2Go's change approval flow, so it is not applied at once and the price can change; check tolk2go_interpreting_get_booking afterwards. CBR exam requests cannot be changed: cancel and create a new request instead.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "booking_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "changes": {
+                "additionalProperties": {},
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "idempotency_key": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["booking_id", "changes", "idempotency_key"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5f6869bca44c51852b40ca65b51a157c1d3cfef78f3e9ace331f4f05f597ad75"
+        },
+        {
+          "name": "tolk2go_interpreting_search_availability",
+          "title": "Search available interpreters",
+          "description": "No key needed. Search interpreters for one assignment. Returns interpreter IDs, ratings, sworn status and named registers, period totals (excl. and incl. VAT), the effective hourly rate (incl. VAT, excl. travel; null for fixed pricing), and paging. Search again immediately before tolk2go_interpreting_create_booking so the IDs and prices are current.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "end": {
+                "description": "End, ISO-8601",
+                "minLength": 1,
+                "type": "string"
+              },
+              "examCodeId": {
+                "description": "Item code from tolk2go_interpreting_list_catalog (e.g. VEE-IT); required for catalogue situations such as CBR, which also need type address with the exam location's lat and lng. Use end = start + duration_minutes for fixed-price items. Hourly_travel items may end later.",
+                "type": "string"
+              },
+              "lang": {
+                "default": "en",
+                "description": "Locale for names, e.g. nl, en, de or fr (default en when published)",
+                "type": "string"
+              },
+              "language_pair_id": {
+                "description": "ID or slug from tolk2go_interpreting_list_language_pairs",
+                "minLength": 1,
+                "type": "string"
+              },
+              "lat": {
+                "description": "Latitude of the on-site address; required for type address",
+                "type": "number"
+              },
+              "limit": {
+                "default": 20,
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "lng": {
+                "description": "Longitude of the on-site address; required for type address",
+                "type": "number"
+              },
+              "offset": {
+                "description": "next_offset from the previous result while has_more is true",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "qualification_nodes": {
+                "description": "IDs from tolk2go_interpreting_list_qualifications; an interpreter matches any of them",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "sf_pb": {
+                "description": "Only interpreters with a profile text",
+                "type": "boolean"
+              },
+              "sf_pm": {
+                "description": "Minimum price in EUR incl. VAT",
+                "minimum": 0,
+                "type": "number"
+              },
+              "sf_pp": {
+                "description": "Only interpreters with a profile picture",
+                "type": "boolean"
+              },
+              "sf_px": {
+                "description": "Maximum price in EUR incl. VAT",
+                "minimum": 0,
+                "type": "number"
+              },
+              "sf_r": {
+                "description": "Minimum rating in stars",
+                "maximum": 5,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "sf_s": {
+                "description": "Sort (default relevance)",
+                "enum": ["relevance", "price", "reviews"],
+                "type": "string"
+              },
+              "situation_id": {
+                "description": "ID or slug from tolk2go_interpreting_list_situations",
+                "minLength": 1,
+                "type": "string"
+              },
+              "start": {
+                "description": "Start, ISO-8601 with offset or UTC, e.g. 2026-11-20T09:00:00.000Z",
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": {
+                "description": "phone = remote by phone or video; address = on site",
+                "enum": ["phone", "address"],
+                "type": "string"
+              },
+              "with_audio": {
+                "description": "Only interpreters with a voice recording",
+                "type": "boolean"
+              }
+            },
+            "required": ["end", "language_pair_id", "situation_id", "start", "type"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:771c3f8bda8540824884b414b20c544beca74dcd84a7e2f5a6929e35878cdfb0"
+        },
+        {
+          "name": "tolk2go_interpreting_select_interpreter",
+          "title": "Select an interpreter",
+          "description": "Book an interpreter who responded as available. This commits the customer: only call it after showing tolk2go_interpreting_preview_selection for the same interpreter and getting the customer’s explicit approval. If the result contains a payment URL, give it to the customer and poll tolk2go_interpreting_get_booking until the booking is confirmed.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "booking_id": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "idempotency_key": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "interpreter_id": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["booking_id", "idempotency_key", "interpreter_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a62792669403d4bb911b1031b100415fbd2936c8f25acb053a62ee658aa06e77"
+        },
+        {
+          "name": "tolk2go_search_support_knowledge",
+          "title": "Search approved Tolk2Go support knowledge",
+          "description": "Search approved Tolk2Go knowledge: FAQ answers, workflows such as the booking workflow, and domain cards such as booking status meanings. Translate the user's question to English before calling this tool. Use it before answering questions about booking steps, booking statuses, services, policies, cancellation, payment, or use of Tolk2Go. Answer only from directly supporting returned passages. If the tool fails, times out, is unavailable, or returns no directly supporting passage, do not guess and offer human support when appropriate.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "audience": {
+                "default": "client",
+                "description": "Use client unless the user clearly identifies as an interpreter.",
+                "enum": ["client", "interpreter"],
+                "type": "string"
+              },
+              "query": {
+                "description": "A concise English search query describing the user's Tolk2Go support question.",
+                "maxLength": 500,
+                "minLength": 2,
+                "type": "string"
+              }
+            },
+            "required": ["query"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:37f027f62588bada93427dfd1603e4629ccbfe20a6a2fa5ac0e1cb162c7b534b"
+        }
+      ],
+      "digest": "sha256:39a11fe8010d3fc3dca9cad2c5d346864fd2e70c39c008bc5a73c6db050b982d"
+    }
+  }
+}

@@ -1,0 +1,994 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "se.klassio/eu-customs-tariff-eudr": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://klassio.se/api/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "klassio-mcp",
+        "title": "Klassio MCP Server",
+        "version": "0.6.4"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Klassio MCP — HS/CN classification, EUDR scope checks, and MFN duty lookups. Anonymous: 2 read-only tools. Authed (Bearer klsm_...): 9 tools incl. bulk classification, dictionary writes, and prior-decisions recall. For bulk eval/scoring use the BYOM loop, not the inline judge: klassio_classify_article(dry_run:true) returns retrieval-only candidates with no judge spend — judge with your own model (fan out across subagents to parallelise) — then klassio_submit_classification_verdict. BYOM token-saving knobs on classify_article: omit_system_prompt, omit_raw_candidates, include:['compact_rules','truncate_rules'], and lang — see each field's description. Note: klassio_classify_articles_bulk runs the inline judge and consumes judge quota per item; for zero-quota batches use per-item classify_article(dry_run:true).",
+      "tools": [
+        {
+          "name": "klassio_classify_article",
+          "description": "Single-product classification. Accepts a free-text description plus optional structured hints (materials, intended_use, category, origin/destination country). POPULATE EVERY HINT YOU HAVE — materials/intended_use/category materially improve retrieval and candidate quality vs a description-only call (e.g. description:\"Funko POP Vinyl\", category:\"Figurines\", materials:[\"PVC plastic\"], intended_use:\"decorative collectible figure\" reliably surfaces ch. 95). Returns top-3 CN candidates, EUDR scope, MFN duty, a bilingual reasoning_md narrative, a gap_analysis flagging missing inputs, and a tri-state status (confident / review_recommended / manual_review_required). Trust `status` for review-routing — do not re-derive your own confidence threshold. PAT-authed callers also receive prior_decisions[] from the org dictionary history.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "category": {
+                "description": "Your internal product-taxonomy label, e.g. \"Figurines\", \"Vacuum Cleaner Accessories\". Folded into the retrieval query to anchor the right chapter (e.g. \"Figurines\" pulls ch. 95 toys instead of ch. 39 raw polymer). Populate whenever you have one.",
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "current_cn": {
+                "pattern": "^(\\d{2}|\\d{4}|\\d{6}|\\d{8}|\\d{10})$",
+                "type": "string"
+              },
+              "description": {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "destination_iso2": {
+                "description": "Import destination country (ISO 3166-1 alpha-2, e.g. \"SE\"). Adds destination-specific measure/declaration context.",
+                "pattern": "^[A-Z]{2}$",
+                "type": "string"
+              },
+              "dry_run": {
+                "description": "First half of the BYOM eval loop: with dry_run:true retrieval + prompt-build run but the judge is NOT called — returns candidates_top10 + request_token only, no judge spend. Judge with your own model (e.g. fan out across subagents to parallelise), then call klassio_submit_classification_verdict. Prefer this over the inline judge for bulk eval/scoring.",
+                "type": "boolean"
+              },
+              "include": {
+                "description": "L3 opt-ins. 'compact_rules' hoists per-candidate rule bodies into a shared top-level classification_rules pool (candidates carry rule_ids[] instead). 'truncate_rules' truncates the pool bodies to ~240 chars (use with compact_rules). Default = master shape (per-candidate bilingual classification_rules, no pool).",
+                "items": {
+                  "enum": ["compact_rules", "truncate_rules"],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "intended_use": {
+                "description": "Function / end use, e.g. \"decorative collectible figure\" or \"kitchen cabinet door panel\". Disambiguates products whose bare name misleads (a \"Funko POP Vinyl\" reads as raw vinyl without it). Populate whenever known.",
+                "maxLength": 500,
+                "type": "string"
+              },
+              "lang": {
+                "description": "Return reasoning in a single language: drops the redundant rationale_* field for the other and (with compact_rules) collapses the shared rule pool to this language. Absent = bilingual (default).",
+                "enum": ["sv", "en"],
+                "type": "string"
+              },
+              "materials": {
+                "description": "Constituent materials, e.g. [\"PVC plastic\",\"vinyl\"] or [\"wood\",\"MDF\"]. Strongly improves retrieval — a material-poor description retrieves weaker candidates. Populate whenever known.",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "omit_raw_candidates": {
+                "description": "Dry-run only: omit the diagnostic dry_run_prompt.raw_candidates pool. Default false (raw_candidates included). The BYOM submit path re-runs retrieval, so omitting this does not affect request_token.",
+                "type": "boolean"
+              },
+              "omit_system_prompt": {
+                "description": "Dry-run only: omit the re-sent judge system prompt from dry_run_prompt.system (set null) to save ~3k tokens per call. prompt_version is still returned so a caller can validate a system cached via klassio_get_judge_system_prompt. Does NOT change request_token. Default false (system included).",
+                "type": "boolean"
+              },
+              "origin_iso2": {
+                "description": "Country of origin (ISO 3166-1 alpha-2, e.g. \"CN\"). Improves duty/FTA and EUDR country-risk context and disambiguates origin-sensitive headings.",
+                "pattern": "^[A-Z]{2}$",
+                "type": "string"
+              }
+            },
+            "required": ["description"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "candidates": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "classification_rules": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "rule_id": {
+                            "type": "string"
+                          },
+                          "scope": {
+                            "type": "string"
+                          },
+                          "text_en": {
+                            "type": "string"
+                          },
+                          "text_sv": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["rule_id", "scope", "text_en", "text_sv"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "cn_code": {
+                      "type": "string"
+                    },
+                    "cn_code_display": {
+                      "type": "string"
+                    },
+                    "confidence": {
+                      "type": "number"
+                    },
+                    "description_en": {
+                      "type": "string"
+                    },
+                    "description_sv": {
+                      "type": "string"
+                    },
+                    "duty": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "as_of": {
+                              "type": "string"
+                            },
+                            "geo_area": {
+                              "type": "string"
+                            },
+                            "mfn_rate_percent": {
+                              "type": ["number", "null"]
+                            }
+                          },
+                          "required": ["as_of", "geo_area", "mfn_rate_percent"],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "eudr": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "commodity": {
+                          "type": ["string", "null"]
+                        },
+                        "in_scope": {
+                          "type": "boolean"
+                        },
+                        "is_ex": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["commodity", "in_scope", "is_ex"],
+                      "type": "object"
+                    },
+                    "rule_ids": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": ["cn_code", "cn_code_display", "confidence", "description_en", "description_sv", "duty", "eudr"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "classification_rules": {
+                "additionalProperties": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "scope": {
+                      "type": "string"
+                    },
+                    "text_en": {
+                      "type": "string"
+                    },
+                    "text_sv": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["scope", "text_en", "text_sv"],
+                  "type": "object"
+                },
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "confidence": {
+                "type": "number"
+              },
+              "dry_run_prompt": {
+                "additionalProperties": false,
+                "properties": {
+                  "candidates_top10": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cn_code": {
+                          "type": "string"
+                        },
+                        "cn_code_display": {
+                          "type": "string"
+                        },
+                        "description_en": {
+                          "type": "string"
+                        },
+                        "distance": {
+                          "type": ["number", "null"]
+                        },
+                        "source": {
+                          "enum": ["vector", "bm25", "both", "bti"],
+                          "type": "string"
+                        }
+                      },
+                      "required": ["cn_code", "cn_code_display", "description_en", "distance", "source"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "next_step": {
+                    "type": "string"
+                  },
+                  "prompt_version": {
+                    "type": "string"
+                  },
+                  "raw_candidates": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cn_code": {
+                          "type": "string"
+                        },
+                        "distance": {
+                          "type": ["number", "null"]
+                        },
+                        "source": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["cn_code", "distance", "source"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "request_token": {
+                    "pattern": "^[a-f0-9]{64}$",
+                    "type": "string"
+                  },
+                  "retrieval_query": {
+                    "type": "string"
+                  },
+                  "system": {
+                    "type": ["string", "null"]
+                  },
+                  "user": {
+                    "type": "string"
+                  }
+                },
+                "required": ["candidates_top10", "next_step", "prompt_version", "request_token", "retrieval_query", "system", "user"],
+                "type": "object"
+              },
+              "gap_analysis": {
+                "additionalProperties": false,
+                "properties": {
+                  "affects": {
+                    "type": "string"
+                  },
+                  "missing": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "suggested_questions": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": ["affects", "missing", "suggested_questions"],
+                "type": "object"
+              },
+              "gri_applied": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "judge_debug": {
+                "additionalProperties": false,
+                "properties": {
+                  "api_key_set": {
+                    "type": "boolean"
+                  },
+                  "bm25_overlap_with_dense_top10": {
+                    "type": ["number", "null"]
+                  },
+                  "bm25_top_n": {
+                    "type": "number"
+                  },
+                  "chapter_hint": {
+                    "type": ["string", "null"]
+                  },
+                  "chapter_hint_source": {
+                    "enum": ["normalised", "raw", "bti"],
+                    "type": "string"
+                  },
+                  "deciding_notes": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "chapters": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "chars": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "clause_keys": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "status": {
+                        "enum": ["rendered", "not_triggered", "no_clauses", "loader_error"],
+                        "type": "string"
+                      }
+                    },
+                    "required": ["chapters", "chars", "clause_keys", "status"],
+                    "type": "object"
+                  },
+                  "fallback_reason": {
+                    "type": ["string", "null"]
+                  },
+                  "fired": {
+                    "type": "boolean"
+                  },
+                  "heading_proposal_injected": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "judge_flagged_missing": {
+                    "type": "boolean"
+                  },
+                  "normalize_ms": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "normalize_outcome": {
+                    "enum": ["off", "cache_hit", "ok", "timeout", "parse_fail", "refused", "error"],
+                    "type": "string"
+                  },
+                  "normalize_prompt_version": {
+                    "type": ["string", "null"]
+                  },
+                  "off_list_cn_code": {
+                    "type": "string"
+                  },
+                  "off_list_reason": {
+                    "type": "string"
+                  },
+                  "off_list_rejected": {
+                    "type": "string"
+                  },
+                  "proposed_headings": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "proposed_headings_valid": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "query_normalize_fired": {
+                    "type": "boolean"
+                  },
+                  "rationale_winner_mismatch": {
+                    "type": "boolean"
+                  },
+                  "rerank_duration_ms": {
+                    "type": "number"
+                  },
+                  "rerank_error": {
+                    "type": "string"
+                  },
+                  "rerank_fired": {
+                    "type": "boolean"
+                  },
+                  "rerank_prompt_version": {
+                    "type": "string"
+                  },
+                  "rerank_skip_reason": {
+                    "enum": ["disabled", "high_confidence_dense", "shortlist_too_small", "fallback_no_api_key", "fallback_sidecar_error", "fallback_model_error"],
+                    "type": "string"
+                  },
+                  "rerank_top_changed": {
+                    "type": "boolean"
+                  },
+                  "rerank_top_n": {
+                    "type": "number"
+                  },
+                  "retrieval_ms": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "retrieval_query": {
+                    "type": "string"
+                  },
+                  "rewrite_dense_n": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "rewrite_only_codes": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "rewrite_only_in_pool": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "shortlist_size": {
+                    "type": "number"
+                  },
+                  "tariff_rewrite": {
+                    "type": ["string", "null"]
+                  },
+                  "winner_off_shortlist": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["api_key_set", "bm25_overlap_with_dense_top10", "bm25_top_n", "chapter_hint", "fallback_reason", "fired", "query_normalize_fired", "rerank_fired", "retrieval_query", "shortlist_size"],
+                "type": "object"
+              },
+              "judge_quota_remaining": {
+                "type": ["number", "null"]
+              },
+              "judge_runner_up": {
+                "type": ["string", "null"]
+              },
+              "judge_winner": {
+                "type": ["string", "null"]
+              },
+              "mfn_across_leaves": {
+                "additionalProperties": false,
+                "properties": {
+                  "basis": {
+                    "enum": ["all_leaves_agree", "majority_with_conditional_exception", "leaves_differ"],
+                    "type": "string"
+                  },
+                  "per_leaf": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "cn10": {
+                          "type": "string"
+                        },
+                        "conditional": {
+                          "type": "boolean"
+                        },
+                        "duty": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "as_of": {
+                                  "type": "string"
+                                },
+                                "duty_amount_eur": {
+                                  "type": ["number", "null"]
+                                },
+                                "duty_expression": {
+                                  "type": ["string", "null"]
+                                },
+                                "duty_rate_pct": {
+                                  "type": ["number", "null"]
+                                },
+                                "duty_unit": {
+                                  "type": ["string", "null"]
+                                },
+                                "geo_area": {
+                                  "type": "string"
+                                },
+                                "source_cn": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["duty_expression", "duty_rate_pct", "geo_area"],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": ["cn10", "conditional", "duty"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "rate": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "as_of": {
+                            "type": "string"
+                          },
+                          "duty_amount_eur": {
+                            "type": ["number", "null"]
+                          },
+                          "duty_expression": {
+                            "type": ["string", "null"]
+                          },
+                          "duty_rate_pct": {
+                            "type": ["number", "null"]
+                          },
+                          "duty_unit": {
+                            "type": ["string", "null"]
+                          },
+                          "geo_area": {
+                            "type": "string"
+                          },
+                          "source_cn": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["duty_expression", "duty_rate_pct", "geo_area"],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["basis", "per_leaf", "rate"],
+                "type": "object"
+              },
+              "prior_decisions": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cn_code_display": {
+                      "type": "string"
+                    },
+                    "decided_at": {
+                      "type": "string"
+                    },
+                    "entry_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["cn_code_display", "decided_at", "entry_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "query_used": {
+                "type": "string"
+              },
+              "rationale_en": {
+                "type": ["string", "null"]
+              },
+              "rationale_sv": {
+                "type": ["string", "null"]
+              },
+              "reasoning_md": {
+                "type": "string"
+              },
+              "recommended_action": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "const": "accept",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "fields": {
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "kind": {
+                        "const": "add_fields",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["fields", "kind"],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "const": "human_review",
+                        "type": "string"
+                      },
+                      "reason": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["kind", "reason"],
+                    "type": "object"
+                  }
+                ]
+              },
+              "result_ref": {
+                "type": ["string", "null"]
+              },
+              "retrieval_quality": {
+                "additionalProperties": false,
+                "properties": {
+                  "advice": {
+                    "enum": ["ok", "add_fields", "thin_retrieval", "ambiguous_cluster"],
+                    "type": "string"
+                  },
+                  "bm25_only_top1": {
+                    "type": "boolean"
+                  },
+                  "distance_gap": {
+                    "type": ["number", "null"]
+                  },
+                  "normalizer_fired": {
+                    "type": "boolean"
+                  },
+                  "top_distance": {
+                    "type": ["number", "null"]
+                  }
+                },
+                "required": ["advice", "bm25_only_top1", "distance_gap", "normalizer_fired", "top_distance"],
+                "type": "object"
+              },
+              "status": {
+                "enum": ["confident", "review_recommended", "manual_review_required"],
+                "type": "string"
+              },
+              "taric_basis": {
+                "enum": ["deterministic", "resolved", "needs_input", "needs_resolution", "no_taric"],
+                "type": "string"
+              },
+              "taric_candidates": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "cn_code10": {
+                      "type": "string"
+                    },
+                    "effective_description_en": {
+                      "type": ["string", "null"]
+                    },
+                    "effective_description_sv": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["cn_code10", "effective_description_en", "effective_description_sv"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "taric_code": {
+                "type": ["string", "null"]
+              },
+              "taric_gap": {
+                "additionalProperties": false,
+                "properties": {
+                  "affects": {
+                    "type": "string"
+                  },
+                  "missing": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "suggested_questions": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": ["affects", "missing", "suggested_questions"],
+                "type": "object"
+              },
+              "taric_measures": {
+                "additionalProperties": false,
+                "properties": {
+                  "conditional": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "caveats": {
+                          "items": {
+                            "additionalProperties": false,
+                            "properties": {
+                              "additional_code": {
+                                "type": ["string", "null"]
+                              },
+                              "geo_area": {
+                                "type": "string"
+                              }
+                            },
+                            "required": ["additional_code", "geo_area"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "measure_type": {
+                          "enum": ["anti_dumping", "countervailing", "quota", "suspension", "restriction", "prohibition"],
+                          "type": "string"
+                        },
+                        "present": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["caveats", "measure_type", "present"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "third_country_duty": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "as_of": {
+                            "type": "string"
+                          },
+                          "duty_amount_eur": {
+                            "type": ["number", "null"]
+                          },
+                          "duty_expression": {
+                            "type": ["string", "null"]
+                          },
+                          "duty_rate_pct": {
+                            "type": ["number", "null"]
+                          },
+                          "duty_unit": {
+                            "type": ["string", "null"]
+                          },
+                          "geo_area": {
+                            "type": "string"
+                          },
+                          "source_cn": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["duty_expression", "duty_rate_pct", "geo_area"],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": ["conditional", "third_country_duty"],
+                "type": "object"
+              }
+            },
+            "required": ["candidates", "confidence", "gap_analysis", "gri_applied", "judge_debug", "judge_runner_up", "judge_winner", "query_used", "rationale_en", "rationale_sv", "reasoning_md", "result_ref", "status"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:6a6edaf5b519d226459bec3ab536120a8f9b656e44bc835dae1bae280680a385"
+        },
+        {
+          "name": "klassio_lookup_cn_code",
+          "description": "Fast lookup for a known CN code. Returns the canonical description (SV + EN), chapter heading, applicable classification rules, EUDR Annex I scope (in_scope + is_ex), and the MFN duty headline. Pass include=[\"reasoning\"] to also receive the bilingual reasoning_md narrative.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "cn_code": {
+                "pattern": "^(\\d{2}|\\d{4}|\\d{6}|\\d{8}|\\d{10})$",
+                "type": "string"
+              },
+              "include": {
+                "items": {
+                  "enum": ["reasoning"],
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["cn_code"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "chapter_description_en": {
+                "type": "string"
+              },
+              "chapter_description_sv": {
+                "type": "string"
+              },
+              "classification_rules": {
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "rule_id": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    },
+                    "text_en": {
+                      "type": "string"
+                    },
+                    "text_sv": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["rule_id", "scope", "text_en", "text_sv"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "cn_code": {
+                "type": "string"
+              },
+              "cn_code_display": {
+                "type": "string"
+              },
+              "description_en": {
+                "type": "string"
+              },
+              "description_sv": {
+                "type": "string"
+              },
+              "duty": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "as_of": {
+                        "type": "string"
+                      },
+                      "geo_area": {
+                        "type": "string"
+                      },
+                      "rate": {
+                        "type": "string"
+                      },
+                      "type": {
+                        "type": "string"
+                      }
+                    },
+                    "required": ["as_of", "geo_area", "rate", "type"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "eudr": {
+                "additionalProperties": false,
+                "properties": {
+                  "commodity": {
+                    "type": ["string", "null"]
+                  },
+                  "in_scope": {
+                    "type": "boolean"
+                  },
+                  "is_ex": {
+                    "type": "boolean"
+                  }
+                },
+                "required": ["commodity", "in_scope", "is_ex"],
+                "type": "object"
+              },
+              "found": {
+                "type": "boolean"
+              },
+              "message": {
+                "type": "string"
+              },
+              "reasoning_md": {
+                "type": "string"
+              }
+            },
+            "required": ["cn_code", "found"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1aabfcf53e81a27a1dbed27835a6461d86794f24927c79dbfce9bb33eac4275d"
+        }
+      ],
+      "digest": "sha256:86a90a21de0f30cf6e9b18d3f28585fe4548d917321dbf1d1e8f67283274f724"
+    }
+  }
+}

@@ -1,0 +1,1290 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.cyanheads/eia-energy-mcp-server": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://eia-energy.caseyjhand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "eia-energy-mcp-server",
+        "title": "eia-energy-mcp-server",
+        "version": "0.6.2",
+        "description": "Browse and query the U.S. Energy Information Administration API v2 — electricity, petroleum, natural gas, coal, forecasts, and more via MCP. STDIO or Streamable HTTP."
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {
+            "directoryRead": true
+          }
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "Use the `eia_*` tools for U.S. Energy Information Administration (EIA) API v2 energy data. Requires an `EIA_API_KEY`. Routes use path identifiers (e.g. `electricity`, `petroleum/pri`); whitespace and slashes are normalized, then exactly one complete leading v2 segment is removed, so /v2/electricity/retail-sales/ resolves to electricity/retail-sales. A path naming an EIA endpoint is refused: pass the route before its `data` or `facet` segment (`petroleum/pri/spt`, not `petroleum/pri/spt/data`), and give the ID of a `seriesid/{id}` path to `eia_search_routes`. Full URLs are not normalized. Workflow: `eia_search_routes` or `eia_browse_routes` to find a leaf route → `eia_describe_route` for its facets and columns → `eia_query_route` with facet-ID filters. When EIA resolves a legacy APIv1 series ID such as `PET.RWTC.W`, `eia_search_routes` returns the route, filters, frequency, and columns. If lookup fails, check any matching series keys against the route metadata before querying. Facet values come only from describe, not route metadata, so describe before querying. Values arrive as strings. `eia_query_route` returns `length` rows per page (default 25); continue at `next_offset`. It returns a preview and stages nothing by default; pass `stage: true` to also stage the matching rows as a DataCanvas table named by the `dataset` field — call `eia_dataframe_describe` for its column names (staging turns hyphens into underscores), then query it via SQL with `eia_dataframe_query`. Every dataset a tenant stages shares one canvas, so tables from different routes cross-join by name. The dataframe tools are listed only where a canvas is configured. The eia-energy-guide skill (skill://eia-energy-guide/SKILL.md) carries the gates for per-route geography codes, total rows beside their components, per-row unit columns, nulls and zeros, and forecasts mixed with history.",
+      "tools": [
+        {
+          "name": "eia_browse_routes",
+          "title": "Browse EIA Routes",
+          "description": "Lists child routes under a given path in the EIA dataset taxonomy. Start with no path to get the 14 top-level categories (electricity, petroleum, natural-gas, steo, aeo, ieo, seds, etc.), then drill into subcategories. Each result includes an isLeaf flag — leaf routes are queryable endpoints; non-leaf routes have children to browse. When isLeaf is true on the browsed path itself, switch to eia_describe_route. The first call after server start waits up to 20s for the route tree to warm, then answers from EIA directly.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "Route path to browse (e.g. \"electricity\", \"petroleum/pri\"). Omit for root. Whitespace and slashes are normalized, then one complete leading v2 segment is removed: \"/v2/electricity/retail-sales/\" resolves to \"electricity/retail-sales\", and \"/v2/\" to root. A path naming an EIA endpoint is refused: pass the route before its data or facet segment (\"petroleum/pri/spt\", not \"petroleum/pri/spt/data\" or \"petroleum/pri/spt/facet/series\"), and give the ID of a seriesid/{id} path to eia_search_routes. Full URLs are not normalized.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["children", "isLeaf", "path"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "children": {
+                "description": "Child entries under the browsed path.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A child route entry.",
+                  "properties": {
+                    "description": {
+                      "description": "Route description.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "Route segment ID.",
+                      "type": "string"
+                    },
+                    "isLeaf": {
+                      "description": "True when this child is a queryable leaf route with data.",
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "description": "Human-readable name.",
+                      "type": "string"
+                    },
+                    "route": {
+                      "description": "Full route path usable in eia_describe_route or eia_query_route.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["description", "id", "isLeaf", "name", "route"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. `route_not_found`: Path does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT) while building the route tree on the first call after server start, on the live fetch of the browsed path a cold call falls back to, or while re-fetching a path the warm could not fetch. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) while building the route tree on the first call after server start, on the live fetch of the browsed path a cold call falls back to, or while re-fetching a path the warm could not fetch. Other values are possible when a failure originates below the handler.",
+                        "examples": ["upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "rate_limited", "upstream_unreachable"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "isLeaf": {
+                "description": "True when the browsed path itself is a leaf route — no children to drill into; use eia_describe_route instead.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "The path that was browsed (empty string for root).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:4bc817c1e11eac9a6eba49e06fc6c457b5048408ba60a6721142056f6a3eb863"
+        },
+        {
+          "name": "eia_dataframe_describe",
+          "title": "Describe EIA Dataframes",
+          "description": "List dataframes staged by eia_query_route (stage: true) or eia_dataframe_query (register_as), with provenance, expiry, row count, and live DuckDB column types. Pass a name to inspect one dataframe or omit it to list all active dataframes for this tenant. A missing name returns found=false alongside the active names. Listing removes stale entries without extending expiry. Only an eia_dataframe_query statement referencing a dataframe extends its expiry.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "description": "df_<id> handle or register_as name. Omit or pass \"\" to list all active dataframes.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["active_names", "dataframes"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "active_names": {
+                "description": "Every staged handle and register_as name for this tenant, regardless of the requested scope. On a miss these are the names that are still usable.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "dataframes": {
+                "description": "Dataframes matching the requested scope, newest first. Empty when nothing is staged, or when a supplied name does not resolve — read found and active_names to tell those apart.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A canvas dataframe entry.",
+                  "properties": {
+                    "column_schema": {
+                      "description": "Live columns in table order. Route data values are nullable VARCHAR. Tables created with register_as retain their SQL types.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "A column in the dataframe schema.",
+                        "properties": {
+                          "name": {
+                            "description": "Column name.",
+                            "type": "string"
+                          },
+                          "nullable": {
+                            "description": "Whether the column permits NULL.",
+                            "type": "boolean"
+                          },
+                          "type": {
+                            "description": "DuckDB column type, including decimal precision and scale.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["name", "nullable", "type"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "created_at": {
+                      "description": "ISO 8601 creation timestamp.",
+                      "type": "string"
+                    },
+                    "expires_at": {
+                      "description": "ISO 8601 expiry, extended each time an eia_dataframe_query statement references this dataframe. Reading it here does not extend it. Absent when the dataframe carries no expiry of its own and follows the canvas lifecycle.",
+                      "type": "string"
+                    },
+                    "max_rows": {
+                      "description": "Materialization cap that produced truncated, when applicable.",
+                      "type": "number"
+                    },
+                    "name": {
+                      "description": "Canvas table name (df_<id> or register_as).",
+                      "type": "string"
+                    },
+                    "query_params": {
+                      "additionalProperties": {},
+                      "description": "Input parameters the source tool was called with.",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "row_count": {
+                      "description": "Rows materialized in the dataframe.",
+                      "type": "number"
+                    },
+                    "source_tool": {
+                      "description": "Tool that produced this dataframe.",
+                      "type": "string"
+                    },
+                    "truncated": {
+                      "description": "True when staging stopped before the last matching row. Rows before the requested offset do not count.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["column_schema", "created_at", "name", "query_params", "row_count", "source_tool", "truncated"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `canvas_unavailable`: DataCanvas service is not configured for this deployment. Other values are possible when a failure originates below the handler.",
+                        "examples": ["canvas_unavailable"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "found": {
+                "description": "True when the requested name is staged, false when it is not. Absent when no name was supplied — an unscoped list has nothing to resolve.",
+                "type": "boolean"
+              },
+              "requested_name": {
+                "description": "Echo of the name input. Absent when no name was supplied.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:647803e50ec9c2b647760d45bea833d93401cc5ab2f937ea2c90bce255fdf667"
+        },
+        {
+          "name": "eia_dataframe_query",
+          "title": "Query EIA Dataframes",
+          "description": "Run a single-statement SELECT against canvas dataframes registered by eia_query_route calls that passed stage: true — a query that staged nothing leaves no table to select from. Standard DuckDB SQL — joins, aggregates, window functions, CTEs all supported. Reference dataframes by the df_<id> handles returned by eia_query_route or listed by eia_dataframe_describe. Read-only: writes, DDL, DROP, COPY, PRAGMA, ATTACH, file reads (read_* functions or a quoted file path), engine-setting functions (current_setting), and SQL built from a string (query_table) are rejected. System catalogs are denied: information_schema, pg_catalog, and the DuckDB internal metadata views (duckdb_tables, duckdb_columns, and the other duckdb_ views; sqlite_master and the other sqlite_ views; pragma_database_list; pg_class, pg_tables, and the other pg_ views) are refused as whole words anywhere in the statement outside string literals and comments, column aliases and CTE names included, as is any duckdb_<name>() call. A register_as name spelled like one of them is refused, since no statement could select from a table so named. Data values staged by eia_query_route are VARCHAR — use CAST(col AS DOUBLE) for arithmetic and aggregation. Optional register_as chains results as a new dataframe with a fresh expiry and the SQL result types. Every dataframe named in the statement has its expiry extended by the query. Inline rows stop at preview; a result cut short says how to reach the rest, including paging a register_as table with LIMIT/OFFSET and no ORDER BY, which keeps the order the preview showed.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "preview": {
+                "description": "Rows to include in the immediate response. Default 25; a larger value returns at most row_limit and says so. 0 returns none, useful when chaining via register_as.",
+                "minimum": 0,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "register_as": {
+                "description": "A nonempty name persists the result as a new dataframe with a fresh expiry. An empty string runs the query without registering a table and returns a notice. Use to chain analyses without re-running upstream queries. The name must be unused — reusing a staged name is rejected, and the fix is a different name, not dropping the existing dataframe. eia_dataframe_describe lists the names already taken. A name spelled like a denied system catalog (information_schema, pg_tables, duckdb_tables, sqlite_master, and the rest the tool description lists), in any case, is refused as system_catalog_access; a longer name that only contains one, such as pg_tables_2024, is accepted.",
+                "type": "string"
+              },
+              "row_limit": {
+                "default": 1000,
+                "description": "Hard cap on rows materialized. Default 1,000; a larger value returns at most 10,000 and says so. Rows past the cap are dropped without being counted — the response then carries truncated: true and a totalRows equal to the cap rather than a true total. Pass register_as to materialize the whole result instead and get an exact count.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "sql": {
+                "description": "Single-statement SELECT against df_<id> or register_as tables. Route data columns are VARCHAR — use CAST(col AS DOUBLE) for arithmetic. Example: SELECT period, CAST(value AS DOUBLE) AS val FROM df_XXXXX ORDER BY period",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["sql"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["columns", "executedSql", "returnedRows", "rows", "totalRows", "truncated"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "columns": {
+                "description": "Column names in projection order.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `denied_function`: SQL calls a denied function, including engine settings, file reads, or SQL built from strings. `multi_statement`: SQL contains more than one statement. `sql_read_only`: SQL names a file instead of a staged table (a quoted path such as 'data.csv'), or the engine refuses it as a write. `canvas_unavailable`: DataCanvas service is not configured for this deployment. `system_catalog_access`: SQL names a denied system catalog — information_schema, pg_catalog, a DuckDB internal metadata view (duckdb_tables, sqlite_master, pg_class, pg_tables, …), or a duckdb_<name>() call — anywhere in the statement outside string literals and comments, a column alias or CTE name included, or register_as is spelled like one. `missing_table`: SQL references a df_<id> table that is not staged — mistyped, already dropped, or past its expiry. `non_select_statement`: The statement is not a single read-only SELECT — writes, DDL, DROP, COPY, PRAGMA, ATTACH, and a PIVOT without an IN list are rejected. `invalid_sql`: DuckDB could not parse or bind the statement — a syntax error, or a column or alias that does not exist on the referenced dataframe. `register_as_clash`: register_as names a dataframe that is already staged for this tenant. Other values are possible when a failure originates below the handler.",
+                        "examples": ["denied_function", "multi_statement", "sql_read_only", "canvas_unavailable", "system_catalog_access", "missing_table", "non_select_statement", "invalid_sql", "register_as_clash"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "executedSql": {
+                "description": "Echo of the SQL statement that was executed — confirms the exact query that ran.",
+                "type": "string"
+              },
+              "expires_at": {
+                "description": "ISO 8601 expiry for the newly registered dataframe, when applicable. Extended each time a later query references it.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Reports skipped registration for an empty register_as and requested/effective row_limit and preview when clamped, including on short or empty results. When row_limit or preview ended the inline rows, names each bound and how to reach the rows it withheld (raise a bound below its cap, or page a register_as table with LIMIT/OFFSET and no ORDER BY).",
+                "type": "string"
+              },
+              "registered_as": {
+                "description": "Set when register_as was supplied and the new dataframe was materialized.",
+                "type": "string"
+              },
+              "returnedRows": {
+                "description": "Rows included in this response. Below totalRows when preview ended the inline rows; the notice names how to reach the rest.",
+                "type": "number"
+              },
+              "rows": {
+                "description": "Inline rows, bounded by preview and row_limit.",
+                "items": {
+                  "additionalProperties": {},
+                  "description": "A result row with dynamic keys matching the SQL projection columns.",
+                  "properties": {},
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalRows": {
+                "description": "Rows the query materialized. Exact when truncated is false — including on the register_as path, which stages and counts the whole result past row_limit. Equal to row_limit when truncated is true: a floor on the real match count, not a total.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when row_limit cut the result: more rows matched than the cap and the remainder was dropped without being counted. False when every matching row was materialized, including on the register_as path, which counts the new dataframe exactly.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1af6cfca36283f1e98c3e5d032758e5f14a47d54910d6c6bd478617881ef97f5"
+        },
+        {
+          "name": "eia_describe_route",
+          "title": "Describe EIA Route",
+          "description": "Returns metadata for a leaf route: available facets with their valid values, data column names and units, frequency options, and date range. Call this before eia_query_route to discover valid facet IDs, facet values, column IDs, and frequency codes. Each facet returns a capped window of its values with value_count and values_truncated alongside. Set values_limit to size each page and use facet and values_offset to continue through one facet. To find a value by name in a large facet (plant, entity, and mine IDs run to thousands), pass values_query: each facet keeps only the values whose id, name, or alias contains it — on a balancing-authority facet, also a value whose ISO/RTO acronym does, so \"ERCOT\" finds ERCO — values_matched counts them, and values_offset pages the matches. A values_offset past the last value of a facet returns an empty window for it and a notice naming the count to page against. Facet values are fetched from separate EIA endpoints, merged, and cached per route for 24 hours, after which the next call fetches the route again; a facet whose values EIA did not return is left out of facets, named in unavailable_facets, and fetched again by the next call. When a refresh fails, the cached values are served instead, with a notice naming when they were fetched.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "facet": {
+                "description": "Restrict the response to one facet by ID (e.g. \"stateid\"). Use with values_offset to page a facet whose values were truncated, or with values_query to find a value in it. Omit or pass \"\" to get every facet.",
+                "type": "string"
+              },
+              "route": {
+                "description": "Leaf route path (e.g. \"electricity/retail-sales\", \"steo\"). Discoverable via eia_browse_routes or eia_search_routes. Whitespace and slashes are normalized, then one complete leading v2 segment is removed: \"/v2/electricity/retail-sales/\" resolves to \"electricity/retail-sales\". A path naming an EIA endpoint is refused: pass the route before its data or facet segment (\"petroleum/pri/spt\", not \"petroleum/pri/spt/data\"), with a facet ID in facet rather than in the path (\"petroleum/pri/spt/facet/series\" is route \"petroleum/pri/spt\", facet \"series\"), and give the ID of a seriesid/{id} path to eia_search_routes. Full URLs are not normalized.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "values_limit": {
+                "description": "Page size per facet after filtering and offset. Defaults to the server window. A request above 1,000 returns at most 1,000 values per facet and says so.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "values_offset": {
+                "default": 0,
+                "description": "Index of the first facet value to return, applied to every facet in the response. Use the value named in a truncation hint to continue past the cap. With values_query, indexes the matching values.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "values_query": {
+                "description": "Keep only the facet values whose id, name, or alias contains this text, ignoring case, accents, curly versus straight quotes, dash styles and repeated whitespace. U.S. matches US. On the balancing-authority facets of electricity routes (respondent, fromba, toba, parent, balancing_authority_code), a value also matches when its ISO/RTO acronym contains the text: \"ERCOT\" finds ERCO, \"CAISO\" finds CISO, \"SPP\" finds SWPP and SWPW. A plain substring match, not a pattern or a ranked search. Applied to every facet in the response, before values_offset and the cap. Leading and trailing whitespace is ignored. Omit or pass \"\" to list every value.",
+                "type": "string"
+              }
+            },
+            "required": ["route"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["data_columns", "date_range", "default_date_format", "default_frequency", "description", "facets", "frequencies", "route", "values_offset"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "data_columns": {
+                "description": "Data columns available for this route.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A data column available for this route.",
+                  "properties": {
+                    "alias": {
+                      "description": "Human-readable column alias.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "Column ID — use in the columns parameter of eia_query_route.",
+                      "type": "string"
+                    },
+                    "units": {
+                      "description": "Measurement units (e.g. \"cents per kilowatt-hour\"). An empty string means the route metadata names no unit for this column; the notice then names the eia_query_route row field that holds its unit when a row has one, and a column whose rows have no such field has no unit.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["alias", "id", "units"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "date_range": {
+                "additionalProperties": false,
+                "description": "Route metadata date range in the default-frequency context, not a bound across all frequencies.",
+                "properties": {
+                  "end": {
+                    "description": "Metadata end period for the default frequency; another frequency may extend later.",
+                    "type": "string"
+                  },
+                  "start": {
+                    "description": "Metadata start period for the default frequency; another frequency may extend earlier.",
+                    "type": "string"
+                  }
+                },
+                "required": ["end", "start"],
+                "type": "object"
+              },
+              "default_date_format": {
+                "description": "Period format for the default frequency (e.g. \"YYYY-MM\").",
+                "type": "string"
+              },
+              "default_frequency": {
+                "description": "Default frequency ID used when none is specified.",
+                "type": "string"
+              },
+              "description": {
+                "description": "Human-readable description of the dataset.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer the route metadata request or the route-tree build in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. A value list that times out is named in unavailable_facets instead. `route_not_found`: Route does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `route_not_queryable`: Route is a category node with sub-routes, not a queryable leaf. `facet_not_found`: The facet input names an ID the route does not expose. `facet_unavailable`: The facet input names a facet whose value list EIA did not return after retries. `rate_limited`: EIA rate limit hit on the route metadata request, or on the value list the facet input names. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) on the route metadata request or the route-tree build. A value list the facet input names fails as facet_unavailable instead. Other values are possible when a failure originates below the handler.",
+                        "examples": ["upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "route_not_queryable", "facet_not_found", "facet_unavailable", "rate_limited", "upstream_unreachable"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "facets": {
+                "description": "Filterable dimensions. Each facet has an ID and a window of its valid values. Restricted to one entry when the facet input is set. A facet named in unavailable_facets is left out.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A filterable dimension for this route.",
+                  "properties": {
+                    "description": {
+                      "description": "Facet description.",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "Facet ID — use as key in the filters parameter of eia_query_route (e.g. filters: { \"stateid\": \"TX\" }).",
+                      "type": "string"
+                    },
+                    "value_count": {
+                      "description": "Total values this facet has upstream, independent of the returned window and of values_query.",
+                      "type": "number"
+                    },
+                    "values": {
+                      "description": "Valid values starting at values_offset, capped at the window size this server sets unless values_limit overrides it. With values_query, only the matching values, in upstream order.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "A valid facet value.",
+                        "properties": {
+                          "alias": {
+                            "description": "Short alias, when provided by EIA.",
+                            "type": "string"
+                          },
+                          "id": {
+                            "description": "Facet value ID — use as filter value.",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "Human-readable name. Falls back to the alias, then to the id, on the values EIA sends without one.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["id", "name"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "values_matched": {
+                      "description": "Values of this facet whose id, name, or alias contains values_query — or, on a balancing-authority facet, whose ISO/RTO acronym does — what values_offset indexes and values_truncated is measured against. One ID listed under two historical names counts twice. Present only when values_query is set.",
+                      "type": "number"
+                    },
+                    "values_truncated": {
+                      "description": "True when values stops short of values_matched when values_query is set, otherwise of value_count. Call eia_describe_route again with this facet ID, the same values_query and values_limit, and values_offset set to values_offset + values.length for the next page.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["description", "id", "value_count", "values", "values_truncated"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "frequencies": {
+                "description": "Valid frequency options for eia_query_route.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A frequency option for eia_query_route.",
+                  "properties": {
+                    "description": {
+                      "description": "Human-readable description.",
+                      "type": "string"
+                    },
+                    "format": {
+                      "description": "Period format string (e.g. \"YYYY-MM\", \"YYYY\").",
+                      "type": "string"
+                    },
+                    "id": {
+                      "description": "Frequency ID (e.g. \"monthly\", \"annual\").",
+                      "type": "string"
+                    },
+                    "query": {
+                      "description": "API query value for this frequency.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["description", "format", "id", "query"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_offset": {
+                "description": "When values_limit is set and a facet has more matches, pass this as values_offset to continue any truncated facet.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "Default-frequency date-range context, composed with the row field carrying the unit of each data column the route metadata gives no unit, the facet value lists EIA publishes partial, and guidance for a clamped values_limit, exhausted facet windows, a values_query no value matched, unavailable facet values, or cached values served because their refresh failed.",
+                "type": "string"
+              },
+              "route": {
+                "description": "The route path described.",
+                "type": "string"
+              },
+              "unavailable_facets": {
+                "description": "Facet IDs whose value lists EIA did not return after retries, left out of facets. Each ID still filters eia_query_route — only its values are missing. Call eia_describe_route again to re-fetch these lists alone. Absent when every facet is in facets.",
+                "items": {
+                  "description": "Facet ID whose value list EIA did not return.",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "values_limit": {
+                "description": "Applied page size per facet when values_limit was specified.",
+                "type": "number"
+              },
+              "values_offset": {
+                "description": "Index of the first facet value returned, echoing the requested offset.",
+                "type": "number"
+              },
+              "values_query": {
+                "description": "The values_query each facet was narrowed by, as matched after trimming. Absent when no values_query was sent.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:744b2a3c9ba7ab5318a40064fa9cf0259a7c3fd1646b64e9eac18e37397dd65f"
+        },
+        {
+          "name": "eia_query_route",
+          "title": "Query EIA Route Data",
+          "description": "Fetches data from a leaf route with optional facet filters, date range, frequency, and column selection. Use eia_describe_route first to discover valid facet IDs, facet values, column IDs, and frequency codes. Data values are strings in the response (EIA API returns all numeric values as strings, e.g. \"9.13\"); cast to DOUBLE in SQL when arithmetic is needed. Returns a preview inline and stages nothing by default — one upstream request, whatever total says. Pass stage: true to also page past the preview and stage the accumulated set as a DataCanvas table, then pass the returned dataset name to eia_dataframe_describe for its column names and eia_dataframe_query for SQL. Every dataset a tenant stages lands in the same canvas, so tables from different routes cross-join by name with nothing to thread between calls.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "columns": {
+                "description": "Data column IDs to return (reduces payload). Empty strings are ignored. Defaults to all. IDs discoverable via eia_describe_route data_columns[].id. Every row also carries period and each facet ID whatever this lists, so naming those here is unnecessary and they are dropped from the request.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "end": {
+                "description": "Period end. Omit or pass \"\" for no upper bound. A coarse end can stop at its first period or extend later depending on the route. Use an explicit end such as \"2020-12\" for a full year at monthly frequency. At hourly a date-only end covers its whole day.",
+                "type": "string"
+              },
+              "filters": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "description": "Empty strings and empty lists are ignored. Spaces are literal values. Facet filters keyed by facet ID (e.g. { \"stateid\": \"TX\", \"sectorid\": [\"RES\", \"COM\"] }). Use the facets[].id values returned by eia_describe_route as keys here. Every value travels in the request URI, which EIA caps at about 8 KB — a few hundred values across all filters; split a longer list across calls.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "frequency": {
+                "description": "Aggregation frequency ID (e.g. \"monthly\", \"annual\"). Omit or pass \"\" for the route default. Valid IDs from eia_describe_route.",
+                "type": "string"
+              },
+              "length": {
+                "default": 25,
+                "description": "Rows per page. Default 25; a larger value returns at most 5,000 and says so. With stage: true, staging is not bounded by this — it pages past the page on its own.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Row offset into the matching set (default 0). An offset at or beyond total returns zero rows.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "route": {
+                "description": "Leaf route path (e.g. \"electricity/retail-sales\", \"steo\"). Discoverable via eia_browse_routes or eia_search_routes. Whitespace and slashes are normalized, then one complete leading v2 segment is removed: \"/v2/electricity/retail-sales/\" resolves to \"electricity/retail-sales\". A path naming an EIA endpoint is refused: pass the route before its data or facet segment (\"petroleum/pri/spt\", not \"petroleum/pri/spt/data\" or \"petroleum/pri/spt/facet/series\"), and give the ID of a seriesid/{id} path to eia_search_routes. Full URLs are not normalized.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "sort": {
+                "description": "Result ordering.",
+                "items": {
+                  "description": "A sort criterion.",
+                  "properties": {
+                    "column": {
+                      "description": "Column ID to sort by.",
+                      "type": "string"
+                    },
+                    "direction": {
+                      "description": "Sort direction.",
+                      "enum": ["asc", "desc"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["column", "direction"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "stage": {
+                "default": false,
+                "description": "Stage the matching rows as a DataCanvas table for SQL (default false). Off, the call makes one upstream request and returns the preview alone. On, the service pages past the preview up to the staging row cap this server sets and registers the accumulated rows, starting at offset, returning the handle in dataset — several extra upstream requests and seconds of latency on a large route, so turn it on when moving to analysis, not while exploring. Requires the server to have a canvas, which it does unless its operator turned it off; without one nothing is staged whatever this is set to.",
+                "type": "boolean"
+              },
+              "start": {
+                "description": "Omit or pass \"\" for no lower bound. Period start in the route date format (e.g. \"2020-01\" for monthly, \"2020\" for annual). Format from eia_describe_route. A coarse start begins at its first period (\"2020-Q4\" begins in October). At local-hourly every bound needs its hour and UTC offset (YYYY-MM-DDTHH±HH, e.g. \"2024-02-01T02-06\").",
+                "type": "string"
+              }
+            },
+            "required": ["route"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["appliedLength", "appliedOffset", "data", "date_format", "effectiveRoute", "frequency", "returnedCount", "returned_count", "route", "total", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "appliedColumns": {
+                "description": "Echo of the column projection as sent to EIA, when columns named at least one data column — period and facet IDs, which every row carries anyway, are not part of it.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "appliedEnd": {
+                "description": "Echo of the end period as applied, when an end was provided.",
+                "type": "string"
+              },
+              "appliedFilters": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ]
+                },
+                "description": "Facet filters applied to the query, when provided.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "appliedFrequency": {
+                "description": "Echo of the frequency as applied, when a frequency was provided.",
+                "type": "string"
+              },
+              "appliedLength": {
+                "description": "Rows per page applied to this call — length, after any clamp.",
+                "type": "number"
+              },
+              "appliedOffset": {
+                "description": "Row offset applied to the query — the cause when a page comes back empty.",
+                "type": "number"
+              },
+              "appliedSort": {
+                "description": "Echo of the result ordering as applied, when a sort was provided — the ordering that decided which rows a capped stage holds.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A sort criterion as applied.",
+                  "properties": {
+                    "column": {
+                      "description": "Column ID sorted by.",
+                      "type": "string"
+                    },
+                    "direction": {
+                      "description": "Sort direction.",
+                      "enum": ["asc", "desc"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["column", "direction"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "appliedStart": {
+                "description": "Echo of the start period as applied, when a start was provided.",
+                "type": "string"
+              },
+              "canvas_preview_note": {
+                "description": "Human-readable note, present whenever dataset is set or staging failed, and otherwise when total exceeds the inline rows. On a stage: true call it opens with the stage outcome: the staged row count and dataset name, naming eia_dataframe_describe for the staged column names (quoting one rename when staging renamed a column) and then eia_dataframe_query for SQL — or, when the canvas failed, that no dataframe was created (dataset is then absent), with the retry — from offset 0 past the first page — and, while rows remain, offset paging. Next, where in the matching set the staged rows sit whenever the stage does not start at row 1, and when staging stopped short of total (the staging row cap this server sets, the time limit of the call, or an upstream page that did not return) the offset to resume from; any count of staged rows with unfinished periods and no history marker, then the row range of the inline page (e.g. rows 21–30 of 55), whether it is the last page, and next_offset — and, after a registered stage, that the inline rows page with stage left off, since another stage: true call stages a new table. Where staging was not requested it names the row range of the inline page, says when it is the last page, and names stage: true and eia_dataframe_query as the way to get SQL access to the matching rows — with offset 0 past the first page, since a stage starts at offset — and offset paging while rows remain; where this server has no canvas, it says staging is unavailable on this deployment and, while rows remain, names offset paging instead.",
+                "type": "string"
+              },
+              "data": {
+                "description": "Inline rows: the length rows from offset, fewer only at the end of the matching set. All numeric values are strings per the EIA API (e.g. \"9.13\"). Cast to DOUBLE in SQL for arithmetic: CAST(value AS DOUBLE). Per-column units appear as {col}-units fields inline in each row. Keys are dynamic column IDs from the EIA route.",
+                "items": {
+                  "additionalProperties": {},
+                  "description": "A single data row with dynamic column keys.",
+                  "properties": {},
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "dataset": {
+                "description": "df_<id> handle for the staged rows — eia_dataframe_describe lists its column names; eia_dataframe_query runs SQL over it (SELECT … FROM df_<id>). Present only when a stage: true call registered a table on a deployment with a canvas configured; absent otherwise, since nothing was staged. Every dataset a tenant stages shares one canvas, so handles from different routes join directly.",
+                "type": "string"
+              },
+              "date_format": {
+                "description": "Period format for the returned data (e.g. \"YYYY-MM\").",
+                "type": "string"
+              },
+              "effectiveRoute": {
+                "description": "The route path that was queried.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. Staging that runs out of time ends early instead, keeping the rows already staged. `route_not_found`: Route does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `route_not_queryable`: Route is a category node with sub-routes, not a queryable leaf. `invalid_facet`: An unknown facet key was used in filters. `invalid_column`: An unknown data column ID was passed in columns. `invalid_frequency`: An unknown frequency code was passed. `invalid_sort`: A sort entry named a column the route does not sort by. `invalid_period`: start or end was not in a period format the route accepts; named a month outside 01–12 or an hour that is not two digits; named a day its month lacks or an hour 24–99 that rolls the bound into another period at the chosen frequency (any such day or hour at daily, hourly, and local-hourly, and any such day at weekly and four-week-average); or lacked its UTC offset at local-hourly frequency. `uri_too_long`: The request URI passed the EIA limit of about 8 KB (HTTP 414) — typically a filter list of several hundred values. `no_data`: EIA returned no rows and start appears to select a later period than end at the effective frequency under a first-period reading of coarse bounds. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT). `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) on the data request, the route metadata request, or the route-tree build. Other values are possible when a failure originates below the handler.",
+                        "examples": ["upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "route_not_queryable", "invalid_facet", "invalid_column", "invalid_frequency", "invalid_sort", "invalid_period", "uri_too_long", "no_data", "rate_limited", "upstream_unreachable"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "frequency": {
+                "description": "Frequency of the returned data.",
+                "type": "string"
+              },
+              "next_offset": {
+                "description": "Offset that continues right after the rows in data (offset + returned_count) — pass it as offset for the next page, with no gap or overlap. Present whenever rows remain past this page; absent on the last page.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "Composed guidance for empty results or an offset past total, unmatched filter values in complete cached vocabularies, coarse date bounds and inline rows without a history marker whose periods have not ended in UTC, a weekly or four-week-average bound whose hour past 23 EIA read as a later day past a period date, which moves the range by a week (or, with no rows, how EIA read it), and requested/effective length when clamped. Suggestions leave nonempty filters and date bounds unchanged.",
+                "type": "string"
+              },
+              "returnedCount": {
+                "description": "Rows in this response. When returnedCount < totalCount, continue at next_offset or stage the rest.",
+                "type": "number"
+              },
+              "returned_count": {
+                "description": "Number of rows in data. When returned_count < total, continue at next_offset or stage the rest for SQL.",
+                "type": "number"
+              },
+              "route": {
+                "description": "The canonical route path queried: whitespace/slashes normalized and one complete leading v2 segment removed. Reusable verbatim in a follow-up call.",
+                "type": "string"
+              },
+              "total": {
+                "description": "Total matching rows in the EIA dataset for this query (may exceed returned rows when pagination or spillover applies).",
+                "type": "number"
+              },
+              "totalCount": {
+                "description": "Total matching rows in the EIA dataset.",
+                "type": "number"
+              },
+              "truncation_warning": {
+                "description": "Upstream advisories forwarded verbatim from EIA's warnings[], joined with '; ' when more than one applies. These describe the inline page — EIA's \"incomplete return\" entry fires whenever the requested length is under total, at any size — not a 5,000-row ceiling on this response. Absent when the response already accounts for the gap the advisory names (the staged table reaches the last row, notice explains the empty page, or canvas_preview_note places the inline page against total because nothing was staged).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:cb7a08a7ef649861785e6c2c157698690a1ba6f4455e6e0888562b5d019fe48a"
+        },
+        {
+          "name": "eia_search_routes",
+          "title": "Search EIA Routes",
+          "description": "Fuzzy text search across route names, descriptions, category labels, and the names of the data columns a route publishes. Resolves natural-language queries like \"electricity retail sales by state\" or \"natural gas imports\" to matching route paths, and a measure named only by its column — \"nameplate capacity\", \"gross generation\" — to the route that publishes it. Comparison folds accents, quote and dash variants, repeated whitespace, and U.S. to US. Multi-term queries also match terms anywhere in a field, so combining a commodity, a metric, and a sector — \"electricity price residential\", \"coal generation industrial sector\" — reaches the route carrying that data even when no single entry reads like the whole phrase. A query spelling the end of a route path in words — \"retail sales\" for electricity/retail-sales — ranks that route first. STEO, SEDS, and Monthly Energy Review (total-energy) series names are indexed so queries like \"crude oil production forecast\", \"motor gasoline total consumption\", or \"primary energy consumption total\" also resolve — a series also by its ID, such as \"PATCPUSX\", \"MGTCB\", or \"TETCBUS\" — and so are facet values, so a fuel type or sector term like \"wind\" or \"anthracite coal\" resolves to the route that exposes it, with filter_hint carrying the filter to pass on. That includes the series and product names of the daily and weekly petroleum and natural-gas routes and the RTO balancing authorities, so benchmarks like \"Henry Hub\", \"WTI crude spot price\", \"Cushing\", or \"Electric Reliability Council of Texas\" resolve before any describe; a balancing authority also answers to its EIA code or its ISO/RTO acronym (\"ERCO\", \"ERCOT\", \"CAISO\", \"SPP\"). A legacy APIv1 series ID as the EIA website and Excel add-in write them — \"PET.RWTC.W\", \"ELEC.PRICE.TX-RES.M\" — is resolved through the EIA series lookup into one result with its route, filter_hint, frequency, and columns, ready for eia_query_route, without waiting on the index. Bare series keys like RWTC return all matching routes before fuzzy hits. When a three-part lookup fails, an indexed middle key supplies text results without inferring frequency or columns. Results include isLeaf so you know whether to browse further or query directly. Results with score > 0.72 are weak matches — try a more specific query or use eia_browse_routes to explore the taxonomy. The first call after server start waits 20-40s while the index warms, and at most 45s; later calls answer from the built index. Check indexComplete before reading anything into a short or empty result set.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "default": 10,
+                "description": "Maximum results to return. Default 10; a larger value returns at most 30 and says so. truncated says whether more matches exist.",
+                "minimum": 1,
+                "multipleOf": 1,
+                "type": "number"
+              },
+              "query": {
+                "description": "Free-text search terms to match against route names and descriptions, or a legacy APIv1 series ID (e.g. \"PET.RWTC.W\": three or more dot-separated segments ending in a frequency code A, Q, M, W, D, H, HL, or 4; any case). Leading and trailing whitespace is ignored, and only the first 256 characters are searched.",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["query"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["cap", "effectiveQuery", "indexComplete", "results", "shown", "totalIndexed", "truncated"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cap": {
+                "description": "Most results this call could return — limit, or 30 when limit was larger.",
+                "type": "number"
+              },
+              "effectiveQuery": {
+                "description": "Query as searched — the submitted text with surrounding whitespace trimmed, cut to its first 256 characters.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time while the first call after server start built the route tree. An index pass that times out does not fail the search; it is reported in indexGaps. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT) while building the route tree on the first call after server start. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) while building the route tree on the first call after server start. Other values are possible when a failure originates below the handler.",
+                        "examples": ["upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "rate_limited", "upstream_unreachable"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "indexComplete": {
+                "description": "True when this answer was ranked against the complete warm-time corpus. False means part of it is missing (see indexGaps) — results may be short, and a better match may exist that was never scored. Facet values folded in by eia_describe_route are additional and never count toward completeness. A resolved series ID is answered by EIA, not ranked, so it does not depend on this.",
+                "type": "boolean"
+              },
+              "indexGaps": {
+                "description": "Present only when indexComplete is false: route paths whose metadata could not be fetched (call eia_browse_routes on one to re-fetch it) and index passes that did not land (\"steo_series\", \"seds_series\", \"total_energy_series\", \"facet_values\"), which the next search retries.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Discloses requested/effective limits when clamped and says when only the start of the query was searched; names a resolved series ID (saying so when EIA reports no rows for it), or says the lookup of a query shaped like one found nothing or failed (the results are then the text search); and gives guidance when no routes matched or more matches exist.",
+                "type": "string"
+              },
+              "results": {
+                "description": "Ranked matches, best first.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A search result entry.",
+                  "properties": {
+                    "columns": {
+                      "description": "Data column IDs the series reads (e.g. [\"price\"]). Present only on a resolved series ID; pass as eia_query_route columns.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "description": {
+                      "description": "Route description.",
+                      "type": "string"
+                    },
+                    "filter_hint": {
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "Pre-built filter for eia_query_route when a specific facet value is required. Present on STEO and SEDS series results ({\"seriesId\": ...}), Monthly Energy Review series results ({\"msn\": \"TETCBUS\"} on total-energy), and facet-value results — fuel, sector, and RTO balancing-authority values (found by name, EIA code, or ISO/RTO acronym: \"ERCOT\" gives {\"respondent\": \"ERCO\"} on electricity/rto/region-data), and the series and product values of daily and weekly petroleum and natural-gas routes (e.g. {\"series\": \"RNGWHHD\"} on natural-gas/pri/fut) — and on a resolved series ID, where it holds every facet EIA maps the ID to, values as EIA writes them (e.g. {\"sectorid\": \"RES\", \"stateid\": \"TX\"}). Pass directly as filters (e.g. eia_query_route(route=\"seds\", filters=filter_hint)).",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "frequency": {
+                      "description": "Frequency ID the series is published at (e.g. \"weekly\", \"local-hourly\"). Present only on a resolved series ID; pass as eia_query_route frequency.",
+                      "type": "string"
+                    },
+                    "isLeaf": {
+                      "description": "True when the route is a queryable leaf; false when it has sub-routes to browse.",
+                      "type": "boolean"
+                    },
+                    "name": {
+                      "description": "Human-readable route name.",
+                      "type": "string"
+                    },
+                    "route": {
+                      "description": "Route path — usable directly in eia_describe_route or eia_query_route.",
+                      "type": "string"
+                    },
+                    "score": {
+                      "description": "Match score: 0 = exact, 1 = no match. Lower is better; above 0.72 the match is unreliable. On a multi-term query it is the better of the whole-phrase score and a per-term score that penalizes each query term the entry does not carry. A resolved series ID scores 0.",
+                      "type": "number"
+                    }
+                  },
+                  "required": ["description", "isLeaf", "name", "route", "score"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "shown": {
+                "description": "Number of results returned.",
+                "type": "number"
+              },
+              "totalIndexed": {
+                "description": "Total entries in the search index: routes, STEO, SEDS, and Monthly Energy Review series names, and the facet values indexed at warm time, plus the facet values of every route described since the server started — so the count grows with describe calls.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when more matches exist past the ones returned; false when these are all.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:0d37d57905ff46a97e9508cd215a31ffccd734481e33cbc73e3152e2adb64ee0"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "skill://eia-energy-guide/SKILL.md",
+          "name": "eia-energy-guide",
+          "description": "Gates for answering U.S. energy questions with the eia_* tools (EIA API v2) — per-route geography codes, total rows that sit beside their components, unit columns whose names vary by route, nulls and zeros, projections mixed with history, and SQL over staged tables. Use before ranking, summing, comparing, or joining EIA data across states, sectors, fuels, or routes.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:50cae2d52045d0e64ca874e915478846d945ffffb94026e68af272ae1fc3e2e0"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "skill://{+path}",
+          "name": "io.modelcontextprotocol/skills",
+          "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
+        }
+      ],
+      "digest": "sha256:279a38edb5af8ed90a1029aa1aa9b8bc9652c8ad4b409fd436907ccb9bbfb782"
+    }
+  }
+}

@@ -1,0 +1,636 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "cz.icoprosim/icoprosim": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://icoprosim.cz/api/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "icoprosim",
+        "title": "IČO, prosím",
+        "version": "0.1.0",
+        "websiteUrl": "https://icoprosim.cz/mcp"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "This is the MCP server of IČO, prosím. It checks Czech companies in two public registers: ARES (the company register) and the VAT register of the Ministry of Finance (unreliable payers and the bank accounts VAT payers publish).\n\ncheck_czech_companies checks up to 50 subjects at once, each by IČO (company ID) or DIČ (VAT ID) with an optional bank account, and gives each a verdict; lookup_czech_company returns the ARES record of one IČO, whether it is a VAT payer and its VAT register status, with no verdict; search_czech_companies_by_name finds subjects in ARES by name and returns up to 10 with their IČO; validate_czech_bank_account checks a Czech account number offline and builds its IBAN.\n\nEvery result reflects the registers at its checkedAt time. Verdicts: \"ok\": the registers raised nothing at checkedAt; this is not legal assurance; \"warning\": something to look at: ARES did not find the supplied IČO, the subject was not found or is not a VAT payer although a DIČ or account was given, the account number is invalid, or the DIČ given is a VAT group's and ARES does not say whether the IČO is in that group; \"problem\": an unreliable VAT payer, an unreliable person, an account the VAT payer has not published, a DIČ that does not belong to the IČO given, a ceased company, or input that is not a valid IČO or DIČ; \"unknown\": a register did not answer, so the row could not be fully checked; try again later.\n\nA row whose flags include \"source_unavailable\" was not fully checked, whatever its verdict. Rows returned as { input, locked: true } were not checked at all.\n\nWithout an API key the free tier allows 100 rows a day per calling IP address (shared by everyone calling from the same server) and resets at midnight UTC. Calls from Claude's and ChatGPT's own servers also share an extra pool of 2000 rows a day per assistant, used before the calling address's own free rows. With an API key each checked row costs one credit; invalid rows and rows no register answered cost nothing. A name search costs one credit or one free row, also when it finds nothing; it costs nothing when ARES does not answer or finds too many subjects to list.\n\nA web page on another website can check companies only with an API key; without one its calls are refused.",
+      "tools": [
+        {
+          "name": "check_czech_companies",
+          "title": "Check Czech companies",
+          "description": "Checks 1 to 50 Czech companies or sole traders in ARES (the company register) and the Ministry of Finance VAT register, and gives each a verdict: is it an unreliable VAT payer, has it ceased, does the DIČ (VAT ID) belong to the IČO (company ID), is the bank account published for it.\n\nUse it to screen suppliers or invoices, for any list, and whenever there is a DIČ or a bank account to verify. For just the name, address and VAT payer status of one IČO, use lookup_czech_company; to check only that an account number is well formed, use validate_czech_bank_account.\n\nTo find an IČO by company name, use search_czech_companies_by_name.\n\nVerdicts: \"ok\" = the registers raised nothing (not legal assurance); \"warning\" = look closer, for example a supplied IČO missing from ARES or an invalid account number; \"problem\" = for example an unreliable payer, an unpublished account, a ceased company or an invalid IČO; \"unknown\" = a register did not answer, try again later. A row flagged \"source_unavailable\" was not fully checked, whatever its verdict.\n\nWithout an API key 100 rows a day per IP address are free (calls from Claude and ChatGPT also share an extra pool); rows beyond that come back unchecked as { input, locked: true }. With a key each checked row costs one credit, and a call the balance cannot cover is refused whole. Repeated checks are charged again; invalid rows and rows no register answered are free. A quota limit above 100 in the result includes the shared pool and does not mean an API key or a paid plan.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "subjects": {
+                "description": "1 to 50 subjects, one company per item, each written like a spreadsheet row: an IČO (up to 8 digits), a DIČ (\"CZ\" and 8 to 10 digits) or both, optionally followed by a bank account (prefix-number/bank code, or a CZ IBAN). A company name alone is not enough.",
+                "examples": [
+                  ["00006947", "CZ00006947", "00006947 19-3328001/0710"]
+                ],
+                "items": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "maxItems": 50,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["subjects"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "credits": {
+                "additionalProperties": false,
+                "description": "With an API key: credits used and left.",
+                "properties": {
+                  "remaining": {
+                    "description": "Credits left on the account.",
+                    "type": "number"
+                  },
+                  "used": {
+                    "description": "Credits this call cost.",
+                    "type": "number"
+                  }
+                },
+                "required": ["remaining", "used"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Why rows were locked and how to get more.",
+                "type": "string"
+              },
+              "quota": {
+                "additionalProperties": false,
+                "description": "Without an API key: free rows left today.",
+                "properties": {
+                  "limit": {
+                    "description": "Free rows a day for this caller; above 100 it includes the assistant's shared pool.",
+                    "type": "number"
+                  },
+                  "remaining": {
+                    "description": "Free rows left today.",
+                    "type": "number"
+                  }
+                },
+                "required": ["limit", "remaining"],
+                "type": "object"
+              },
+              "results": {
+                "description": "One result per subject, in the order sent.",
+                "items": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "account": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "display": {
+                                  "description": "Its standard form, or the text as found when it is not valid.",
+                                  "type": "string"
+                                },
+                                "iban": {
+                                  "description": "Its IBAN; null when the account is not valid.",
+                                  "type": ["string", "null"]
+                                },
+                                "input": {
+                                  "description": "The account as found in the row.",
+                                  "type": "string"
+                                },
+                                "published": {
+                                  "description": "Whether the account is among those published for the subject.",
+                                  "enum": ["yes", "no", "unknown"],
+                                  "type": "string"
+                                }
+                              },
+                              "required": ["display", "iban", "input", "published"],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The account given in the row and whether the VAT payer has published it (\"unknown\" when the VAT register gave no list)."
+                        },
+                        "checkedAt": {
+                          "description": "When the registers were asked (ISO 8601).",
+                          "type": "string"
+                        },
+                        "company": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "address": {
+                                  "description": "The registered address.",
+                                  "type": "string"
+                                },
+                                "legalForm": {
+                                  "additionalProperties": false,
+                                  "description": "The legal form.",
+                                  "properties": {
+                                    "code": {
+                                      "description": "The ARES code of the legal form, for example \"121\".",
+                                      "type": "string"
+                                    },
+                                    "name": {
+                                      "description": "The Czech name of the legal form, for example \"Akciová společnost\"; null when the code is not known.",
+                                      "type": ["string", "null"]
+                                    }
+                                  },
+                                  "required": ["code", "name"],
+                                  "type": "object"
+                                },
+                                "name": {
+                                  "description": "The registered name.",
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "description": "Whether ARES shows the subject as active or ceased.",
+                                  "enum": ["active", "ceased", "unknown"],
+                                  "type": "string"
+                                },
+                                "updatedAt": {
+                                  "description": "The date ARES last updated the record; null when it gives none.",
+                                  "type": ["string", "null"]
+                                }
+                              },
+                              "required": ["address", "legalForm", "name", "status", "updatedAt"],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The ARES record; null when ARES does not know the subject, did not answer or was not asked."
+                        },
+                        "dic": {
+                          "description": "The DIČ given or found, with its \"CZ\" prefix; null when none is known.",
+                          "type": ["string", "null"]
+                        },
+                        "flags": {
+                          "description": "Findings: \"unreliable_payer\": the VAT register lists the subject as an unreliable VAT payer; \"unreliable_person\": the VAT register lists the subject as an unreliable person; \"account_not_published\": the given account is not among the accounts the VAT payer has published; \"dic_mismatch\": the DIČ given does not belong to the IČO given (a problem; a VAT group's DIČ is fine for a company ARES lists in that group, a problem for one outside it, and only a warning when ARES does not say); \"company_ceased\": ARES shows the company as ceased; \"ambiguous_ico\": one or more numbers next to the DIČ could be the IČO, ARES skipped; \"ico_not_found\": ARES did not find the supplied IČO although the VAT register found the supplied DIČ or CZ + the IČO; \"not_found\": no register that answered knows the subject; \"not_vat_payer\": the VAT register does not know the subject as a VAT payer, lists it only as an identified person, or ARES alone shows no VAT registration; \"source_unavailable\": a register did not answer, or the VAT register could not be asked because the DIČ is not known, so the row was not fully checked; \"invalid_ico\": the IČO fails its check digit; \"invalid_dic\": the DIČ is not valid; \"invalid_account\": the account number fails its check digits; \"other_account_not_checked\": only the displayed account was selected. Send the other account in a separate row; \"no_identifier\": the text holds no IČO or DIČ; \"empty\": the row is empty.",
+                          "items": {
+                            "enum": ["unreliable_payer", "unreliable_person", "account_not_published", "dic_mismatch", "company_ceased", "ambiguous_ico", "ico_not_found", "not_found", "not_vat_payer", "source_unavailable", "invalid_ico", "invalid_dic", "invalid_account", "other_account_not_checked", "no_identifier", "empty"],
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "ico": {
+                          "description": "The 8-digit IČO; null when the row holds no valid one and its DIČ names none.",
+                          "type": ["string", "null"]
+                        },
+                        "input": {
+                          "description": "The row as sent.",
+                          "type": "string"
+                        },
+                        "kind": {
+                          "description": "\"invalid\" when the row holds no valid IČO or DIČ; such a row was not checked.",
+                          "enum": ["company", "invalid"],
+                          "type": "string"
+                        },
+                        "sources": {
+                          "additionalProperties": false,
+                          "description": "What each register answered; \"unavailable\" means it gave no usable answer, \"skipped\" that it was not asked or its answer settles nothing.",
+                          "properties": {
+                            "ares": {
+                              "description": "The answer of ARES.",
+                              "enum": ["ok", "not_found", "unavailable", "skipped"],
+                              "type": "string"
+                            },
+                            "vat": {
+                              "description": "The answer of the VAT register.",
+                              "enum": ["ok", "not_found", "unavailable", "skipped"],
+                              "type": "string"
+                            }
+                          },
+                          "required": ["ares", "vat"],
+                          "type": "object"
+                        },
+                        "vat": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "generatedAt": {
+                                  "description": "When the VAT register produced its answer.",
+                                  "type": ["string", "null"]
+                                },
+                                "publishedAccounts": {
+                                  "description": "The bank accounts published for the subject in the VAT register.",
+                                  "items": {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "display": {
+                                        "description": "The account as published.",
+                                        "type": "string"
+                                      },
+                                      "iban": {
+                                        "description": "Its IBAN; null when the published text is not a valid Czech account.",
+                                        "type": ["string", "null"]
+                                      },
+                                      "publishedAt": {
+                                        "description": "The date it was published.",
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": ["display", "iban", "publishedAt"],
+                                    "type": "object"
+                                  },
+                                  "type": "array"
+                                },
+                                "status": {
+                                  "description": "\"registered\": listed in the VAT register (as a VAT payer, a VAT group or an identified person: see subjectType) and not marked unreliable at the time read. This is the register's record, not an assessment of the company.",
+                                  "enum": ["registered", "unreliable", "unreliable_person", "not_registered", "unknown"],
+                                  "type": "string"
+                                },
+                                "subjectType": {
+                                  "anyOf": [
+                                    {
+                                      "enum": ["payer", "identified_person", "vat_group", "unreliable_person"],
+                                      "type": "string"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "What the VAT register lists the subject as; an identified person is not a VAT payer. null when it is not listed or the register did not answer."
+                                },
+                                "taxOffice": {
+                                  "description": "The code of the subject's tax office; null when the VAT register gives none.",
+                                  "type": ["string", "null"]
+                                }
+                              },
+                              "required": ["generatedAt", "publishedAccounts", "status", "subjectType", "taxOffice"],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The VAT register answer: its record of the subject (see status), subject type, tax office and published accounts. \"unknown\" when it did not answer."
+                        },
+                        "verdict": {
+                          "description": "The summary of the flags: \"ok\": the registers raised nothing at checkedAt; this is not legal assurance; \"warning\": something to look at: ARES did not find the supplied IČO, the subject was not found or is not a VAT payer although a DIČ or account was given, the account number is invalid, or the DIČ given is a VAT group's and ARES does not say whether the IČO is in that group; \"problem\": an unreliable VAT payer, an unreliable person, an account the VAT payer has not published, a DIČ that does not belong to the IČO given, a ceased company, or input that is not a valid IČO or DIČ; \"unknown\": a register did not answer, so the row could not be fully checked; try again later.",
+                          "enum": ["ok", "warning", "problem", "unknown"],
+                          "type": "string"
+                        }
+                      },
+                      "required": ["account", "checkedAt", "company", "dic", "flags", "ico", "input", "kind", "sources", "vat", "verdict"],
+                      "type": "object"
+                    },
+                    {
+                      "additionalProperties": false,
+                      "description": "Not checked at all: the free quota ran out.",
+                      "properties": {
+                        "input": {
+                          "description": "The row as sent.",
+                          "type": "string"
+                        },
+                        "locked": {
+                          "const": true,
+                          "description": "Always true: this row was not checked.",
+                          "type": "boolean"
+                        }
+                      },
+                      "required": ["input", "locked"],
+                      "type": "object"
+                    }
+                  ]
+                },
+                "type": "array"
+              }
+            },
+            "required": ["results"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Check Czech companies"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:4a89e9116bf7e7d44667798172601f52a80438b98280b5a1c51bf4060d792467"
+        },
+        {
+          "name": "lookup_czech_company",
+          "title": "Look up a Czech company by IČO",
+          "description": "Looks up one Czech company or sole trader by IČO (company ID): its ARES record (name, legal form, address, active or ceased) and whether the VAT register lists it as a VAT payer.\n\nUse it to identify a company or fill in its details. It gives no verdict and no published bank accounts: to screen a supplier, check a DIČ (VAT ID) or a bank account, or check several companies, use check_czech_companies. To check only an account number, use validate_czech_bank_account.\n\nTo find an IČO by company name, use search_czech_companies_by_name.\n\nvatRegistered is true for a VAT payer or a VAT group, even one marked unreliable (see vatStatus), so it is not an assessment of the company; an identified person is listed in the register but is not a payer, so it is false.\n\nAn IČO that ARES does not know returns company: null, not an error. An invalid IČO, or no answer from ARES, is an error and costs nothing.\n\nAny other lookup, repeated ones included, costs one credit, or without an API key one of the 100 free rows a day per IP address. The answer reflects the registers at checkedAt and is not legal assurance.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "ico": {
+                "description": "One IČO: up to 8 digits, the last a check digit. Leading zeros may be left out.",
+                "examples": ["00006947"],
+                "maxLength": 200,
+                "type": "string"
+              }
+            },
+            "required": ["ico"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "checkedAt": {
+                "description": "When the registers were asked (ISO 8601).",
+                "type": "string"
+              },
+              "company": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "address": {
+                        "description": "The registered address.",
+                        "type": "string"
+                      },
+                      "legalForm": {
+                        "additionalProperties": false,
+                        "description": "The legal form.",
+                        "properties": {
+                          "code": {
+                            "description": "The ARES code of the legal form, for example \"121\".",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "The Czech name of the legal form, for example \"Akciová společnost\"; null when the code is not known.",
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": ["code", "name"],
+                        "type": "object"
+                      },
+                      "name": {
+                        "description": "The registered name.",
+                        "type": "string"
+                      },
+                      "status": {
+                        "description": "Whether ARES shows the subject as active or ceased.",
+                        "enum": ["active", "ceased", "unknown"],
+                        "type": "string"
+                      },
+                      "updatedAt": {
+                        "description": "The date ARES last updated the record; null when it gives none.",
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["address", "legalForm", "name", "status", "updatedAt"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The ARES record; null when ARES has no such subject."
+              },
+              "ico": {
+                "description": "The IČO looked up, with leading zeros.",
+                "type": "string"
+              },
+              "vatRegistered": {
+                "description": "true when the VAT register lists the subject as a VAT payer or a VAT group, unreliable or not; false when it does not know the subject or lists it as an identified person or an unreliable person; null when ARES has no such subject, or the VAT register was not asked, did not answer or said nothing about the subject.",
+                "type": ["boolean", "null"]
+              },
+              "vatStatus": {
+                "anyOf": [
+                  {
+                    "enum": ["registered", "unreliable", "unreliable_person", "not_registered", "unknown"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The VAT register's record at checkedAt, not an assessment of the company: \"registered\" = listed as a VAT payer, a VAT group or an identified person (the last has vatRegistered false) and not marked unreliable; \"unreliable\" = marked an unreliable VAT payer; \"unreliable_person\" = marked an unreliable person; \"not_registered\" = the register does not know the DIČ; \"unknown\" = the register did not answer. null when it was not asked or its answer says nothing about the subject."
+              }
+            },
+            "required": ["checkedAt", "company", "ico", "vatRegistered", "vatStatus"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Look up a Czech company by IČO"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:144de34f3327917ea405e6984a41bdc753f52621ef555ae1a17a91c9d1a3aec0"
+        },
+        {
+          "name": "search_czech_companies_by_name",
+          "title": "Search Czech companies by name",
+          "description": "Searches ARES (the Czech company register) by name and returns up to 10 matching companies, sole traders and other subjects: IČO (company ID), name, legal form, address and whether ARES shows them as active or ceased, with the total number of matches.\n\nUse it when you have a name and need the IČO. It does not read the VAT register and gives no verdict: with the IČO, use lookup_czech_company for VAT payer status, or check_czech_companies to screen a supplier or verify a DIČ (VAT ID) or a bank account. To check only an account number, use validate_czech_bank_account.\n\nA subject matches when ARES finds the words of the name in its name; case and diacritics do not matter. Exact names come first (the legal form at the end is ignored), then names that start with the one sent, then the rest. Only the first 100 matches ARES gives are ranked, so when total is over 100 an exact name can be missing: add words of the name or an address to narrow the search. Several subjects can have the same or a similar name, so compare the address.\n\nNo match is a normal result with total: 0. ARES can leave ceased subjects out of its search, so it does not show that a company never existed. Invalid input, no answer from ARES, or a name that fits too many subjects for ARES to list is an error and costs nothing.\n\nAny other search, repeated ones and ones with no match included, costs one credit, or without an API key one of the 100 free rows a day per IP address (calls from Claude and ChatGPT also share an extra pool, used first).",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "address": {
+                "description": "Optional: only subjects whose registered address contains these words, usually the municipality; a street or a postcode works too. 2 to 200 characters.",
+                "examples": ["Praha"],
+                "maxLength": 200,
+                "minLength": 2,
+                "type": "string"
+              },
+              "name": {
+                "description": "The name or a part of it made of whole words, 3 to 200 characters without the spaces around it. The legal form may be left out.",
+                "examples": ["Ministerstvo financí"],
+                "maxLength": 200,
+                "minLength": 3,
+                "type": "string"
+              }
+            },
+            "required": ["name"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "checkedAt": {
+                "description": "When ARES was asked (ISO 8601).",
+                "type": "string"
+              },
+              "companies": {
+                "description": "At most 10 matches: exact names first, then names that start with the one sent, then the rest.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "address": {
+                      "description": "The registered address.",
+                      "type": "string"
+                    },
+                    "ico": {
+                      "description": "The 8-digit IČO.",
+                      "type": "string"
+                    },
+                    "legalForm": {
+                      "additionalProperties": false,
+                      "description": "The legal form.",
+                      "properties": {
+                        "code": {
+                          "description": "The ARES code of the legal form, for example \"121\".",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "The Czech name of the legal form, for example \"Akciová společnost\"; null when the code is not known.",
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": ["code", "name"],
+                      "type": "object"
+                    },
+                    "name": {
+                      "description": "The registered name.",
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "Whether ARES shows the subject as active or ceased.",
+                      "enum": ["active", "ceased", "unknown"],
+                      "type": "string"
+                    },
+                    "updatedAt": {
+                      "description": "The date ARES last updated the record; null when it gives none.",
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["address", "ico", "legalForm", "name", "status", "updatedAt"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "total": {
+                "description": "How many subjects ARES found; more than the list holds when the search is broad.",
+                "type": "number"
+              }
+            },
+            "required": ["checkedAt", "companies", "total"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true,
+            "title": "Search Czech companies by name"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:49c6fd898d06994e70429470669bad4dd8067e3d65f7d949945c03eeab8d4e31"
+        },
+        {
+          "name": "validate_czech_bank_account",
+          "title": "Validate a Czech bank account number",
+          "description": "Validates one Czech bank account number by its check digits and converts it to its standard form and IBAN.\n\nUse it to catch typos or to get the IBAN. It does not show that the account exists or who owns it: to check whether a company has published the account in the VAT register, send the account with the company's IČO or DIČ to check_czech_companies. For company details, use lookup_czech_company; to find a company by name, use search_czech_companies_by_name.\n\nIt works offline and is free: no API key, credits or free rows are used. An invalid number is a normal result with valid: false, and the text of the answer says which part fails.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "account": {
+                "description": "One Czech account: an optional prefix of up to 6 digits and a dash, a number of 2 to 10 digits, a slash and the 4-digit bank code; or a Czech IBAN (\"CZ\" and 22 digits). Spaces are ignored.",
+                "examples": ["19-3328001/0710", "71504011/0100"],
+                "maxLength": 200,
+                "type": "string"
+              }
+            },
+            "required": ["account"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "bankCode": {
+                "description": "The 4-digit bank code; null when the account is not valid.",
+                "type": ["string", "null"]
+              },
+              "display": {
+                "description": "The standard form, or the input as sent when it is not valid.",
+                "type": "string"
+              },
+              "iban": {
+                "description": "The IBAN, without spaces; null when the account is not valid.",
+                "type": ["string", "null"]
+              },
+              "valid": {
+                "description": "Whether the format and the check digits are right.",
+                "type": "boolean"
+              },
+              "warnings": {
+                "description": "Things worth a look that do not make the account invalid, for example a bank code missing from the built-in list of bank codes.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["bankCode", "display", "iban", "valid", "warnings"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Validate a Czech bank account number"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:e27c78bc5de0ed1d814ad2017386323469fb2a23c4324d62588eb5191af0b987"
+        }
+      ],
+      "digest": "sha256:f77ba9c5cecda080d782fe3c3d0255cf126b3c6ab3bcff0bc54a87c6bf04e8b4"
+    }
+  }
+}

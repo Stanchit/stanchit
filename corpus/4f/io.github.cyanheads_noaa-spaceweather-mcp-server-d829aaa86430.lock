@@ -1,0 +1,2215 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.cyanheads/noaa-spaceweather-mcp-server": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://noaa-spaceweather.caseyjhand.com/mcp"
+      },
+      "protocol": {
+        "era": "modern",
+        "version": "2026-07-28",
+        "supportedVersions": ["2026-07-28"]
+      },
+      "serverInfo": {
+        "name": "noaa-spaceweather-mcp-server",
+        "title": "noaa-spaceweather-mcp-server",
+        "version": "0.7.0",
+        "description": "Query NOAA SWPC storm scales, Kp index, aurora forecasts, solar wind, solar activity, HF absorption, and alerts via MCP. STDIO or Streamable HTTP."
+      },
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {
+            "directoryRead": true
+          }
+        },
+        "logging": {},
+        "prompts": {
+          "listChanged": true
+        },
+        "resources": {
+          "listChanged": true,
+          "subscribe": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "NOAA Space Weather Prediction Center data server — all feeds are public and keyless.\n- Start with noaa_spaceweather_get_conditions for a quick status snapshot. Check notices for stale readings and gaps.\n- Use noaa_spaceweather_get_aurora_forecast with coordinates for \"can I see the aurora?\" queries.\n- Use noaa_spaceweather_get_solar_wind for Bz monitoring (southward Bz drives storms).\n- Use noaa_spaceweather_get_hf_absorption for D-RAP absorption at a point. Check valid time and warnings before interpreting the frequency.\n- Use noaa_spaceweather_get_alerts for active SWPC watches/warnings.\n- The noaa-spaceweather-guide skill (skill://noaa-spaceweather-guide/SKILL.md) carries the gates for aurora timing in local time, geomagnetic latitude, Kp lag, radio-blackout checks, and reading alert products.\nFeeds update frequently (solar wind ~1 min, aurora ~5 min, Kp 3-hour intervals).",
+      "tools": [
+        {
+          "name": "noaa_spaceweather_get_alerts",
+          "title": "Get Space Weather Alerts",
+          "description": "Active SWPC alerts, watches, and warnings with product type, NOAA scale and level, issue time, serial number, validity window, threshold crossing, daily Watch predictions and full text. Covers geomagnetic storms, radio blackouts, and radiation storms. With active_only=false, also returns informational summaries, expired notices, and cancellations. max_age_hours controls how far back to look for candidates (default 48 h) — under active_only=true it does not cut off a product whose validity end is still in the future, and under active_only=false it is a literal age cutoff. The SWPC feed holds roughly the last 30 days of products.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "active_only": {
+                "default": true,
+                "description": "When true (default), return only in-force Warnings, Watches, and Alerts. Excluded: Summaries and unrecognized products; products whose validity end has passed; cancellation notices; products a later cancellation names by serial; all but the newest record carrying the \"THIS SUPERSEDES ANY/ALL PRIOR WATCHES IN EFFECT\" line; and Alerts and Warnings replaced by an explicitly linked continuation or extension. Counts per reason ride in the exclusions enrichment field. Set false to return every product in the window, cancellations included (flagged by the cancelled field).",
+                "type": "boolean"
+              },
+              "max_age_hours": {
+                "default": 48,
+                "description": "How far back to look for products, in hours (default 48). The SWPC feed holds roughly the last 30 days of products, so this bounds the candidate set rather than declaring what is current. Under active_only=true a product whose validity end is still in the future is returned even when its issue time falls outside this window — a multi-day Watch would otherwise disappear while a day it forecasts a storm for is still running. Under active_only=false it is literal and cuts at exactly the requested age.",
+                "maximum": 720,
+                "minimum": 1,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["activeOnly", "alerts", "fetchedAt", "totalCount"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "activeOnly": {
+                "description": "Echo of active_only: true for the in-force set, false for every product in the window.",
+                "type": "boolean"
+              },
+              "alerts": {
+                "description": "Matching SWPC products.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One SWPC product.",
+                  "properties": {
+                    "cancelled": {
+                      "description": "True only on the cancellation notice. active_only=true drops both notice and target.",
+                      "type": "boolean"
+                    },
+                    "issueDatetime": {
+                      "description": "ISO 8601 issue time.",
+                      "type": "string"
+                    },
+                    "level": {
+                      "description": "NOAA level 0–5. 0 means unstated, not zero severity.",
+                      "type": "number"
+                    },
+                    "message": {
+                      "description": "Full plain-text message.",
+                      "type": "string"
+                    },
+                    "messageCode": {
+                      "description": "Full message code from the body, e.g. \"WARK04\".",
+                      "type": "string"
+                    },
+                    "noaaScale": {
+                      "description": "NOAA scale stated in the body, e.g. \"G1\"; null when none.",
+                      "type": ["string", "null"]
+                    },
+                    "phenomenon": {
+                      "description": "Phenomenon from the scale letter, e.g. \"Geomagnetic\".",
+                      "type": "string"
+                    },
+                    "predictedDays": {
+                      "description": "Watch days in bulletin order. Unresolved dates omitted.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "Daily forecast.",
+                        "properties": {
+                          "date": {
+                            "description": "UTC day.",
+                            "format": "date",
+                            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                            "type": "string"
+                          },
+                          "level": {
+                            "anyOf": [
+                              {
+                                "enum": ["G1", "G2", "G3", "G4", "G5", "None"],
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "None means quiet, null means unreadable."
+                          }
+                        },
+                        "required": ["date", "level"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "productId": {
+                      "description": "Short SWPC product ID, e.g. \"K04W\".",
+                      "type": "string"
+                    },
+                    "productType": {
+                      "description": "Product type, from the code prefix.",
+                      "enum": ["Warning", "Watch", "Alert", "Summary", "Other"],
+                      "type": "string"
+                    },
+                    "serialNumber": {
+                      "description": "SWPC serial, e.g. \"1125\", or null. Cancel, Extension and Continuation links use it within messageCode. Reissues can reuse it.",
+                      "type": ["string", "null"]
+                    },
+                    "thresholdReachedAt": {
+                      "anyOf": [
+                        {
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Threshold crossing in UTC, null without a valid Threshold Reached line."
+                    },
+                    "validFrom": {
+                      "description": "Stated ISO 8601 UTC start or null.",
+                      "type": ["string", "null"]
+                    },
+                    "validTo": {
+                      "description": "ISO 8601 UTC end. Label wins, then last Watch storm day or K-index Alert synoptic end, else null.",
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["cancelled", "issueDatetime", "level", "message", "messageCode", "noaaScale", "phenomenon", "predictedDays", "productId", "productType", "serialNumber", "thresholdReachedAt", "validFrom", "validTo"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "appliedCutoff": {
+                "description": "ISO 8601 UTC start of the applied window. Present only under active_only=true.",
+                "type": "string"
+              },
+              "appliedWindowHours": {
+                "description": "max_age_hours as applied. Present only under active_only=true.",
+                "type": "number"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `feed_unavailable`: SWPC feed returns a 5xx other than 501 or a 429, times out, or answers with a body that is not parseable JSON. Retried for up to 45 seconds in total before failing. `feed_moved`: Permanent SWPC 4xx (e.g. 404, 410, 401, 403), 501, redirect the client cannot follow, or malformed required JSON product (wrong shape or no usable rows in a nonempty array). Fails in one attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["feed_unavailable", "feed_moved"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "exclusions": {
+                "additionalProperties": false,
+                "description": "Records active_only=true left out, each counted under its first reason in field order; with totalCount they sum to the feed total. Present only under active_only=true, when something was excluded.",
+                "properties": {
+                  "agedOut": {
+                    "description": "Issued before the window, no validity end ahead.",
+                    "type": "number"
+                  },
+                  "cancellationRecord": {
+                    "description": "Cancellation notices.",
+                    "type": "number"
+                  },
+                  "cancelledBySerial": {
+                    "description": "Named by a later cancellation.",
+                    "type": "number"
+                  },
+                  "continued": {
+                    "description": "Replaced by an explicitly linked later continuation (Alert) or extension (Warning).",
+                    "type": "number"
+                  },
+                  "productType": {
+                    "description": "Summaries and unrecognized products.",
+                    "type": "number"
+                  },
+                  "superseded": {
+                    "description": "Replaced by a newer superseding Watch.",
+                    "type": "number"
+                  },
+                  "validityElapsed": {
+                    "description": "Validity end already passed.",
+                    "type": "number"
+                  }
+                },
+                "required": ["agedOut", "cancellationRecord", "cancelledBySerial", "continued", "productType", "superseded", "validityElapsed"],
+                "type": "object"
+              },
+              "fetchedAt": {
+                "description": "ISO 8601 fetch time.",
+                "type": "string"
+              },
+              "notice": {
+                "description": "Set when no products were returned.",
+                "type": "string"
+              },
+              "totalCount": {
+                "description": "Records in alerts.",
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:9f67a9392a20a1313c57c3042ca2a7639633b0cae05daae0c834e4481f751761"
+        },
+        {
+          "name": "noaa_spaceweather_get_aurora_forecast",
+          "title": "Get Aurora Forecast",
+          "description": "OVATION model aurora forecast for the next ~30–90 min: global grid of aurora probability percentages by latitude/longitude (1° resolution). With optional coordinates, returns the local aurora probability at the nearest grid point, the geomagnetic latitude those coordinates convert to, the minimum Kp and G level needed for aurora at that geomagnetic latitude, the sun’s elevation there at the forecast time (aurora is not visible in daylight), the strongest aurora within 1000 km poleward (visible low on the horizon when bright), and a plain-language go/no-go verdict. Without coordinates, returns only global metadata. Data updates every ~5 minutes. Supply coordinates as geographic (WGS84); aurora bands are geomagnetic, and the tool converts between them.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "latitude": {
+                "description": "Geographic latitude in degrees (−90 to 90). Provide with longitude for a local aurora probability lookup.",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "longitude": {
+                "description": "Geographic longitude in degrees (−180 to 180). Provide with latitude for a local aurora probability lookup.",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["forecastTime", "gridPointCount", "localLookup", "observationTime", "topAuroraPercent", "topAuroraRegion"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `feed_unavailable`: SWPC feed returns a 5xx other than 501 or a 429, times out, or answers with a body that is not parseable JSON. Retried for up to 45 seconds in total before failing. `feed_moved`: Permanent SWPC 4xx (e.g. 404, 410, 401, 403), 501, redirect the client cannot follow, or malformed required JSON product (wrong shape or no usable rows in a nonempty array). This includes an unusable OVATION grid or a local lookup without a valid Forecast Time. Fails in one attempt. `invalid_coordinates`: One coordinate provided without the other. Other values are possible when a failure originates below the handler.",
+                        "examples": ["feed_unavailable", "feed_moved", "invalid_coordinates"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "forecastTime": {
+                "description": "OVATION valid time (ISO 8601, UTC if offset omitted).",
+                "type": "string"
+              },
+              "gridPointCount": {
+                "description": "OVATION grid point count.",
+                "type": "number"
+              },
+              "localLookup": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "auroraPercent": {
+                        "description": "Aurora probability at the nearest grid point (0–100%).",
+                        "type": "number"
+                      },
+                      "darkness": {
+                        "description": "Sky state from sunElevationDeg: day ≥ 0°, civil_twilight ≥ −6°, nautical_twilight ≥ −12°, dark below.",
+                        "enum": ["day", "civil_twilight", "nautical_twilight", "dark"],
+                        "type": "string"
+                      },
+                      "geomagneticLatitude": {
+                        "description": "Geomagnetic latitude of the request, in degrees (up to ±9.2° from geographic); minKpRequired and the verdict use it.",
+                        "type": "number"
+                      },
+                      "gridLatitude": {
+                        "description": "Nearest grid latitude, in degrees.",
+                        "type": "number"
+                      },
+                      "gridLongitude": {
+                        "description": "Nearest grid longitude, in degrees.",
+                        "type": "number"
+                      },
+                      "horizonDistanceKm": {
+                        "description": "Distance in km to the horizonMaxPercent cell; null when it is null.",
+                        "type": ["number", "null"]
+                      },
+                      "horizonMaxLatitude": {
+                        "description": "Grid latitude of horizonMaxPercent, in degrees (nearest on a tie); null when it is null.",
+                        "type": ["number", "null"]
+                      },
+                      "horizonMaxPercent": {
+                        "description": "Highest aurora probability (0–100%) poleward of gridLatitude within ±2° longitude and 1000 km; null when no cell qualifies (gridLatitude ±90).",
+                        "type": ["number", "null"]
+                      },
+                      "minGScale": {
+                        "description": "G level for minKpRequired (1–5); 0 in the quiet-time oval; null below 40° geomagnetic, beyond the typical G5 band.",
+                        "type": ["number", "null"]
+                      },
+                      "minKpRequired": {
+                        "description": "Minimum Kp for aurora here: 4.67, 5.67, 6.67, 7.67, or 9; 0 in the quiet-time oval (above 65°). Also 9 beyond the typical G5 band (minGScale null).",
+                        "type": "number"
+                      },
+                      "requestedLatitude": {
+                        "description": "Requested geographic latitude, in degrees.",
+                        "type": "number"
+                      },
+                      "requestedLongitude": {
+                        "description": "Requested geographic longitude, in degrees.",
+                        "type": "number"
+                      },
+                      "sunElevationDeg": {
+                        "description": "Solar elevation here at forecastTime, in degrees to 0.1° (no refraction); negative below the horizon.",
+                        "type": "number"
+                      },
+                      "verdict": {
+                        "description": "Visibility advice (\"Not visible — daylight\" by day) or the expired forecast time after 30 min of grace.",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["auroraPercent", "darkness", "geomagneticLatitude", "gridLatitude", "gridLongitude", "horizonDistanceKm", "horizonMaxLatitude", "horizonMaxPercent", "minGScale", "minKpRequired", "requestedLatitude", "requestedLongitude", "sunElevationDeg", "verdict"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Coordinate lookup; null when no coordinates were given."
+              },
+              "notice": {
+                "description": "Unknown valid time or over 30 min past it.",
+                "type": "string"
+              },
+              "observationTime": {
+                "description": "ISO 8601 OVATION observation time.",
+                "type": "string"
+              },
+              "topAuroraPercent": {
+                "description": "Highest aurora probability on the globe (0–100%).",
+                "type": "number"
+              },
+              "topAuroraRegion": {
+                "description": "Location of the highest grid point, e.g. \"67°N, 20°W\"; \"Unknown\" when every cell is 0%.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:cd044d80af361e80fdee2840687640471bb7c87f2b1df196aab2b17aee300a18"
+        },
+        {
+          "name": "noaa_spaceweather_get_conditions",
+          "title": "Get Space Weather Conditions",
+          "description": "NOAA R/S/G storm-scale snapshot: latest observations, rolling 24-hour observed maxima, and the 3-day forecast. Includes latest 3-hour Kp, provisional 1-minute estimated Kp, G-scale equivalent, aurora-visibility latitude, and a plain-language summary. Request the optional SWPC Forecast Discussion for context. For details, use noaa_spaceweather_get_solar_wind, noaa_spaceweather_get_aurora_forecast, or noaa_spaceweather_get_alerts.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "include_discussion": {
+                "default": false,
+                "description": "Also fetch SWPC's forecaster-written Forecast Discussion, which explains why the forecast looks the way it does (CME versus coronal-hole stream, expected arrival). Costs one extra upstream request.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["auroraLatitude", "currentGScale", "currentKp", "currentKpTimeTag", "discussion", "estimatedGScale", "estimatedKp", "estimatedKpTimeTag", "forecast", "kpUnavailableBins", "observedAt", "summary", "today", "yesterday"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "auroraLatitude": {
+                "description": "Aurora guidance for currentKp, e.g. \"Aurora possible to ~55° geomagnetic latitude\".",
+                "type": ["string", "null"]
+              },
+              "currentGScale": {
+                "description": "G level (0–5) for currentKp.",
+                "type": ["number", "null"]
+              },
+              "currentKp": {
+                "description": "Latest observed planetary K-index (0–9); null when no bin has a value.",
+                "type": ["number", "null"]
+              },
+              "currentKpTimeTag": {
+                "description": "Start (ISO 8601 UTC) of the 3-hour bin currentKp is from.",
+                "type": ["string", "null"]
+              },
+              "discussion": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "SWPC forecaster's narrative behind the scales.",
+                    "properties": {
+                      "issued": {
+                        "description": "ISO 8601 UTC issue time from the \":Issued:\" line; null when absent.",
+                        "type": ["string", "null"]
+                      },
+                      "sections": {
+                        "description": "Topic sections, in product order.",
+                        "items": {
+                          "additionalProperties": false,
+                          "description": "One topic section.",
+                          "properties": {
+                            "forecast": {
+                              "description": "Next-3-day forecast text; null when the section has none.",
+                              "type": ["string", "null"]
+                            },
+                            "summary": {
+                              "description": "Past-24 h summary text; null when the section has none.",
+                              "type": ["string", "null"]
+                            },
+                            "topic": {
+                              "description": "Section heading, e.g. \"Solar Activity\".",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["forecast", "summary", "topic"],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": ["issued", "sections"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "SWPC Forecast Discussion; null unless include_discussion is true."
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `feed_unavailable`: SWPC feed returns a 5xx other than 501 or a 429, times out, or answers with a body that is not parseable JSON. Retried for up to 45 seconds in total before failing. `feed_moved`: Permanent SWPC 4xx (e.g. 404, 410, 401, 403), 501, redirect the client cannot follow, or malformed required JSON product (wrong shape or no usable rows in a nonempty array). The scales product can also lack period \"0\" or a required scale, or the forecast discussion can lack a topic section. Fails in one attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["feed_unavailable", "feed_moved"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "estimatedGScale": {
+                "description": "G level (0–5) for estimatedKp; null with estimatedKp.",
+                "type": ["number", "null"]
+              },
+              "estimatedKp": {
+                "description": "Provisional 1-min Kp (0–9); official is 3-hour currentKp, distinct from forecast \"estimated\" 3-hour projection; null when unavailable.",
+                "type": ["number", "null"]
+              },
+              "estimatedKpTimeTag": {
+                "description": "ISO 8601 UTC time of estimatedKp; null with estimatedKp.",
+                "type": ["string", "null"]
+              },
+              "forecast": {
+                "description": "3-day outlook from the observation date, oldest first.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One forecast day.",
+                  "properties": {
+                    "G": {
+                      "additionalProperties": false,
+                      "description": "Forecast G level, or all null fields when unissued.",
+                      "properties": {
+                        "label": {
+                          "description": "Label, e.g. \"G2\", or null when SWPC issued no level.",
+                          "type": ["string", "null"]
+                        },
+                        "scale": {
+                          "description": "Whole-number level 0–5, or null when unissued.",
+                          "type": ["number", "null"]
+                        },
+                        "text": {
+                          "description": "Descriptor, or null when SWPC issued no level.",
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": ["label", "scale", "text"],
+                      "type": "object"
+                    },
+                    "R": {
+                      "additionalProperties": false,
+                      "description": "R outlook: a level, probabilities, or neither.",
+                      "properties": {
+                        "label": {
+                          "description": "Label, e.g. \"R1\"; null when no level was issued.",
+                          "type": ["string", "null"]
+                        },
+                        "majorProbPercent": {
+                          "description": "Chance (%) of an R3+ blackout this day; null when none issued.",
+                          "type": ["number", "null"]
+                        },
+                        "minorProbPercent": {
+                          "description": "Chance (%) of an R1–R2 blackout this day; null when none issued.",
+                          "type": ["number", "null"]
+                        },
+                        "scale": {
+                          "description": "R level 0–5; null when SWPC issued a probability or no usable level.",
+                          "type": ["number", "null"]
+                        },
+                        "text": {
+                          "description": "R descriptor; null when no level was issued.",
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": ["label", "majorProbPercent", "minorProbPercent", "scale", "text"],
+                      "type": "object"
+                    },
+                    "S": {
+                      "additionalProperties": false,
+                      "description": "S outlook: a level, a probability, or neither.",
+                      "properties": {
+                        "label": {
+                          "description": "Label, e.g. \"S1\"; null when no level was issued.",
+                          "type": ["string", "null"]
+                        },
+                        "probPercent": {
+                          "description": "Chance (%) of an S1+ radiation storm this day; null when none issued.",
+                          "type": ["number", "null"]
+                        },
+                        "scale": {
+                          "description": "S level 0–5; null when SWPC issued a probability or no usable level.",
+                          "type": ["number", "null"]
+                        },
+                        "text": {
+                          "description": "S descriptor; null when no level was issued.",
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": ["label", "probPercent", "scale", "text"],
+                      "type": "object"
+                    },
+                    "date": {
+                      "description": "Forecast date, e.g. \"2026-06-04\".",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["G", "R", "S", "date"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "kpUnavailableBins": {
+                "description": "Observed time tags with no Kp value, oldest first.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Old or undated scales, or empty or unavailable 1-min Kp.",
+                "type": "string"
+              },
+              "observedAt": {
+                "description": "Latest scales timestamp (ISO 8601 UTC if available).",
+                "type": "string"
+              },
+              "summary": {
+                "description": "Historical if the scales are over an hour old or undated.",
+                "type": "string"
+              },
+              "today": {
+                "additionalProperties": false,
+                "description": "Latest observed R/S/G levels.",
+                "properties": {
+                  "G": {
+                    "additionalProperties": false,
+                    "description": "Latest observed G level, or all null fields when unissued.",
+                    "properties": {
+                      "label": {
+                        "description": "Label, e.g. \"G2\", or null when SWPC issued no level.",
+                        "type": ["string", "null"]
+                      },
+                      "scale": {
+                        "description": "Whole-number level 0–5, or null when unissued.",
+                        "type": ["number", "null"]
+                      },
+                      "text": {
+                        "description": "Descriptor, or null when SWPC issued no level.",
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["label", "scale", "text"],
+                    "type": "object"
+                  },
+                  "R": {
+                    "additionalProperties": false,
+                    "description": "Latest observed R level, or all null fields when unissued.",
+                    "properties": {
+                      "label": {
+                        "description": "Label, e.g. \"G2\", or null when SWPC issued no level.",
+                        "type": ["string", "null"]
+                      },
+                      "scale": {
+                        "description": "Whole-number level 0–5, or null when unissued.",
+                        "type": ["number", "null"]
+                      },
+                      "text": {
+                        "description": "Descriptor, or null when SWPC issued no level.",
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["label", "scale", "text"],
+                    "type": "object"
+                  },
+                  "S": {
+                    "additionalProperties": false,
+                    "description": "Latest observed S level, or all null fields when unissued.",
+                    "properties": {
+                      "label": {
+                        "description": "Label, e.g. \"G2\", or null when SWPC issued no level.",
+                        "type": ["string", "null"]
+                      },
+                      "scale": {
+                        "description": "Whole-number level 0–5, or null when unissued.",
+                        "type": ["number", "null"]
+                      },
+                      "text": {
+                        "description": "Descriptor, or null when SWPC issued no level.",
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["label", "scale", "text"],
+                    "type": "object"
+                  }
+                },
+                "required": ["G", "R", "S"],
+                "type": "object"
+              },
+              "yesterday": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "G": {
+                        "additionalProperties": false,
+                        "description": "Maximum G level.",
+                        "properties": {
+                          "label": {
+                            "description": "Label, e.g. \"G2\", or null when SWPC issued no level.",
+                            "type": ["string", "null"]
+                          },
+                          "scale": {
+                            "description": "Whole-number level 0–5, or null when unissued.",
+                            "type": ["number", "null"]
+                          },
+                          "text": {
+                            "description": "Descriptor, or null when SWPC issued no level.",
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": ["label", "scale", "text"],
+                        "type": "object"
+                      },
+                      "R": {
+                        "additionalProperties": false,
+                        "description": "Maximum R level.",
+                        "properties": {
+                          "label": {
+                            "description": "Label, e.g. \"G2\", or null when SWPC issued no level.",
+                            "type": ["string", "null"]
+                          },
+                          "scale": {
+                            "description": "Whole-number level 0–5, or null when unissued.",
+                            "type": ["number", "null"]
+                          },
+                          "text": {
+                            "description": "Descriptor, or null when SWPC issued no level.",
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": ["label", "scale", "text"],
+                        "type": "object"
+                      },
+                      "S": {
+                        "additionalProperties": false,
+                        "description": "Maximum S level.",
+                        "properties": {
+                          "label": {
+                            "description": "Label, e.g. \"G2\", or null when SWPC issued no level.",
+                            "type": ["string", "null"]
+                          },
+                          "scale": {
+                            "description": "Whole-number level 0–5, or null when unissued.",
+                            "type": ["number", "null"]
+                          },
+                          "text": {
+                            "description": "Descriptor, or null when SWPC issued no level.",
+                            "type": ["string", "null"]
+                          }
+                        },
+                        "required": ["label", "scale", "text"],
+                        "type": "object"
+                      },
+                      "date": {
+                        "description": "SWPC date stamp, e.g. \"2026-06-03\".",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["G", "R", "S", "date"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "R/S/G rolling 24-hour observed maxima with their SWPC date stamp. Null when absent or no level was issued."
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7fb4baaa57e54ae26349787236bcb5eb8b1d736f8fb0f5fd540225b7ce5348ae"
+        },
+        {
+          "name": "noaa_spaceweather_get_hf_absorption",
+          "title": "Get HF Absorption",
+          "description": "Look up the highest frequency affected by 1 dB of D-region absorption at one geographic point. SWPC’s global D-RAP model estimates vertical absorption at the nearest grid cell, not along a whole radio path. 0 MHz means no affected frequency is shown there at 1 dB. Check the valid time and any data warnings.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "latitude": {
+                "description": "Geographic latitude in degrees north (−90 to 90).",
+                "maximum": 90,
+                "minimum": -90,
+                "type": "number"
+              },
+              "longitude": {
+                "description": "Geographic longitude in degrees east (−180 to 180).",
+                "maximum": 180,
+                "minimum": -180,
+                "type": "number"
+              }
+            },
+            "required": ["latitude", "longitude"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["frequencyMHz", "gridLatitude", "gridLongitude", "protonMessage", "protonWarning", "recoveryTime", "requestedLatitude", "requestedLongitude", "validTime", "xrayMessage", "xrayWarning"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `feed_unavailable`: Transient SWPC HTTP or network failure, timeout or HTML response after retries within 45 seconds. `feed_moved`: Permanent HTTP failure, unfollowable redirect or invalid D-RAP time or grid. Fails in one attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["feed_unavailable", "feed_moved"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "frequencyMHz": {
+                "description": "Highest frequency at 1 dB (MHz).",
+                "type": "number"
+              },
+              "gridLatitude": {
+                "description": "Nearest row (°N).",
+                "type": "number"
+              },
+              "gridLongitude": {
+                "description": "Nearest column (°E).",
+                "type": "number"
+              },
+              "notice": {
+                "description": "D-RAP warnings, if any.",
+                "type": "string"
+              },
+              "protonMessage": {
+                "description": "Proton message or null.",
+                "type": ["string", "null"]
+              },
+              "protonWarning": {
+                "description": "Proton warning or null.",
+                "type": ["string", "null"]
+              },
+              "recoveryTime": {
+                "description": "SWPC recovery estimate or null.",
+                "type": ["string", "null"]
+              },
+              "requestedLatitude": {
+                "description": "Input latitude (°).",
+                "type": "number"
+              },
+              "requestedLongitude": {
+                "description": "Input longitude (°).",
+                "type": "number"
+              },
+              "validTime": {
+                "description": "Product time (UTC).",
+                "type": "string"
+              },
+              "xrayMessage": {
+                "description": "X-ray message or null.",
+                "type": ["string", "null"]
+              },
+              "xrayWarning": {
+                "description": "X-ray warning or null.",
+                "type": ["string", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f6a0fa400490bde2ffbdff994d2769a41ca7863fce00f889be1e1b38321dff40"
+        },
+        {
+          "name": "noaa_spaceweather_get_kp_index",
+          "title": "Get Kp Index",
+          "description": "Planetary K-index (0–9 geomagnetic activity scale) — observed 3-hour values (up to 30 days) with NOAA G-scale equivalents and aurora-latitude guidance, provisional 1-minute estimated Kp, the 3-day Kp forecast series, and an optional weekly 27-day daily outlook. Kp is the primary driver of aurora visibility and geomagnetic storm severity. SWPC reports Kp in thirds and starts each G level at that level’s \"minus\" value: Kp 4.67 (5−) is G1, Kp 6.67 (7−) is G3 (aurora to ~50° geomagnetic), Kp 8.67 (9−) is still G4, and only Kp 9 is G5 extreme. Use noaa_spaceweather_get_conditions for a combined snapshot including storm scales; use this tool when you need the Kp time series, forecast detail, or 27-day outlook.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "include_outlook": {
+                "default": false,
+                "description": "Include SWPC weekly 27-day daily Kp/Ap/F10.7 outlook (default false). Costs one extra request.",
+                "type": "boolean"
+              },
+              "window_days": {
+                "default": 1,
+                "description": "Observed Kp lookback (1–30 days, default 1). Windows over 7 days add SWPC daily geomagnetic indices, which may miss part of the first day.",
+                "maximum": 30,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["auroraLatitude", "currentGScale", "currentKp", "currentKpTimeTag", "estimatedGScale", "estimatedKp", "estimatedKpTimeTag", "forecast", "forecastUnavailableBins", "kpUnavailableBins", "observed", "observedCount", "outlook"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "auroraLatitude": {
+                "description": "Aurora guidance for currentKp.",
+                "type": ["string", "null"]
+              },
+              "currentGScale": {
+                "description": "G level (0–5) for currentKp.",
+                "type": ["number", "null"]
+              },
+              "currentKp": {
+                "description": "Latest observed Kp in the window; null when none has a value.",
+                "type": ["number", "null"]
+              },
+              "currentKpTimeTag": {
+                "description": "Start (ISO 8601 UTC) of the 3-hour bin currentKp is from.",
+                "type": ["string", "null"]
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `feed_unavailable`: SWPC feed returns a 5xx other than 501 or a 429, times out, or answers with an HTML error page or unparseable JSON. Retried for up to 45 seconds in total before failing. `feed_moved`: Permanent SWPC 4xx (e.g. 404, 410, 401, 403), 501, redirect the client cannot follow, or malformed required JSON product (wrong shape or no usable rows in a nonempty array). The 27-day outlook can also lack valid forecast rows. Fails in one attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["feed_unavailable", "feed_moved"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "estimatedGScale": {
+                "description": "G level (0–5) for estimatedKp; null with estimatedKp.",
+                "type": ["number", "null"]
+              },
+              "estimatedKp": {
+                "description": "Provisional 1-min Kp (0–9); official is 3-hour currentKp, distinct from forecast \"estimated\" 3-hour projection; null when unavailable.",
+                "type": ["number", "null"]
+              },
+              "estimatedKpTimeTag": {
+                "description": "ISO 8601 UTC time of estimatedKp; null with estimatedKp.",
+                "type": ["string", "null"]
+              },
+              "forecast": {
+                "description": "Kp forecast series: estimated and predicted entries, no observed history.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One Kp forecast interval.",
+                  "properties": {
+                    "gLabel": {
+                      "description": "G label, e.g. \"G3\".",
+                      "type": "string"
+                    },
+                    "gScale": {
+                      "description": "G level (0–5) derived from kp; matches noaaScale when stated.",
+                      "type": "number"
+                    },
+                    "kp": {
+                      "description": "Forecast Kp value (0–9).",
+                      "type": "number"
+                    },
+                    "noaaScale": {
+                      "description": "NOAA scale the feed states, e.g. \"G1\"; null when none.",
+                      "type": ["string", "null"]
+                    },
+                    "observed": {
+                      "description": "\"estimated\" (near-real-time model) or \"predicted\".",
+                      "type": "string"
+                    },
+                    "timeTag": {
+                      "description": "ISO 8601 forecast interval time tag.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["gLabel", "gScale", "kp", "noaaScale", "observed", "timeTag"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "forecastUnavailableBins": {
+                "description": "Forecast time tags with no Kp value, oldest first.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "kpUnavailableBins": {
+                "description": "Observed time tags in the window with no Kp value, oldest first.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Missing 3-hour starts (one completed bin allowed for lag) or unavailable 1-min Kp or daily indices.",
+                "type": "string"
+              },
+              "observed": {
+                "description": "Observed Kp in the window, oldest first.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One observed 3-hour Kp interval.",
+                  "properties": {
+                    "auroraLatitude": {
+                      "description": "Aurora guidance for this Kp, in geomagnetic latitude.",
+                      "type": "string"
+                    },
+                    "gLabel": {
+                      "description": "G label, e.g. \"G3\".",
+                      "type": "string"
+                    },
+                    "gScale": {
+                      "description": "G level (0–5) for this Kp; G1 starts at 4.67, G5 at 9.",
+                      "type": "number"
+                    },
+                    "kp": {
+                      "description": "Kp value (0–9).",
+                      "type": "number"
+                    },
+                    "source": {
+                      "description": "Feed source for this bin.",
+                      "enum": ["noaa-planetary-k-index", "daily-geomagnetic-indices"],
+                      "type": "string"
+                    },
+                    "timeTag": {
+                      "description": "ISO 8601 3-hour interval time tag.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["auroraLatitude", "gLabel", "gScale", "kp", "source", "timeTag"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "observedCount": {
+                "description": "Entries in observed.",
+                "type": "number"
+              },
+              "outlook": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Weekly 27-day daily outlook.",
+                    "properties": {
+                      "days": {
+                        "description": "Daily outlook rows, in product order.",
+                        "items": {
+                          "additionalProperties": false,
+                          "description": "One day of the 27-day outlook.",
+                          "properties": {
+                            "apIndex": {
+                              "description": "Predicted planetary A index.",
+                              "type": "number"
+                            },
+                            "date": {
+                              "description": "UTC date, e.g. \"2026-12-07\".",
+                              "type": "string"
+                            },
+                            "f107Sfu": {
+                              "description": "Predicted 10.7 cm radio flux (sfu).",
+                              "type": "number"
+                            },
+                            "gScale": {
+                              "description": "G level (0–5) for largestKp.",
+                              "type": "number"
+                            },
+                            "largestKp": {
+                              "description": "Predicted daily largest whole-number Kp (0–9).",
+                              "type": "number"
+                            }
+                          },
+                          "required": ["apIndex", "date", "f107Sfu", "gScale", "largestKp"],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
+                      "issued": {
+                        "description": "ISO 8601 UTC issue time from \":Issued:\"; null when absent.",
+                        "type": ["string", "null"]
+                      }
+                    },
+                    "required": ["days", "issued"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Weekly 27-day daily outlook; null unless include_outlook is true."
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:603f75c678d7f18b88da16909761ac5a7011e094d6a1f125cf0e2e2191f7d102"
+        },
+        {
+          "name": "noaa_spaceweather_get_solar_activity",
+          "title": "Get Solar Activity",
+          "description": "Track HF radio blackouts (X-ray, R-scale), radiation storms (protons, S-scale) and satellite deep-dielectric charging (≥2 MeV electrons). Returns discrete flares from the past week with peak class and R level, recent GOES X-ray flux with class (A/B/C/M/X) and magnitude, daily F10.7 cm radio flux, 3-day C/M/X and proton probabilities, and SWPC's 24-hour polar cap absorption forecast (PCAF, exact issue time unknown). Active regions include per-region probabilities and SWPC's C/M/X flare counts for that UTC day. Set include_source_region to tag individual flares, including B-class, with the region SWPC's edited events credit. GOES integral flux includes ≥10 MeV protons with NOAA S level and ≥2 MeV electrons against the 1,000 pfu ALTEF3 charging threshold. Pass electron_hours for peak and duration at or above that threshold.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "electron_hours": {
+                "description": "Lookback hours (1–168) for electronWindow (peak ≥2 MeV flux, minutes ≥1000 pfu, coverage and internal gaps). Omit for latestElectron alone from the 1-day feed.",
+                "maximum": 168,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "flare_hours": {
+                "default": 24,
+                "description": "How far back to report discrete flare events, in hours before now, filtered on each flare’s onset time (1–168, default 24). The feed keeps a rolling 7 days, so 168 returns everything it carries. When the window comes back empty, the response names the newest flare the feed holds.",
+                "maximum": 168,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "include_regions": {
+                "default": true,
+                "description": "Include active solar region details (default true). Set false to skip region data and reduce response size.",
+                "type": "boolean"
+              },
+              "include_source_region": {
+                "default": false,
+                "description": "Tag each flare event with the NOAA region SWPC's edited events credit it to (default false). Adds one ~550 KB feed read; when that feed fails, the tags are omitted and a notice says why.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["activeRegions", "f107", "fetchedAt", "latestElectron", "latestProton", "latestXray", "polarCapAbsorption", "probabilities", "recentFlares", "recentXray", "sScale", "sScaleText"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "activeRegions": {
+                "description": "Active regions; empty when include_regions=false or none are active.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One active solar region.",
+                  "properties": {
+                    "areaMillionths": {
+                      "description": "Sunspot area (millionths of hemisphere), null if spotless.",
+                      "type": ["number", "null"]
+                    },
+                    "cFlareCount": {
+                      "description": "SWPC C-class flares here on observedDate.",
+                      "type": "number"
+                    },
+                    "cFlareProbability": {
+                      "description": "Next UTC day C-class flare chance (%), null if absent.",
+                      "type": ["number", "null"]
+                    },
+                    "firstObserved": {
+                      "description": "First SWPC record (ISO 8601 UTC).",
+                      "type": "string"
+                    },
+                    "latitude": {
+                      "description": "Heliographic latitude, e.g. \"N17\".",
+                      "type": "string"
+                    },
+                    "location": {
+                      "description": "Heliographic location, e.g. \"N17E47\".",
+                      "type": "string"
+                    },
+                    "mFlareCount": {
+                      "description": "SWPC M-class flares here on observedDate.",
+                      "type": "number"
+                    },
+                    "mFlareProbability": {
+                      "description": "Next UTC day M-class flare chance (%), null if absent.",
+                      "type": ["number", "null"]
+                    },
+                    "magClass": {
+                      "description": "Magnetic class (e.g. B), empty if spotless.",
+                      "type": "string"
+                    },
+                    "numberSpots": {
+                      "description": "Sunspots, 0 if spotless.",
+                      "type": "number"
+                    },
+                    "observedDate": {
+                      "description": "UTC date of flare counts. Probabilities cover the following day.",
+                      "type": "string"
+                    },
+                    "protonProbability": {
+                      "description": "Next UTC day proton event chance (%), null if absent.",
+                      "type": ["number", "null"]
+                    },
+                    "region": {
+                      "description": "NOAA active region number.",
+                      "type": "number"
+                    },
+                    "spotClass": {
+                      "description": "Sunspot class (e.g. Dsi), empty if spotless (plage).",
+                      "type": "string"
+                    },
+                    "xFlareCount": {
+                      "description": "SWPC X-class flares here on observedDate.",
+                      "type": "number"
+                    },
+                    "xFlareProbability": {
+                      "description": "Next UTC day X-class flare chance (%), null if absent.",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["areaMillionths", "cFlareCount", "cFlareProbability", "firstObserved", "latitude", "location", "mFlareCount", "mFlareProbability", "magClass", "numberSpots", "observedDate", "protonProbability", "region", "spotClass", "xFlareCount", "xFlareProbability"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "electronWindow": {
+                "additionalProperties": false,
+                "description": "≥2 MeV window summary; omitted without electron_hours.",
+                "properties": {
+                  "firstAbove1000": {
+                    "description": "First ISO 8601 UTC time ≥1000 pfu; null if none.",
+                    "type": ["string", "null"]
+                  },
+                  "firstReading": {
+                    "description": "First UTC reading, null if none.",
+                    "type": ["string", "null"]
+                  },
+                  "gapMinutes": {
+                    "description": "Minutes missing between first and last readings.",
+                    "type": "number"
+                  },
+                  "lastAbove1000": {
+                    "description": "Last ISO 8601 UTC time ≥1000 pfu; null if none.",
+                    "type": ["string", "null"]
+                  },
+                  "lastReading": {
+                    "description": "Last UTC reading, null if none.",
+                    "type": ["string", "null"]
+                  },
+                  "maxPfu": {
+                    "description": "Peak pfu truncated to tenths, null if none.",
+                    "type": ["number", "null"]
+                  },
+                  "maxTime": {
+                    "description": "ISO 8601 UTC peak time; null if no readings.",
+                    "type": ["string", "null"]
+                  },
+                  "minutesAbove1000": {
+                    "description": "Minutes ≥1000 pfu (raw, 5 per slot).",
+                    "type": "number"
+                  },
+                  "observedMinutes": {
+                    "description": "Minutes observed (5 per distinct slot).",
+                    "type": "number"
+                  }
+                },
+                "required": ["firstAbove1000", "firstReading", "gapMinutes", "lastAbove1000", "lastReading", "maxPfu", "maxTime", "minutesAbove1000", "observedMinutes"],
+                "type": "object"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `feed_unavailable`: SWPC feed returns a 5xx other than 501 or a 429, times out, or answers with a body that is not parseable JSON. Retried for up to 45 seconds in total before failing. `feed_moved`: Permanent SWPC 4xx (e.g. 404, 410, 401, 403), 501, redirect the client cannot follow, or malformed required JSON product (wrong shape or no usable rows in a nonempty array). This includes a non-array GOES electron product. Fails in one attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["feed_unavailable", "feed_moved"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "f107": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "Daily F10.7 reading.",
+                    "properties": {
+                      "fluxSfu": {
+                        "description": "10.7 cm (2800 MHz) solar radio flux, in sfu.",
+                        "type": "number"
+                      },
+                      "ninetyDayMeanSfu": {
+                        "description": "90-day mean flux (sfu), null if absent.",
+                        "type": ["number", "null"]
+                      },
+                      "observedTime": {
+                        "description": "ISO 8601 UTC observation time; can be ~24 h old.",
+                        "type": "string"
+                      },
+                      "reportingSchedule": {
+                        "description": "Penticton report: \"Morning\", \"Noon\", or \"Afternoon\".",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["fluxSfu", "ninetyDayMeanSfu", "observedTime", "reportingSchedule"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "SWPC daily F10.7 (latest Noon report), null if absent."
+              },
+              "fetchedAt": {
+                "description": "ISO 8601 fetch time.",
+                "type": "string"
+              },
+              "latestElectron": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "One GOES electron reading.",
+                    "properties": {
+                      "alertThresholdPfu": {
+                        "description": "SWPC ALTEF3 threshold in pfu (1000).",
+                        "type": "number"
+                      },
+                      "energy": {
+                        "description": "Energy channel, e.g. \">=2 MeV\".",
+                        "type": "string"
+                      },
+                      "fluxPfu": {
+                        "description": "≥2 MeV flux (pfu), truncated to tenths.",
+                        "type": "number"
+                      },
+                      "satellite": {
+                        "description": "GOES satellite number.",
+                        "type": "number"
+                      },
+                      "timeTag": {
+                        "description": "ISO 8601 UTC time.",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["alertThresholdPfu", "energy", "fluxPfu", "satellite", "timeTag"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Latest ≥2 MeV electron reading, null if none."
+              },
+              "latestProton": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "One GOES proton flux reading.",
+                    "properties": {
+                      "energy": {
+                        "description": "Energy channel, e.g. \">=10 MeV\".",
+                        "type": "string"
+                      },
+                      "fluxPfu": {
+                        "description": "≥10 MeV integral proton flux (pfu), truncated to 3 significant digits.",
+                        "type": "number"
+                      },
+                      "sScale": {
+                        "description": "S level (0–5) for this flux.",
+                        "type": "number"
+                      },
+                      "timeTag": {
+                        "description": "ISO 8601 measurement time.",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["energy", "fluxPfu", "sScale", "timeTag"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Latest measured ≥10 MeV proton flux, null if none."
+              },
+              "latestXray": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "One GOES X-ray reading.",
+                    "properties": {
+                      "flareClass": {
+                        "description": "Flare class (A/B/C/M/X).",
+                        "type": "string"
+                      },
+                      "flareClassFull": {
+                        "description": "Class and magnitude, e.g. \"B2.5\". Null below A1 (1e-8 W/m²), including ≤0.",
+                        "type": ["string", "null"]
+                      },
+                      "fluxWm2": {
+                        "description": "0.1–0.8 nm flux truncated to 2 digits, e.g. \"1.4e-6 W/m²\".",
+                        "type": "string"
+                      },
+                      "fluxWm2Value": {
+                        "description": "Raw flux in W/m².",
+                        "type": "number"
+                      },
+                      "satellite": {
+                        "description": "GOES satellite number.",
+                        "type": "number"
+                      },
+                      "timeTag": {
+                        "description": "ISO 8601 measurement time.",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["flareClass", "flareClassFull", "fluxWm2", "fluxWm2Value", "satellite", "timeTag"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Newest X-ray reading with a flux; null when none."
+              },
+              "notice": {
+                "description": "Set when no flare began in the flare_hours window (names the newest flare in the feed, or says it has none), or when source regions were requested but unavailable.",
+                "type": "string"
+              },
+              "polarCapAbsorption": {
+                "description": "Same row’s 24-hour polar cap absorption forecast (PCAF), issue time unknown. Null if absent.",
+                "type": ["string", "null"]
+              },
+              "probabilities": {
+                "description": "3 days after the latest archive date before today UTC, empty if none.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Flare probabilities for one day.",
+                  "properties": {
+                    "cClass1Day": {
+                      "description": "Deprecated alias of cClassProbability.",
+                      "type": ["number", "null"]
+                    },
+                    "cClassProbability": {
+                      "description": "Daily C-class flare chance (%), null if absent.",
+                      "type": ["number", "null"]
+                    },
+                    "date": {
+                      "description": "Forecast date.",
+                      "type": "string"
+                    },
+                    "mClass1Day": {
+                      "description": "Deprecated alias of mClassProbability.",
+                      "type": ["number", "null"]
+                    },
+                    "mClassProbability": {
+                      "description": "Daily M-class flare chance (%), null if absent.",
+                      "type": ["number", "null"]
+                    },
+                    "protonEventProbability": {
+                      "description": "Daily ≥10 MeV proton event chance (%), null if absent.",
+                      "type": ["number", "null"]
+                    },
+                    "protons1Day": {
+                      "description": "Deprecated alias of protonEventProbability.",
+                      "type": ["number", "null"]
+                    },
+                    "xClass1Day": {
+                      "description": "Deprecated alias of xClassProbability.",
+                      "type": ["number", "null"]
+                    },
+                    "xClassProbability": {
+                      "description": "Daily X-class flare chance (%), null if absent.",
+                      "type": ["number", "null"]
+                    }
+                  },
+                  "required": ["cClass1Day", "cClassProbability", "date", "mClass1Day", "mClassProbability", "protonEventProbability", "protons1Day", "xClass1Day", "xClassProbability"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "recentFlares": {
+                "description": "Onsets within flare_hours, oldest first, empty if none.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One GOES X-ray flare event.",
+                  "properties": {
+                    "beginClass": {
+                      "description": "Class at onset, e.g. \"B4.2\".",
+                      "type": "string"
+                    },
+                    "beginTime": {
+                      "description": "ISO 8601 UTC onset time.",
+                      "type": "string"
+                    },
+                    "endClass": {
+                      "description": "Class at decay; null while in progress.",
+                      "type": ["string", "null"]
+                    },
+                    "endTime": {
+                      "description": "ISO 8601 UTC decay time; null while in progress.",
+                      "type": ["string", "null"]
+                    },
+                    "maxClass": {
+                      "description": "SWPC peak class (e.g. M5.2), null if unrecorded.",
+                      "type": ["string", "null"]
+                    },
+                    "maxTime": {
+                      "description": "ISO 8601 UTC peak, null if unrecorded.",
+                      "type": ["string", "null"]
+                    },
+                    "peakFluxWm2": {
+                      "description": "Peak 0.1–0.8 nm flux (W/m²), null if unrecorded.",
+                      "type": ["number", "null"]
+                    },
+                    "rScale": {
+                      "description": "Peak flux R level (0–5), 0 below R1, null without peak.",
+                      "type": ["number", "null"]
+                    },
+                    "satellite": {
+                      "description": "GOES satellite number.",
+                      "type": "number"
+                    },
+                    "sourceRegion": {
+                      "description": "SWPC credit (activeRegions[].region), null unless sourceRegionStatus is \"assigned\".",
+                      "type": ["number", "null"]
+                    },
+                    "sourceRegionStatus": {
+                      "description": "With include_source_region only. \"unassigned\" means edited without credit (SWPC may add it later, especially for recent flares). \"not_yet_edited\" means no record yet (hours of lag).",
+                      "enum": ["assigned", "unassigned", "not_yet_edited"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["beginClass", "beginTime", "endClass", "endTime", "maxClass", "maxTime", "peakFluxWm2", "rScale", "satellite"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "recentXray": {
+                "description": "X-ray readings from the past hour, oldest first.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One GOES X-ray reading.",
+                  "properties": {
+                    "flareClass": {
+                      "description": "Flare class (A/B/C/M/X).",
+                      "type": "string"
+                    },
+                    "flareClassFull": {
+                      "description": "Class and magnitude, e.g. \"B2.5\". Null below A1 (1e-8 W/m²), including ≤0.",
+                      "type": ["string", "null"]
+                    },
+                    "fluxWm2": {
+                      "description": "0.1–0.8 nm flux truncated to 2 digits, e.g. \"1.4e-6 W/m²\".",
+                      "type": "string"
+                    },
+                    "fluxWm2Value": {
+                      "description": "Raw flux in W/m².",
+                      "type": "number"
+                    },
+                    "satellite": {
+                      "description": "GOES satellite number.",
+                      "type": "number"
+                    },
+                    "timeTag": {
+                      "description": "ISO 8601 measurement time.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["flareClass", "flareClassFull", "fluxWm2", "fluxWm2Value", "satellite", "timeTag"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "sScale": {
+                "description": "Current S level (0–5) from latestProton; null without it.",
+                "type": ["number", "null"]
+              },
+              "sScaleText": {
+                "description": "S level descriptor, e.g. \"S2 moderate radiation storm\"; null with sScale.",
+                "type": ["string", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7cc7707880ed6c53ae473733bcde0682a274fff45b18f93561aaedc1ac58010a"
+        },
+        {
+          "name": "noaa_spaceweather_get_solar_wind",
+          "title": "Get Solar Wind",
+          "description": "Real-time solar wind measurements from the active spacecraft at L1: proton speed (km/s), density (n/cm³), temperature (K), and the critical Bz component (southward Bz = negative = storm driver). Returns the recent plasma and magnetic field time series within the requested window, oldest first, each record tagged with the reporting spacecraft and bounded to 200 records per series unless resolution is set to \"full\" — or omitted entirely under \"summary\", which keeps the latest readings, Bz status, and window extremes (peak speed, density, and Bt; most southward Bz; minutes of southward Bz) for \"what is Bz doing now\" questions. Bz < −10 nT for sustained periods is a primary geomagnetic storm trigger — use alongside noaa_spaceweather_get_kp_index to see whether elevated solar wind has translated into a geomagnetic storm.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "resolution": {
+                "default": "reduced",
+                "description": "\"summary\" leaves both arrays empty (~2 KB). \"reduced\" (default) keeps series of ≤200 records intact, including a typical 3-hour window. Longer series return ≤200 real records: fastest speed (plasma) or most southward Bz (mag) per record-count bucket, plus the newest record last. \"full\" returns all records (~1,400 per series over 24 hours, ~540 KB). All modes use the full window for coverage, latestPlasma, latestMag, bzStatus, bzMinInWindow, maxima and Bz minute counts.",
+                "enum": ["summary", "reduced", "full"],
+                "type": "string"
+              },
+              "window_hours": {
+                "default": 3,
+                "description": "Lookback in hours (1–168, default 3). The feed spans ~24 hours at 1-minute cadence. Larger windows use all available history, still capped at 200 records per series by default. For empty windows check feedStalenessHours and latestFeedPlasmaTime/latestFeedMagTime.",
+                "maximum": 168,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["btMaxInWindow", "bzMinInWindow", "bzMinTimeTag", "bzMinutesInWindow", "bzSouthMinutesInWindow", "bzStatus", "densityMaxInWindow", "feedStalenessHours", "latestFeedMagTime", "latestFeedPlasmaTime", "latestMag", "latestPlasma", "mag", "magCount", "magWindowStart", "plasma", "plasmaCount", "plasmaWindowStart", "speedMaxInWindow", "speedMaxTimeTag"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "btMaxInWindow": {
+                "description": "Full-window peak Bt (nT), null if absent.",
+                "type": ["number", "null"]
+              },
+              "bzMinInWindow": {
+                "description": "Full-window minimum Bz (nT), null if absent.",
+                "type": ["number", "null"]
+              },
+              "bzMinTimeTag": {
+                "description": "ISO 8601 time of bzMinInWindow; null when it is null.",
+                "type": ["string", "null"]
+              },
+              "bzMinutesInWindow": {
+                "description": "One-minute records with measured Bz in the full window, including zero.",
+                "type": "number"
+              },
+              "bzSouthMinutesInWindow": {
+                "description": "Full-window minutes with Bz < 0, excluding gaps. Zero if none.",
+                "type": "number"
+              },
+              "bzStatus": {
+                "description": "Bz status from latestMag, e.g. \"Southward Bz -14 nT — storm-driving conditions.\"; \"Bz data unavailable.\" without a reading.",
+                "type": "string"
+              },
+              "densityMaxInWindow": {
+                "description": "Full-window peak protons/cm³, null if absent.",
+                "type": ["number", "null"]
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `feed_unavailable`: SWPC feed returns a 5xx other than 501 or a 429, times out, or answers with a body that is not parseable JSON. Retried for up to 45 seconds in total before failing. `feed_moved`: Permanent SWPC 4xx (e.g. 404, 410, 401, 403), 501, redirect the client cannot follow, or malformed required JSON product (wrong shape or no usable rows in a nonempty array). Fails in one attempt. Other values are possible when a failure originates below the handler.",
+                        "examples": ["feed_unavailable", "feed_moved"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "feedStalenessHours": {
+                "description": "Hours from the newest record in either feed to now; null when both are empty.",
+                "type": ["number", "null"]
+              },
+              "latestFeedMagTime": {
+                "description": "Latest mag time in entire feed (ISO 8601), null if absent.",
+                "type": ["string", "null"]
+              },
+              "latestFeedPlasmaTime": {
+                "description": "Latest plasma time in entire feed (ISO 8601), null if absent.",
+                "type": ["string", "null"]
+              },
+              "latestMag": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "One L1 magnetic field record.",
+                    "properties": {
+                      "bt": {
+                        "description": "Total field (nT), null if missing.",
+                        "type": ["number", "null"]
+                      },
+                      "bxGsm": {
+                        "description": "GSM Bx (nT), null if missing.",
+                        "type": ["number", "null"]
+                      },
+                      "byGsm": {
+                        "description": "GSM By (nT), null if missing.",
+                        "type": ["number", "null"]
+                      },
+                      "bzGsm": {
+                        "description": "GSM Bz (nT), null if missing. Negative (southward) drives storms.",
+                        "type": ["number", "null"]
+                      },
+                      "source": {
+                        "description": "Reporting spacecraft, e.g. \"SOLAR1\".",
+                        "type": "string"
+                      },
+                      "timeTag": {
+                        "description": "ISO 8601 measurement time.",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["bt", "bxGsm", "byGsm", "bzGsm", "source", "timeTag"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last mag record in window, null if empty."
+              },
+              "latestPlasma": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "description": "One L1 plasma record.",
+                    "properties": {
+                      "densityPerCm3": {
+                        "description": "Protons/cm³, null if missing.",
+                        "type": ["number", "null"]
+                      },
+                      "source": {
+                        "description": "Reporting spacecraft, e.g. \"SOLAR1\".",
+                        "type": "string"
+                      },
+                      "speedKmS": {
+                        "description": "Wind speed (km/s), null if missing.",
+                        "type": ["number", "null"]
+                      },
+                      "temperatureK": {
+                        "description": "Proton temperature (K), null if missing.",
+                        "type": ["number", "null"]
+                      },
+                      "timeTag": {
+                        "description": "ISO 8601 measurement time.",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["densityPerCm3", "source", "speedKmS", "temperatureK", "timeTag"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last plasma record in window, null if empty."
+              },
+              "mag": {
+                "description": "Mag, oldest first. Reduced: ≤200 records (bucket Bz minima plus latestMag last). Empty in summary.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One L1 magnetic field record.",
+                  "properties": {
+                    "bt": {
+                      "description": "Total field (nT), null if missing.",
+                      "type": ["number", "null"]
+                    },
+                    "bxGsm": {
+                      "description": "GSM Bx (nT), null if missing.",
+                      "type": ["number", "null"]
+                    },
+                    "byGsm": {
+                      "description": "GSM By (nT), null if missing.",
+                      "type": ["number", "null"]
+                    },
+                    "bzGsm": {
+                      "description": "GSM Bz (nT), null if missing. Negative (southward) drives storms.",
+                      "type": ["number", "null"]
+                    },
+                    "source": {
+                      "description": "Reporting spacecraft, e.g. \"SOLAR1\".",
+                      "type": "string"
+                    },
+                    "timeTag": {
+                      "description": "ISO 8601 measurement time.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["bt", "bxGsm", "byGsm", "bzGsm", "source", "timeTag"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "magBucketRecords": {
+                "description": "After reduction only: mag bucket size, 1 if untouched.",
+                "type": "number"
+              },
+              "magCount": {
+                "description": "Emitted mag count. Summary uses the full magWindowRecords total.",
+                "type": "number"
+              },
+              "magWindowRecords": {
+                "description": "Mag total before reduction or summary. Only in those cases.",
+                "type": "number"
+              },
+              "magWindowStart": {
+                "description": "First mag time in the window (UTC), null if empty.",
+                "type": ["string", "null"]
+              },
+              "notice": {
+                "description": "Empty window, edge shortfall >10 min, ≥10 consecutive missing minutes, reduction to ≤200 records or series omitted under \"summary\".",
+                "type": "string"
+              },
+              "plasma": {
+                "description": "Plasma, oldest first. Reduced: ≤200 records (bucket speed peaks plus newest last). Empty in summary.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One L1 plasma record.",
+                  "properties": {
+                    "densityPerCm3": {
+                      "description": "Protons/cm³, null if missing.",
+                      "type": ["number", "null"]
+                    },
+                    "source": {
+                      "description": "Reporting spacecraft, e.g. \"SOLAR1\".",
+                      "type": "string"
+                    },
+                    "speedKmS": {
+                      "description": "Wind speed (km/s), null if missing.",
+                      "type": ["number", "null"]
+                    },
+                    "temperatureK": {
+                      "description": "Proton temperature (K), null if missing.",
+                      "type": ["number", "null"]
+                    },
+                    "timeTag": {
+                      "description": "ISO 8601 measurement time.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["densityPerCm3", "source", "speedKmS", "temperatureK", "timeTag"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "plasmaBucketRecords": {
+                "description": "After reduction only: plasma bucket size, 1 if untouched.",
+                "type": "number"
+              },
+              "plasmaCount": {
+                "description": "Emitted plasma count. Summary uses the full plasmaWindowRecords total.",
+                "type": "number"
+              },
+              "plasmaWindowRecords": {
+                "description": "Plasma total before reduction or summary. Only in those cases.",
+                "type": "number"
+              },
+              "plasmaWindowStart": {
+                "description": "First plasma time in the window (UTC), null if empty.",
+                "type": ["string", "null"]
+              },
+              "speedMaxInWindow": {
+                "description": "Full-window peak speed (km/s), null if absent.",
+                "type": ["number", "null"]
+              },
+              "speedMaxTimeTag": {
+                "description": "ISO 8601 time of speedMaxInWindow; null when it is null.",
+                "type": ["string", "null"]
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:f6946c898d00dc6f7efe60b38c443c3a503779597a4917b4e79c96ccd12b3564"
+        }
+      ],
+      "resources": [
+        {
+          "uri": "skill://noaa-spaceweather-guide/SKILL.md",
+          "name": "noaa-spaceweather-guide",
+          "description": "Judgment for the noaa_spaceweather_* tools — turning SWPC Kp, storm scales, solar wind, flares, and alerts into answers about aurora visibility tonight, coming geomagnetic storms, radio blackouts, and impacts on HF radio, GPS, satellites, and power grids. Use before answering an aurora or space-weather question with these tools; covers UTC-day vs local-night timing, geomagnetic latitude, data lag, and what the feeds cannot answer.",
+          "mimeType": "text/markdown",
+          "digest": "sha256:dcb83b871d9a9b5fd9f4cd154c10e552cf7f63870ce283837ad6956e87fd76f4"
+        }
+      ],
+      "resourceTemplates": [
+        {
+          "uriTemplate": "skill://{+path}",
+          "name": "io.modelcontextprotocol/skills",
+          "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
+        }
+      ],
+      "digest": "sha256:b707bb7e6c72d584b2fee1ab386197f99eed550002db94282f5ac51ce514d17a"
+    }
+  }
+}
