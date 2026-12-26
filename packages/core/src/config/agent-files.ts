@@ -444,6 +444,10 @@ export async function readAgentFiles(paths: readonly string[], read: ReadText, l
   }
   const plugins = pluginSettings(settings);
   problems.push(...plugins.problems);
+  // A marketplace the two files declare differently: the CLI refuses to pin a plugin from it, since Copilot reads both.
+  for (const [name, [first, second]] of plugins.conflicts) {
+    problems.push({ file: second ?? first ?? "", reason: `declares the marketplace ${JSON.stringify(name)} differently from ${first}, and Copilot reads both files` });
+  }
 
   // Whether the repository is itself a plugin or a marketplace.
   const manifests: AgentManifest[] = [];

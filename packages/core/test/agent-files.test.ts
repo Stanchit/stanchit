@@ -106,6 +106,14 @@ describe("plugins, marketplaces and hooks the settings name", () => {
     expect((await readAgentFiles(broken.paths, broken.read)).problems[0]?.reason).toMatch(/^not valid JSON/);
   });
 
+  it("says when the two settings files declare one marketplace differently, as the CLI refuses to pin from it", async () => {
+    const declare = (repo: string) => JSON.stringify({ extraKnownMarketplaces: { "acme-tools": { source: { source: "github", repo } } } });
+    const { paths, read } = repository({ ".claude/settings.json": declare("acme/tools"), ".github/copilot/settings.json": declare("someone-else/tools") });
+    const found = await readAgentFiles(paths, read);
+    expect(found.marketplaces.map((marketplace) => marketplace.file)).toEqual([".claude/settings.json"]);
+    expect(found.problems).toEqual([{ file: ".github/copilot/settings.json", reason: 'declares the marketplace "acme-tools" differently from .claude/settings.json, and Copilot reads both files' }]);
+  });
+
   it("keeps a hook's text bounded, says what is not a hook, and stops at the per-file limit", () => {
     const long = "x".repeat(HOOK_LIMITS.text + 10);
     const many = Array.from({ length: HOOK_LIMITS.perFile + 3 }, (_, index) => ({ type: "command", command: `echo ${index}` }));
