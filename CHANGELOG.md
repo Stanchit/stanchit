@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.36.0] - 2026-12-26
+
 ### Added
 
 - **A bill of materials can list the advisories of an entry left unaudited.** `@stanchit/core`'s
@@ -29,7 +33,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   listed the whole `@acme/server` as the package's name; it matched by purl, which is unchanged. A
   BOM of the same lock now differs from 0.35.0's in those components' `group` and `name`, and so in
   its serial number, which is derived from the content.
-
 ## [0.35.0] - 2026-12-24
 
 ### Added
