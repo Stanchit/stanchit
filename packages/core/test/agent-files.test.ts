@@ -84,7 +84,7 @@ describe("plugins, marketplaces and hooks the settings name", () => {
   });
 
   it("reads the plugins turned on, the marketplaces named and the hooks run, with what is not a setting said", async () => {
-    const { paths, read } = repository({ ".claude/settings.json": settings.replace("{", "{\n// enabled for everyone\n") });
+    const { paths, read } = repository({ ".claude/settings.json": `{\n// enabled for everyone\n${settings.slice(1)}` });
     const found = await readAgentFiles(paths, read);
     expect(found.plugins.map((plugin) => [plugin.key, plugin.files])).toEqual([["plugin:formatter@acme-tools", [".claude/settings.json"]]]);
     expect(found.marketplaces.map((entry) => entry.name)).toEqual(["acme-tools"]);
