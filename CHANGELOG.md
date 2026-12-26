@@ -10,7 +10,16 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
-Nothing yet.
+### Added
+
+- **A bill of materials can list the advisories of an entry left unaudited.** `@stanchit/core`'s
+  `BomUnaudited` takes `advisories`, written as vulnerabilities that affect the entry, exactly as a
+  pinned entry's are, so a server nobody audited no longer hides the advisories known for the
+  release it runs. A lock keeps no advisories, so `stanchit bom` writes the same bytes as before;
+  the control plane, which looks them up, can now include them.
+- **`retired` is a decision a bill of materials can state.** `BomDecision` gains `retired`, written
+  as `stanchit:decision`, so a server approved once and since taken out of use is no longer written
+  as `denied`, which means it was never allowed.
 
 ## [0.35.0] - 2026-12-24
 

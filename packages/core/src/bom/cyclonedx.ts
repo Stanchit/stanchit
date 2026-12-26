@@ -16,7 +16,8 @@
  *   on the servers it brings.
  * - An agreement in `unaudited` is listed too, marked `stanchit:unaudited`: a BOM that left out
  *   what was knowingly not audited would understate what runs.
- * - Advisories given with an entry are vulnerabilities that affect it.
+ * - Advisories given with an entry are vulnerabilities that affect it, an unaudited entry's as
+ *   well as a pinned one's: not auditing a server does not make its advisories go away.
  *
  * Only a hash a registry gives for the exact bytes it serves goes in `hashes`: npm's
  * `dist.integrity`, a PyPI file's sha256, an OCI manifest digest, an archive's sha256. A file pin
@@ -41,8 +42,12 @@ import { advisoryUrl } from "../risk/advisories";
 
 export const BOM_SPEC_VERSION = "1.6";
 
-/** Where an organization stands on an entry. A lock has no such state: everything in it was accepted in review. */
-export type BomDecision = "approved" | "pending" | "denied";
+/**
+ * Where an organization stands on an entry. A lock has no such state: everything in it was accepted
+ * in review. `retired` is a server approved once and since taken out of use, which is not the same
+ * as `denied`, a server that was never allowed.
+ */
+export type BomDecision = "approved" | "pending" | "denied" | "retired";
 
 /** One pinned server or plugin. A key can appear more than once, with different surfaces: once per distinct surface. */
 export interface BomEntry {
@@ -61,6 +66,12 @@ export interface BomUnaudited {
   key: string;
   record: LockedUnaudited;
   projects?: readonly string[];
+  /**
+   * Known advisories for the release it runs, where whoever writes the BOM could tell which: the
+   * control plane looks them up for what a reading names. A lock keeps none, so a BOM from a lock
+   * has none here.
+   */
+  advisories?: readonly Advisory[];
 }
 
 export interface BomInput {
@@ -208,7 +219,7 @@ function fromUnaudited(unaudited: BomUnaudited, ref: string): Item {
   const properties = [...entryProperties(isPlugin ? "plugin" : "mcp-server", unaudited.key, undefined, unaudited.projects), { name: "stanchit:unaudited", value: "true" }];
   const broughtBy = isPluginServerKey(unaudited.key) ? pluginOfServerKey(unaudited.key) : undefined;
   const { transport, plugin } = unaudited.record;
-  const base = { ref, key: unaudited.key, plugin: isPlugin, broughtBy, advisories: [] };
+  const base = { ref, key: unaudited.key, plugin: isPlugin, broughtBy, advisories: unaudited.advisories ?? [] };
   if (transport !== undefined && transport.type !== "stdio") {
     return { ...base, service: service(ref, unaudited.key, transport.url, transport.headerKeys, [...properties, ...transportProperties(transport)]) };
   }
