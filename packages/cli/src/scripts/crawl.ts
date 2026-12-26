@@ -53,6 +53,8 @@ const corpus = await fetchCorpus({
   onPage: values.quiet
     ? undefined
     : ({ pages, entries, targets }) => process.stderr.write(`\r${dim(`  page ${pages} · ${entries} entries scanned · ${targets} target(s)`)}   `),
+  // Always printed, quiet or not: a run that needed retries should say so in its log.
+  onRetry: ({ page, attempt, of, reason }) => process.stderr.write(`\n  page ${page}: ${reason}; asking again (try ${attempt} of ${of})\n`),
   includeStdio: values["include-stdio"],
   ...(values["sandbox-image"] === undefined ? {} : { sandbox: { image: values["sandbox-image"] } }),
 });
