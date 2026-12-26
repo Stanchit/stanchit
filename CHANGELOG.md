@@ -12,6 +12,21 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 Nothing yet.
 
+## [0.37.0] - 2026-12-26
+
+### Added
+
+- **`@stanchit/core` reads a repository's agent files from their text.** `config/agent-files`
+  takes a repository's file list and a way to read one file, and returns what its root commits for
+  its agents besides MCP configs: the plugins `.claude/settings.json` and
+  `.github/copilot/settings.json` turn on and the marketplaces they declare, the hooks those
+  settings run, whether the repository is itself a plugin or a marketplace, and the instruction and
+  skill files that reach the model (`AGENTS.md`, `CLAUDE.md`, and the skill, command and agent
+  folders), each with the digest its pin would have and the passages addressed to the model that
+  `check` lists. Nothing is run or fetched. The paths and rules are the CLI's own, moved into core so
+  both read the same files: the instruction files and folders, the settings files and how they turn
+  plugins on, the marketplace and manifest names, and the digest a file is pinned by. Hooks in a
+  settings file are read here only; the CLI does not pin them.
 ## [0.36.0] - 2026-12-26
 
 ### Added

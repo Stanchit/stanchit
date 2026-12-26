@@ -29,51 +29,16 @@
  * says where it stopped.
  */
 import { steeringSignals, pluginFileRole, type SteeringSignal } from "@stanchit/core";
+import { INSTRUCTION_FILES, INSTRUCTION_FOLDERS, INSTRUCTION_LIMITS, normalizedText, type InstructionLimits } from "@stanchit/core/config/agent-files";
 import { lstat, readdir, realpath, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readRegularFile } from "../lock/files";
 
-/** Read from the project's root as they are. */
-export const INSTRUCTION_FILES: readonly string[] = ["AGENTS.md", "CLAUDE.md"];
-
-/**
- * Folders whose files reach the model, each with the folder its files are ranked from:
- * `.claude/skills/deploy/SKILL.md` is ranked as `skills/deploy/SKILL.md`, the path it would have in
- * a plugin.
- */
-export const INSTRUCTION_FOLDERS: ReadonlyArray<{ folder: string; base: string }> = [
-  { folder: ".claude/skills", base: ".claude" },
-  { folder: ".agents/skills", base: ".agents" },
-  { folder: ".github/skills", base: ".github" },
-  { folder: ".claude/commands", base: ".claude" },
-  { folder: ".claude/agents", base: ".claude" },
-  { folder: ".github/agents", base: ".github" },
-];
-
-export interface InstructionLimits {
-  /** Folder entries looked at, across every folder. */
-  entries: number;
-  /** Files read. */
-  files: number;
-  /** Bytes in one file; a larger one is named and not read. */
-  fileBytes: number;
-  /** Bytes read in all. */
-  totalBytes: number;
-  /** Passages listed for one file; the rest are counted. */
-  signalsPerFile: number;
-}
-
 /*
- * Far past any project's skills, and quick at the worst: the steering scan reads a megabyte of
- * prose in about 10 ms, and of text built to be slow in about 60.
+ * Which files and folders, and the bounds: in @stanchit/core, so the control plane reading a
+ * repository finds the same files. Re-exported for the CLI's own imports.
  */
-export const INSTRUCTION_LIMITS: InstructionLimits = {
-  entries: 10_000,
-  files: 1_000,
-  fileBytes: 1024 * 1024,
-  totalBytes: 16 * 1024 * 1024,
-  signalsPerFile: 20,
-};
+export { INSTRUCTION_FILES, INSTRUCTION_FOLDERS, INSTRUCTION_LIMITS, type InstructionLimits };
 
 export interface FileSteering {
   /** The file, relative to the project, with `/`: the path a client loads it by. */
@@ -115,10 +80,6 @@ function count(value: number): string {
   return value.toLocaleString("en-US");
 }
 
-/** Text as a client reads it: one byte order mark at the start is the encoding, not a character, and CRLF is LF, as file pins read it. */
-function normalized(text: string): string {
-  return (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text).replace(/\r\n/g, "\n");
-}
 
 /**
  * The scan, which never throws: it is information beside the verdict, so a failure here is said
@@ -253,7 +214,7 @@ async function scan(projectRoot: string, limits: InstructionLimits): Promise<Ins
     // A NUL byte is not text: an image a skill keeps beside its instructions.
     if (text.includes("\u0000")) continue;
     read += 1;
-    const found = steeringSignals(normalized(text), candidate.file);
+    const found = steeringSignals(normalizedText(text), candidate.file);
     if (found.length === 0) continue;
     const more = found.length - limits.signalsPerFile;
     steering.push({ file: candidate.file, signals: found.slice(0, limits.signalsPerFile), ...(more > 0 ? { more } : {}) });
