@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import { isObject, PLUGIN_CLIENTS, type PluginClient } from "./clients";
 import { readPluginCode, type CodeFile } from "./code";
 import { pluginCodeFiles } from "./servers";
-import { MANIFEST_FILES, MARKETPLACE_FILES } from "@stanchit/core/plugins/paths";
+import { MANIFEST_FILES, MARKETPLACE_FILES } from "@stanchit/core";
 
 // Defined in `clients.ts`, so that reading server definitions needs nothing from this module; exported here as they always were.
 export { isObject, localSourcesAllowed, PLUGIN_CLIENTS, type PluginClient } from "./clients";

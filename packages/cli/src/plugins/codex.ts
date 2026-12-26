@@ -52,7 +52,7 @@ import { pluginKey, type LockedMarketplaceSource, type LockedPluginSource, type 
 import { own } from "../lib/own";
 import { MAX_MARKETPLACE_BYTES } from "./git";
 import { emptyReaderResult, failureOf, fetchSource, GITHUB_REPO, isObject, parseCatalogue, record, sealPlugin, str, Unpinned, whereOf, type Fetched, type Fetches, type FetchOptions, type Marketplace, type ReaderResult } from "./resolve";
-import { CODEX_MANIFEST_FILES, CODEX_MARKETPLACE_FILES } from "@stanchit/core/plugins/paths";
+import { CODEX_MANIFEST_FILES, CODEX_MARKETPLACE_FILES } from "@stanchit/core";
 
 export const CODEX_CONFIG_FILE = ".codex/config.toml";
 // Where Codex reads a marketplace and a plugin's manifest: in @stanchit/core, which the control plane reads too.
