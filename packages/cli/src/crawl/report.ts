@@ -26,6 +26,14 @@ export interface DriftStats {
   firstRunAt?: string;
   lastRunAt?: string;
   serversEverSeen: number;
+  /**
+   * Servers read at least twice, so compared with an earlier reading at least once. Only these could
+   * show a change: a server read once has nothing to differ from. The share that ever changed is of
+   * these, never of every server seen, or a run that reaches new servers (the first after the
+   * registry walk stopped truncating added about 61,000) would dilute it with servers that could not
+   * have changed.
+   */
+  serversCompared: number;
   /** Server-to-server comparisons made across the whole history. */
   comparisons: number;
   driftEvents: number;
@@ -37,7 +45,7 @@ export interface DriftStats {
   driftPerServerYear: number | null;
   /** How much more observation is needed before a rate is reported. */
   serverDaysShortfall: number;
-  /** Servers that changed at least once. */
+  /** Servers that changed at least once: a share of serversCompared. */
   serversEverDrifted: number;
   changeKinds: Record<string, number>;
   protocols: Record<string, number>;
@@ -71,9 +79,11 @@ export function summarize(history: History): DriftStats {
   let driftEvents = 0;
   let serverDays = 0;
   let serversEverDrifted = 0;
+  let serversCompared = 0;
 
   for (const observation of Object.values(history.servers)) {
     comparisons += observation.comparisons;
+    if (observation.comparisons > 0) serversCompared += 1;
     driftEvents += observation.driftEvents;
     if (observation.driftEvents > 0) serversEverDrifted += 1;
     // The current like-for-like window, and any a re-baseline closed. See CAPTURE_REVISION.
@@ -99,6 +109,7 @@ export function summarize(history: History): DriftStats {
     firstRunAt: runs[0]?.at,
     lastRunAt: last?.at,
     serversEverSeen: Object.keys(history.servers).length,
+    serversCompared,
     comparisons,
     driftEvents,
     driftPerComparison: comparisons > 0 ? driftEvents / comparisons : null,
@@ -166,12 +177,18 @@ export function renderMarkdown(history: History, stats: DriftStats): string {
       table(
         [
           ["Changes per server-year", stats.driftPerServerYear === null ? "n/a" : stats.driftPerServerYear.toFixed(2)],
-          ["Servers that ever changed", `${stats.serversEverDrifted} of ${stats.serversEverSeen} (${percent(stats.serversEverDrifted, stats.serversEverSeen)})`],
+          ["Servers that ever changed", `${stats.serversEverDrifted} of ${stats.serversCompared} (${percent(stats.serversEverDrifted, stats.serversCompared)})`],
           ["Comparisons that found a change", `${stats.driftEvents} of ${stats.comparisons} (${percent(stats.driftEvents, stats.comparisons)})`],
           ["Observation window", `${stats.serverDays.toFixed(1)} server-days over ${stats.runs} run(s)`],
+          ...(stats.serversEverSeen > stats.serversCompared
+            ? ([["Servers read only once so far (not compared yet)", String(stats.serversEverSeen - stats.serversCompared)]] as Array<[string, string]>)
+            : []),
         ],
         ["Measure", "Value"],
       ),
+      "",
+      "The share of servers that ever changed is of the servers read at least twice: a server read",
+      "once has no earlier reading to differ from, so it is left out until its second reading.",
       "",
       "Quote the per-server-year figure. The per-comparison share depends on how often the crawl",
       "runs and is not comparable to anything measured on a different schedule.",

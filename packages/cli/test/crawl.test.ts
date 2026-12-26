@@ -293,6 +293,23 @@ describe("summarize", () => {
     expect(wide.serversEverDrifted).toBe(1);
   });
 
+  it("gives the share that ever changed of the servers read twice, not of every server seen", () => {
+    // The first full-registry run added servers read once: they could not have changed, so they must not dilute the share.
+    const servers: History["servers"] = {
+      old: { firstSeenAt: new Date(T0).toISOString(), lastCheckedAt: new Date(T0 + 365 * DAY).toISOString(), comparisons: 12, driftEvents: 3 },
+      steady: { firstSeenAt: new Date(T0).toISOString(), lastCheckedAt: new Date(T0 + 365 * DAY).toISOString(), comparisons: 12, driftEvents: 0 },
+    };
+    for (let i = 0; i < 8; i += 1) servers[`new${i}`] = { firstSeenAt: new Date(T0 + 365 * DAY).toISOString(), lastCheckedAt: new Date(T0 + 365 * DAY).toISOString(), comparisons: 0, driftEvents: 0 };
+    const stats = summarize(history(servers));
+    expect(stats.serversEverSeen).toBe(10);
+    expect(stats.serversCompared).toBe(2);
+    expect(stats.serversEverDrifted).toBe(1);
+
+    const text = renderMarkdown(history(servers), stats);
+    expect(text).toContain("| Servers that ever changed | 1 of 2 (50.0%) |");
+    expect(text).toContain("| Servers read only once so far (not compared yet) | 8 |");
+  });
+
   it("sums observation across servers, so breadth substitutes for duration", () => {
     const servers: History["servers"] = {};
     for (let i = 0; i < MIN_SERVER_DAYS + 5; i += 1) {
