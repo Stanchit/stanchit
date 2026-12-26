@@ -9,7 +9,8 @@
  *
  * What maps where:
  * - A stdio MCP server is a component of type `application`, named for the package it runs when
- *   provenance says which, with that package's purl, and for its key otherwise.
+ *   provenance says which, with that package's purl, and for its key otherwise. An npm scope is the
+ *   component's `group`, as CycloneDX splits it: `@acme/server` is group `@acme`, name `server`.
  * - A remote MCP server is a service, with its address as its endpoint. It is outside the trust
  *   boundary by definition: somebody else runs it.
  * - A plugin is a component holding each of its files as a component of type `file`, and depends
@@ -304,7 +305,9 @@ function serverComponent(server: LockedMcpServer, key: string, ref: string, comm
     ...launch.properties,
     ...surfaceProperties(server),
   ];
-  return component("application", ref, provenance?.name ?? key, {
+  const named = provenance?.ecosystem === "npm" ? npmGroupAndName(provenance.name) : { name: provenance?.name ?? key };
+  return component("application", ref, named.name, {
+    group: named.group,
     version: provenance?.version,
     hashes: provenance === undefined || provenance.ecosystem === "file" ? [] : hashesOf(provenance.integrity),
     purl: provenance === undefined ? undefined : purlOf(provenance),
@@ -389,11 +392,12 @@ function component(
   type: string,
   ref: string | undefined,
   name: string,
-  fields: { version?: string; hashes?: Hash[]; purl?: string; externalReferences?: Json[]; properties?: Property[]; components?: Json[] },
+  fields: { group?: string; version?: string; hashes?: Hash[]; purl?: string; externalReferences?: Json[]; properties?: Property[]; components?: Json[] },
 ): Json {
   return {
     type,
     ...(ref === undefined ? {} : { "bom-ref": ref }),
+    ...(fields.group === undefined ? {} : { group: fields.group }),
     name,
     ...(fields.version === undefined ? {} : { version: fields.version }),
     ...((fields.hashes?.length ?? 0) > 0 ? { hashes: fields.hashes } : {}),
@@ -462,6 +466,19 @@ export function purlOf(provenance: LockedProvenance): string | undefined {
     case "file":
       return undefined;
   }
+}
+
+/**
+ * An npm package's scope and bare name, split as CycloneDX splits them and as its own npm tooling
+ * writes them: `@acme/server` is group `@acme` and name `server`. A scanner shows group and name
+ * apart and matches by purl, so a scope left in the name read as part of the package's name. A name
+ * with no scope, or a scope with nothing after it, is left whole.
+ */
+export function npmGroupAndName(name: string): { group?: string; name: string } {
+  if (!name.startsWith("@")) return { name };
+  const slash = name.indexOf("/");
+  if (slash <= 1 || slash === name.length - 1) return { name };
+  return { group: name.slice(0, slash), name: name.slice(slash + 1) };
 }
 
 function npmPurl(name: string, version: string): string | undefined {

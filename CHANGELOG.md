@@ -21,6 +21,15 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   as `stanchit:decision`, so a server approved once and since taken out of use is no longer written
   as `denied`, which means it was never allowed.
 
+### Changed
+
+- **A scoped npm package's scope is its component's group in a bill of materials.** A stdio server
+  that runs `@acme/server` is written as group `@acme` and name `server`, as CycloneDX splits them
+  and as its own npm tooling writes them. Scanners show group and name apart, so Dependency-Track
+  listed the whole `@acme/server` as the package's name; it matched by purl, which is unchanged. A
+  BOM of the same lock now differs from 0.35.0's in those components' `group` and `name`, and so in
+  its serial number, which is derived from the content.
+
 ## [0.35.0] - 2026-12-24
 
 ### Added
