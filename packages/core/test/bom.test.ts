@@ -4,7 +4,7 @@
  * written wrong is a finding somebody else's scanner reports against nothing.
  */
 import { describe, expect, it } from "vitest";
-import { hashesOf, purlOf } from "../src/bom/cyclonedx";
+import { hashesOf, npmGroupAndName, purlOf } from "../src/bom/cyclonedx";
 
 describe("hashesOf", () => {
   it("reads npm's SRI integrity as hex", () => {
@@ -31,6 +31,19 @@ describe("hashesOf", () => {
     expect(hashesOf(`sha256:${"a".repeat(63)}`)).toEqual([]);
     expect(hashesOf("md5-abc")).toEqual([]);
     expect(hashesOf(undefined)).toEqual([]);
+  });
+});
+
+describe("npmGroupAndName", () => {
+  it("puts an npm scope in the group and leaves the bare name", () => {
+    expect(npmGroupAndName("@modelcontextprotocol/server-memory")).toEqual({ group: "@modelcontextprotocol", name: "server-memory" });
+  });
+
+  it("leaves a name whole when it has no scope, or a scope with nothing after it", () => {
+    expect(npmGroupAndName("left-pad")).toEqual({ name: "left-pad" });
+    expect(npmGroupAndName("@acme")).toEqual({ name: "@acme" });
+    expect(npmGroupAndName("@acme/")).toEqual({ name: "@acme/" });
+    expect(npmGroupAndName("@/server")).toEqual({ name: "@/server" });
   });
 });
 

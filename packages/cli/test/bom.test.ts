@@ -152,7 +152,9 @@ describe("the CycloneDX a lock gives", () => {
     const bom = write(bomInputFromLock(sampleLock()));
     expect(byRef(bom, "github")).toMatchObject({
       type: "application",
-      name: "@acme/github-mcp",
+      // The scope is the group, as CycloneDX splits it; Dependency-Track showed "@acme/github-mcp" as the name.
+      group: "@acme",
+      name: "github-mcp",
       version: "1.2.3",
       purl: "pkg:npm/%40acme/github-mcp@1.2.3",
       hashes: [{ alg: "SHA-512", content: "07".repeat(64) }],
