@@ -21,12 +21,74 @@ const REGISTRY_URL = "https://registry.modelcontextprotocol.io/v0/servers";
 const PAGE_SIZE = 100;
 
 /**
- * The registry held over 12,000 entries when this was written and grows; a full walk is ~120
- * requests and several minutes. The cap is a backstop against a cursor that never terminates,
- * not a policy -- when it is hit the caller is told, rather than quietly handed a partial
- * corpus it would mistake for the whole registry.
+ * The cap is a backstop against a cursor that never terminates, not a policy -- when it is hit
+ * the caller is told, rather than quietly handed a partial corpus it would mistake for the whole
+ * registry.
+ *
+ * It was hit on every scheduled run from 11 November 2026, the first, to 25 December. The walk
+ * listed every version ever published, so 400 pages held 40,000 entries of which about 15,000
+ * were current, and it stopped in the names beginning `com.d`: the corpus was the registry's
+ * first part by name, and pruning, which a truncated walk switches off, never ran. The walk now
+ * asks for current versions only (`version=latest`), so a page is a hundred live entries.
+ *
+ * That change left the cap at 400 pages, which with current versions only is 40,000 entries: the
+ * whole registry was about 1,058 pages on 25 December 2026, so the walk would still have stopped
+ * part-way. 5,000 pages is about five times the registry as it is, room for it to grow, and still
+ * a few minutes of paging if a cursor somehow never ends without repeating.
  */
-const DEFAULT_MAX_PAGES = 400;
+const DEFAULT_MAX_PAGES = 5_000;
+
+/**
+ * How many times one page is asked for before the walk gives up, and the wait before the first
+ * retry, doubling after each. Paging the whole registry is about a thousand requests, and one
+ * connection the registry dropped used to end the run: the first run over the whole registry, on
+ * 26 December 2026, stopped at page 385 on "other side closed", before reading a single server.
+ * Four tries over about 14 seconds outlast a dropped connection or a brief outage. A registry
+ * down for longer still fails the run, which is right: a corpus with a hole in it would be read as
+ * servers that had gone.
+ */
+const PAGE_ATTEMPTS = 4;
+const RETRY_DELAY_MS = 2_000;
+
+/** What went wrong with a page, with the network's own reason when fetch gives one ("fetch failed: other side closed"). */
+function describe(failure: unknown): string {
+  if (!(failure instanceof Error)) return String(failure);
+  return failure.cause instanceof Error ? `${failure.message}: ${failure.cause.message}` : failure.message;
+}
+
+/**
+ * One page of the registry, asked for again after a dropped connection, a timeout, a body cut off
+ * part-way, a rate limit or a server error. A client error other than a rate limit is not retried,
+ * as asking again will not change it; nor is a page that arrives but does not parse, which is the
+ * registry's shape changing, not the network.
+ */
+async function fetchPage(
+  url: URL,
+  timeoutMs: number,
+  retryDelayMs: number,
+  onRetry: ((retry: { attempt: number; of: number; reason: string }) => void) | undefined,
+): Promise<unknown> {
+  let failure: unknown;
+  for (let attempt = 1; attempt <= PAGE_ATTEMPTS; attempt += 1) {
+    let retryable = true;
+    try {
+      const response = await fetch(url, {
+        // Identified, so an operator reading their logs can find out what this is. See USER_AGENT.
+        headers: { accept: "application/json", "user-agent": USER_AGENT },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (response.ok) return await response.json();
+      failure = new Error(`registry ${url.pathname} → ${response.status}`);
+      retryable = response.status === 429 || response.status >= 500;
+    } catch (error) {
+      failure = error;
+    }
+    if (!retryable || attempt === PAGE_ATTEMPTS) break;
+    onRetry?.({ attempt: attempt + 1, of: PAGE_ATTEMPTS, reason: describe(failure) });
+    await new Promise((resolve) => setTimeout(resolve, retryDelayMs * 2 ** (attempt - 1)));
+  }
+  throw failure;
+}
 
 const remoteSchema = z.looseObject({
   type: z.string(),
@@ -159,6 +221,10 @@ export interface FetchCorpusOptions {
   maxPages?: number;
   /** Called after each page. Paging the whole registry takes minutes; silence reads as a hang. */
   onPage?: (progress: { pages: number; entries: number; targets: number }) => void;
+  /** Called before a page is asked for again, so a retry shows in the run's log. */
+  onRetry?: (retry: { page: number; attempt: number; of: number; reason: string }) => void;
+  /** The wait before the first retry of a page, doubling after each. Tests set it to 0. */
+  retryDelayMs?: number;
 }
 
 export async function fetchCorpus(options: FetchCorpusOptions = {}): Promise<Corpus> {
@@ -179,16 +245,13 @@ export async function fetchCorpus(options: FetchCorpusOptions = {}): Promise<Cor
   do {
     const url = new URL(REGISTRY_URL);
     url.searchParams.set("limit", String(PAGE_SIZE));
+    // Current versions only. The isLatest check below stays, for a registry that ignores this.
+    url.searchParams.set("version", "latest");
     if (cursor !== undefined) url.searchParams.set("cursor", cursor);
 
-    const response = await fetch(url, {
-      // Identified, so an operator reading their logs can find out what this is. See USER_AGENT.
-      headers: { accept: "application/json", "user-agent": USER_AGENT },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) throw new Error(`registry ${url.pathname} → ${response.status}`);
-
-    const page = parseRegistryPage(await response.json());
+    const onRetry = options.onRetry;
+    const body = await fetchPage(url, timeoutMs, options.retryDelayMs ?? RETRY_DELAY_MS, onRetry && ((retry) => onRetry({ page: pages + 1, ...retry })));
+    const page = parseRegistryPage(body);
     for (const entry of page.servers) {
       const official = entry._meta?.["io.modelcontextprotocol.registry/official"];
       // The registry keeps every published version; only the current one is a live target.

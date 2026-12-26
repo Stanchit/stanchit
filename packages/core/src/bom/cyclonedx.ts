@@ -9,14 +9,16 @@
  *
  * What maps where:
  * - A stdio MCP server is a component of type `application`, named for the package it runs when
- *   provenance says which, with that package's purl, and for its key otherwise.
+ *   provenance says which, with that package's purl, and for its key otherwise. An npm scope is the
+ *   component's `group`, as CycloneDX splits it: `@acme/server` is group `@acme`, name `server`.
  * - A remote MCP server is a service, with its address as its endpoint. It is outside the trust
  *   boundary by definition: somebody else runs it.
  * - A plugin is a component holding each of its files as a component of type `file`, and depends
  *   on the servers it brings.
  * - An agreement in `unaudited` is listed too, marked `stanchit:unaudited`: a BOM that left out
  *   what was knowingly not audited would understate what runs.
- * - Advisories given with an entry are vulnerabilities that affect it.
+ * - Advisories given with an entry are vulnerabilities that affect it, an unaudited entry's as
+ *   well as a pinned one's: not auditing a server does not make its advisories go away.
  *
  * Only a hash a registry gives for the exact bytes it serves goes in `hashes`: npm's
  * `dist.integrity`, a PyPI file's sha256, an OCI manifest digest, an archive's sha256. A file pin
@@ -41,8 +43,12 @@ import { advisoryUrl } from "../risk/advisories";
 
 export const BOM_SPEC_VERSION = "1.6";
 
-/** Where an organization stands on an entry. A lock has no such state: everything in it was accepted in review. */
-export type BomDecision = "approved" | "pending" | "denied";
+/**
+ * Where an organization stands on an entry. A lock has no such state: everything in it was accepted
+ * in review. `retired` is a server approved once and since taken out of use, which is not the same
+ * as `denied`, a server that was never allowed.
+ */
+export type BomDecision = "approved" | "pending" | "denied" | "retired";
 
 /** One pinned server or plugin. A key can appear more than once, with different surfaces: once per distinct surface. */
 export interface BomEntry {
@@ -61,6 +67,12 @@ export interface BomUnaudited {
   key: string;
   record: LockedUnaudited;
   projects?: readonly string[];
+  /**
+   * Known advisories for the release it runs, where whoever writes the BOM could tell which: the
+   * control plane looks them up for what a reading names. A lock keeps none, so a BOM from a lock
+   * has none here.
+   */
+  advisories?: readonly Advisory[];
 }
 
 export interface BomInput {
@@ -208,7 +220,7 @@ function fromUnaudited(unaudited: BomUnaudited, ref: string): Item {
   const properties = [...entryProperties(isPlugin ? "plugin" : "mcp-server", unaudited.key, undefined, unaudited.projects), { name: "stanchit:unaudited", value: "true" }];
   const broughtBy = isPluginServerKey(unaudited.key) ? pluginOfServerKey(unaudited.key) : undefined;
   const { transport, plugin } = unaudited.record;
-  const base = { ref, key: unaudited.key, plugin: isPlugin, broughtBy, advisories: [] };
+  const base = { ref, key: unaudited.key, plugin: isPlugin, broughtBy, advisories: unaudited.advisories ?? [] };
   if (transport !== undefined && transport.type !== "stdio") {
     return { ...base, service: service(ref, unaudited.key, transport.url, transport.headerKeys, [...properties, ...transportProperties(transport)]) };
   }
@@ -293,7 +305,9 @@ function serverComponent(server: LockedMcpServer, key: string, ref: string, comm
     ...launch.properties,
     ...surfaceProperties(server),
   ];
-  return component("application", ref, provenance?.name ?? key, {
+  const named = provenance?.ecosystem === "npm" ? npmGroupAndName(provenance.name) : { name: provenance?.name ?? key };
+  return component("application", ref, named.name, {
+    group: named.group,
     version: provenance?.version,
     hashes: provenance === undefined || provenance.ecosystem === "file" ? [] : hashesOf(provenance.integrity),
     purl: provenance === undefined ? undefined : purlOf(provenance),
@@ -378,11 +392,12 @@ function component(
   type: string,
   ref: string | undefined,
   name: string,
-  fields: { version?: string; hashes?: Hash[]; purl?: string; externalReferences?: Json[]; properties?: Property[]; components?: Json[] },
+  fields: { group?: string; version?: string; hashes?: Hash[]; purl?: string; externalReferences?: Json[]; properties?: Property[]; components?: Json[] },
 ): Json {
   return {
     type,
     ...(ref === undefined ? {} : { "bom-ref": ref }),
+    ...(fields.group === undefined ? {} : { group: fields.group }),
     name,
     ...(fields.version === undefined ? {} : { version: fields.version }),
     ...((fields.hashes?.length ?? 0) > 0 ? { hashes: fields.hashes } : {}),
@@ -451,6 +466,19 @@ export function purlOf(provenance: LockedProvenance): string | undefined {
     case "file":
       return undefined;
   }
+}
+
+/**
+ * An npm package's scope and bare name, split as CycloneDX splits them and as its own npm tooling
+ * writes them: `@acme/server` is group `@acme` and name `server`. A scanner shows group and name
+ * apart and matches by purl, so a scope left in the name read as part of the package's name. A name
+ * with no scope, or a scope with nothing after it, is left whole.
+ */
+export function npmGroupAndName(name: string): { group?: string; name: string } {
+  if (!name.startsWith("@")) return { name };
+  const slash = name.indexOf("/");
+  if (slash <= 1 || slash === name.length - 1) return { name };
+  return { group: name.slice(0, slash), name: name.slice(slash + 1) };
 }
 
 function npmPurl(name: string, version: string): string | undefined {

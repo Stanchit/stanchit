@@ -83,6 +83,14 @@ describe("the corpus", () => {
     expect(headers["user-agent"]).toMatch(/^stanchit\/\d+\.\d+\.\d+ \(\+https:\/\//);
   });
 
+  it("asks for current versions only, so the page cap is not spent on superseded ones", async () => {
+    const fetchMock = mockRegistry();
+    await fetchCorpus();
+
+    const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    expect(url.searchParams.get("version")).toBe("latest");
+  });
+
   it("records that paging stopped at the cap, so a short corpus is not read as a shrinking one", async () => {
     mockRegistry({ ...PAGE, metadata: { nextCursor: "more" } });
     expect((await fetchCorpus({ maxPages: 1 })).stats.truncated).toBe(true);
@@ -91,5 +99,57 @@ describe("the corpus", () => {
   it("is not truncated when the walk reaches the end of the registry", async () => {
     mockRegistry();
     expect((await fetchCorpus()).stats.truncated).toBe(false);
+  });
+
+  it("pages past 400, so a registry of more than 40,000 current entries is read whole", async () => {
+    // The cap stayed at 400 when the walk moved to current versions only; the registry was about 1,058 pages.
+    let calls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => {
+      calls += 1;
+      return Promise.resolve(new Response(JSON.stringify({ ...PAGE, metadata: calls < 1_100 ? { nextCursor: `c${calls}` } : {} })));
+    });
+    const corpus = await fetchCorpus();
+    expect(calls).toBe(1_100);
+    expect(corpus.stats.truncated).toBe(false);
+  });
+});
+
+describe("a page the registry fails to give", () => {
+  const ok = () => Promise.resolve(new Response(JSON.stringify(PAGE)));
+
+  it("is asked for again when the connection drops, so one failure does not end the walk", async () => {
+    // The first run over the whole registry ended at page 385 on exactly this, before reading a server.
+    const dropped = Object.assign(new TypeError("fetch failed"), { cause: new Error("other side closed") });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementationOnce(() => Promise.reject(dropped)).mockImplementation(ok);
+    const retries: string[] = [];
+    const corpus = await fetchCorpus({ retryDelayMs: 0, onRetry: ({ page, attempt, reason }) => retries.push(`${page}/${attempt}: ${reason}`) });
+
+    expect(corpus.targets.map((target) => target.name)).toEqual(["both-transports"]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(retries).toEqual(["1/2: fetch failed: other side closed"]);
+  });
+
+  it("is asked for again after a server error, a rate limit or a body cut off part-way", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(() => Promise.resolve(new Response("busy", { status: 503 })))
+      .mockImplementationOnce(() => Promise.resolve(new Response("slow down", { status: 429 })))
+      .mockImplementationOnce(() => Promise.resolve(new Response('{"servers": [')))
+      .mockImplementation(ok);
+
+    expect((await fetchCorpus({ retryDelayMs: 0 })).targets).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("ends the walk after four tries, with the last failure, rather than hand back a corpus with a hole", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.reject(new TypeError("fetch failed")));
+    await expect(fetchCorpus({ retryDelayMs: 0 })).rejects.toThrow("fetch failed");
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("is not asked for again when the registry refuses it, as asking again will not change that", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(() => Promise.resolve(new Response("gone", { status: 404 })));
+    await expect(fetchCorpus({ retryDelayMs: 0 })).rejects.toThrow("→ 404");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

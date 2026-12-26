@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ConfiguredServer } from "../src/config/types";
-import { crawl } from "../src/crawl/run";
+import { crawl, mapWithLimit, startOrder } from "../src/crawl/run";
 import { MIN_SERVER_DAYS, renderMarkdown, summarize } from "../src/crawl/report";
 import type { Corpus, CrawlTarget } from "../src/crawl/registry";
 import type { History } from "../src/crawl/state";
@@ -293,6 +293,23 @@ describe("summarize", () => {
     expect(wide.serversEverDrifted).toBe(1);
   });
 
+  it("gives the share that ever changed of the servers read twice, not of every server seen", () => {
+    // The first full-registry run added servers read once: they could not have changed, so they must not dilute the share.
+    const servers: History["servers"] = {
+      old: { firstSeenAt: new Date(T0).toISOString(), lastCheckedAt: new Date(T0 + 365 * DAY).toISOString(), comparisons: 12, driftEvents: 3 },
+      steady: { firstSeenAt: new Date(T0).toISOString(), lastCheckedAt: new Date(T0 + 365 * DAY).toISOString(), comparisons: 12, driftEvents: 0 },
+    };
+    for (let i = 0; i < 8; i += 1) servers[`new${i}`] = { firstSeenAt: new Date(T0 + 365 * DAY).toISOString(), lastCheckedAt: new Date(T0 + 365 * DAY).toISOString(), comparisons: 0, driftEvents: 0 };
+    const stats = summarize(history(servers));
+    expect(stats.serversEverSeen).toBe(10);
+    expect(stats.serversCompared).toBe(2);
+    expect(stats.serversEverDrifted).toBe(1);
+
+    const text = renderMarkdown(history(servers), stats);
+    expect(text).toContain("| Servers that ever changed | 1 of 2 (50.0%) |");
+    expect(text).toContain("| Servers read only once so far (not compared yet) | 8 |");
+  });
+
   it("sums observation across servers, so breadth substitutes for duration", () => {
     const servers: History["servers"] = {};
     for (let i = 0; i < MIN_SERVER_DAYS + 5; i += 1) {
@@ -369,4 +386,100 @@ describe("renderMarkdown", () => {
     expect(text).toContain("Not enough observation time yet");
     expect(text).not.toMatch(/changes per server-year/i);
   });
+});
+
+describe("the order servers are started in", () => {
+  const hostOf = (name: string): string | undefined => (name.startsWith("a") ? "a.example" : undefined);
+
+  it("spreads one host's servers through the pass instead of leaving them in a row", () => {
+    // As the registry lists them: one operator's servers together, in the middle of the names.
+    const names = [
+      ...Array.from({ length: 40 }, (_, i) => `m${String(i).padStart(2, "0")}`),
+      ...Array.from({ length: 20 }, (_, i) => `a${String(i).padStart(2, "0")}`),
+      ...Array.from({ length: 40 }, (_, i) => `z${String(i).padStart(2, "0")}`),
+    ];
+    const order = startOrder(names, hostOf).map((index) => names[index] as string);
+
+    expect([...order].sort()).toEqual([...names].sort());
+    const positions = order.flatMap((name, position) => (name.startsWith("a") ? [position] : []));
+    const gaps = positions.slice(1).map((position, i) => position - (positions[i] as number));
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(4);
+    // Each group keeps its own order.
+    expect(order.filter((name) => name.startsWith("a"))).toEqual(names.filter((name) => name.startsWith("a")));
+    expect(order.filter((name) => !name.startsWith("a"))).toEqual(names.filter((name) => !name.startsWith("a")));
+  });
+
+  it("does not hold every worker back while one waits for a busy host", async () => {
+    const names = ["a1", "a2", "a3", "b", "c", "d"];
+    const started = new Map<string, number>();
+    const t0 = Date.now();
+    const results = await mapWithLimit(names, 3, 10, 400, hostOf, async (name) => {
+      started.set(name, Date.now() - t0);
+      return name.toUpperCase();
+    });
+
+    expect(results).toEqual(["A1", "A2", "A3", "B", "C", "D"]);
+    // The host's own turns stay a gap apart.
+    const turns = ["a1", "a2", "a3"].map((name) => started.get(name) as number).sort((x, y) => x - y);
+    expect((turns[1] as number) - (turns[0] as number)).toBeGreaterThanOrEqual(390);
+    expect((turns[2] as number) - (turns[1] as number)).toBeGreaterThanOrEqual(390);
+    // Everything else starts at once, not after the host's last turn.
+    for (const name of ["b", "c", "d"]) expect(started.get(name)).toBeLessThan(250);
+  });
+});
+
+describe("a crawl with a deadline", () => {
+  const none = (): undefined => undefined;
+
+  it("starts nothing once the deadline has passed, and leaves those results empty", async () => {
+    const started: string[] = [];
+    const results = await mapWithLimit(["a", "b", "c"], 2, 0, 0, none, async (name) => {
+      started.push(name);
+      return name;
+    }, { until: Date.now() - 1 });
+
+    expect(started).toEqual([]);
+    expect(results).toEqual([undefined, undefined, undefined]);
+  });
+
+  it("reads to the end what it started, and starts nothing after the deadline", async () => {
+    const t0 = Date.now();
+    const results = await mapWithLimit(["a", "b", "c", "d"], 1, 0, 0, none, async (name) => {
+      await new Promise((done) => setTimeout(done, 200));
+      return name;
+    }, { until: t0 + 300 });
+
+    // Started at about 0 and 200 ms; the third would start at about 400, past the deadline.
+    expect(results).toEqual(["a", "b", undefined, undefined]);
+  });
+
+  it("begins where it is told in the start order, and wraps round", async () => {
+    const started: string[] = [];
+    await mapWithLimit(["a", "b", "c", "d"], 1, 0, 0, none, async (name) => {
+      started.push(name);
+      return name;
+    }, { startAt: 0.5 });
+
+    expect(started).toEqual(["c", "d", "a", "b"]);
+  });
+
+  it(
+    "keeps a server it did not reach as it was, neither read nor failing",
+    async () => {
+      const state = await stateDir();
+      await crawl({ stateDir: state, corpus: corpusOf([target("alpha", "base")]), now: new Date(T0), timeoutMs: 20_000 });
+      const before = (await readHistory(state)).servers["alpha"];
+
+      const cut = await crawl({ stateDir: state, corpus: corpusOf([target("alpha", "drifted")]), now: new Date(T0 + 40 * DAY), timeoutMs: 20_000, deadline: Date.now() - 1 });
+
+      expect(cut.run.notReached).toBe(1);
+      expect(cut.run.outcomes).toMatchObject({ baseline: 0, stable: 0, drifted: 0, unreachable: 0, "auth-required": 0 });
+      expect(cut.changes).toEqual([]);
+      expect(cut.history.servers["alpha"]).toEqual(before);
+      expect(cut.history.failures["alpha"]).toBeUndefined();
+      expect(Object.keys((await readCorpus(state)).subjects)).toEqual(["alpha"]);
+      expect(renderMarkdown(cut.history, summarize(cut.history))).toContain("1 server(s) not started");
+    },
+    120_000,
+  );
 });

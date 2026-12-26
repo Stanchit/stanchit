@@ -45,6 +45,26 @@ relays a stdio server's messages on the machine it runs on.
 [docs/comparison.md](docs/comparison.md) measures it against the other tools that pin MCP servers,
 field by field.
 
+**For a security team, the control plane holds the controls.** The CLI on its own keeps the
+approved state in `mcp.lock` and approvals in the repository's pull requests, which suits one
+team. Connect it to the [control plane](https://stanchit.com/docs/app), Stanchit's commercial
+product, and `stanchit push` replaces `check`: the approved baseline, the policy and every ruling
+live in one place, outside every repository, for every team.
+
+| Control | Who holds it, with the control plane |
+| --- | --- |
+| The policy: what is blocked, its exemptions, when an approval lapses | The security team. It is evaluated in the control plane, so no branch can change it |
+| Approving a change | An owner, admin or reviewer, by name. No CI token can, and editing `mcp.lock` changes nothing, since `push` reads no lock |
+| Which builds count | The builds the security team trusts for each project, by your CI's signed identity |
+| Developer machines | Client allowlists and `stanchit device push`, deployed through device management |
+| Visibility | One inventory and access map across every repository and enrolled laptop |
+| The record | One audit log, and a quarterly evidence report |
+| What developers do | Add one CI job to each repository |
+
+[Central MCP governance for security teams](https://stanchit.com/blog/central-mcp-governance)
+says how it works across many teams and what it does not cover, and
+[Enterprise](https://stanchit.com/enterprise) how it runs: hosted, in your VPC, or air-gapped.
+
 ---
 
 ## Why
@@ -346,7 +366,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.35.0
+      - uses: Stanchit/stanchit@v0.36.0
 ```
 
 That runs `check` against the committed lock, with the stanchit release the action came with,
@@ -360,7 +380,7 @@ To post the findings on the pull request, give the job `pull-requests: write` an
 token:
 
 ```yaml
-      - uses: Stanchit/stanchit@v0.35.0
+      - uses: Stanchit/stanchit@v0.36.0
         with:
           args: --comment
         env:
@@ -371,7 +391,7 @@ To send each reading to a control plane instead, which decides the verdict and k
 add `id-token: write` to the permissions so the reading is signed by the build that sent it:
 
 ```yaml
-      - uses: Stanchit/stanchit@v0.35.0
+      - uses: Stanchit/stanchit@v0.36.0
         with:
           command: push
           api-url: ${{ vars.STANCHIT_API_URL }}
@@ -417,7 +437,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.35.0
+      - uses: Stanchit/stanchit@v0.36.0
         id: stanchit
         with:
           sarif: stanchit.sarif
@@ -456,7 +476,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.35.0
+      - uses: Stanchit/stanchit@v0.36.0
         id: check
         with:
           report: stanchit-report.json
@@ -476,7 +496,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: stanchit-report
-      - uses: Stanchit/stanchit@v0.35.0
+      - uses: Stanchit/stanchit@v0.36.0
         with:
           command: comment
           args: --report stanchit-report.json
@@ -526,7 +546,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: Stanchit/stanchit@v0.35.0
+      - uses: Stanchit/stanchit@v0.36.0
         id: check
         with:
           report: stanchit-report.json
@@ -546,7 +566,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: stanchit-report
-      - uses: Stanchit/stanchit@v0.35.0
+      - uses: Stanchit/stanchit@v0.36.0
         with:
           command: issue
           args: --report stanchit-report.json
@@ -588,7 +608,7 @@ stanchit-drift:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.35.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.36.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" check --json > stanchit-report.json'
   artifacts:
     when: always
@@ -604,7 +624,7 @@ stanchit-issue:
     action: prepare
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.35.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.36.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" issue --report stanchit-report.json'
 ```
 
@@ -634,7 +654,7 @@ stanchit:
   script:
     # From registry.npmjs.org into a fresh directory, with no .npmrc and no install scripts
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.35.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.36.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - stanchit="$tool/node_modules/.bin/stanchit"
     - '"$stanchit" check --code-quality > gl-code-quality.json || status=$?'
     - '"$stanchit" check --junit > stanchit.xml || true'
@@ -859,7 +879,7 @@ shell adds to the environment. `stanchit run` can, because it starts the server:
 ```json
 "memory": {
   "command": "npx",
-  "args": ["-y", "--prefix=/", "stanchit@0.35.0", "run", "--server", "memory", "--lock", "/etc/stanchit/mcp.lock",
+  "args": ["-y", "--prefix=/", "stanchit@0.36.0", "run", "--server", "memory", "--lock", "/etc/stanchit/mcp.lock",
            "--", "npx", "-y", "@modelcontextprotocol/server-memory@2.2.2"]
 }
 ```
@@ -1763,7 +1783,7 @@ stanchit:
       aud: https://stanchit.example.com # your control plane's address, as push is given it
   script:
     - tool="$(mktemp -d)" && touch "$tool/npmrc"
-    - (cd "$tool" && npm install stanchit@0.35.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
+    - (cd "$tool" && npm install stanchit@0.36.0 --prefix "$tool" --registry=https://registry.npmjs.org/ --userconfig="$tool/npmrc" --ignore-scripts --no-save)
     - '"$tool/node_modules/.bin/stanchit" push'
 ```
 
@@ -1844,7 +1864,7 @@ hardware or the person; the hostname; the OS user it runs as; and the platform (
 **What the person sees.** Until something has been sent, each run first says on stderr which files
 it read, that it reads Claude Code's session logs and sends only tool names and counts from them,
 what else it sends (a project folder's path among it), to which control plane, and where it keeps a
-copy. A machine that was told only of its config files, by 0.35.0, is told of the session logs on
+copy. A machine that was told only of its config files, by 0.34.0 or earlier, is told of the session logs on
 its next run, once: the notice it gave is kept in `device.json`. Every send is kept,
 exactly as sent, with when, where to, and what the control plane answered, in
 `~/.config/stanchit/device-last-sent.json`, readable by its owner only. `stanchit device status`
@@ -1907,7 +1927,7 @@ parameter 4, and starts the agent for whoever is logged in now:
 ```sh
 #!/bin/sh
 set -eu
-/usr/local/bin/npm install -g stanchit@0.35.0
+/usr/local/bin/npm install -g stanchit@0.36.0
 mkdir -p "/Library/Application Support/Stanchit"
 printf '%s' "$4" > "/Library/Application Support/Stanchit/token"
 chmod 644 "/Library/Application Support/Stanchit/token"
@@ -1928,7 +1948,7 @@ Set-Content -NoNewline -Path "$dir\token" -Value $DeviceToken
 Set-Content -Path "$dir\device-push.ps1" -Value @'
 $env:STANCHIT_TOKEN = (Get-Content -Raw "$env:ProgramData\Stanchit\token").Trim()
 $env:STANCHIT_API_URL = "https://stanchit.example.com"
-npx -y stanchit@0.35.0 device push
+npx -y stanchit@0.36.0 device push
 '@
 $action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$dir\device-push.ps1`""
 $logon = New-ScheduledTaskTrigger -AtLogOn
@@ -2009,7 +2029,7 @@ What a report contains, in full:
   "schema": 2,
   "installId": "3f9c2a7e-...",
   "runId": "9f3c1b80-...",
-  "auditVersion": "0.35.0",
+  "auditVersion": "0.36.0",
   "context": "ci",
   "serverCount": 7,
   "driftedServerCount": 1,

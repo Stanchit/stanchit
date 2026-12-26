@@ -152,7 +152,9 @@ describe("the CycloneDX a lock gives", () => {
     const bom = write(bomInputFromLock(sampleLock()));
     expect(byRef(bom, "github")).toMatchObject({
       type: "application",
-      name: "@acme/github-mcp",
+      // The scope is the group, as CycloneDX splits it; Dependency-Track showed "@acme/github-mcp" as the name.
+      group: "@acme",
+      name: "github-mcp",
       version: "1.2.3",
       purl: "pkg:npm/%40acme/github-mcp@1.2.3",
       hashes: [{ alg: "SHA-512", content: "07".repeat(64) }],
@@ -217,6 +219,25 @@ describe("the CycloneDX a lock gives", () => {
     expect(property(byRef(bom, "unaudited:laptop"), "stanchit:unaudited")).toEqual(["true"]);
     expect(byRef(bom, "unaudited:intranet")).toMatchObject({ endpoints: ["https://mcp.intranet.example/mcp"], authenticated: true });
     expect(byRef(bom, `unaudited:${pluginKey("private-plugin", "corp")}`)).toMatchObject({ name: "private-plugin" });
+  });
+
+  it("gives an unaudited entry's advisories as vulnerabilities that affect it, as a pinned entry's are", async () => {
+    // The control plane looks advisories up for what it cannot audit too; a BOM without them understated what runs.
+    const advisory: Advisory = { id: "GHSA-1111-2222-3333", aliases: [], severity: "high", summary: "Arbitrary file read", url: "https://osv.dev/vulnerability/GHSA-1111-2222-3333" };
+    const input = bomInputFromLock(sampleLock());
+    const bom = write({
+      entries: input.entries.map((entry) => (entry.key === "github" ? { ...entry, advisories: [advisory] } : entry)),
+      unaudited: (input.unaudited ?? []).map((entry) => (entry.key === "laptop" ? { ...entry, advisories: [advisory] } : entry)),
+    });
+    expect(bom.vulnerabilities?.map((entry) => [entry.id, entry.affects.map((affect) => affect.ref)])).toEqual([["GHSA-1111-2222-3333", ["github", "unaudited:laptop"]]]);
+    expect((await validator())(bom)).toEqual([]);
+  });
+
+  it("states a retired server as retired, not as denied", async () => {
+    const lock = sampleLock();
+    const bom = write({ entries: [{ key: "github", subject: lock.subjects["github"]!, decision: "retired", projects: ["web"] }] });
+    expect(property(byRef(bom, "github"), "stanchit:decision")).toEqual(["retired"]);
+    expect((await validator())(bom)).toEqual([]);
   });
 
   it("writes the same bytes for the same lock, with a serial number taken from them", () => {
