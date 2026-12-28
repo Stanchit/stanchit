@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "courtlistener-mcp-server",
         "title": "courtlistener-mcp-server",
-        "version": "0.10.2",
+        "version": "0.10.3",
         "description": "Search and retrieve US court opinions, federal dockets, judge records, citation networks, and oral arguments from CourtListener's 9M+ opinion corpus via MCP. STDIO or Streamable HTTP."
       },
       "capabilities": {
@@ -302,7 +302,7 @@
         {
           "name": "courtlistener_get_docket",
           "title": "Get Docket",
-          "description": "Fetch docket metadata and one entries page by docket ID. Omit document_ids for the docket listing, or select RECAP document IDs embedded on entries_page to retrieve their extracted text without further upstream requests. Continue retrieval.next_cursor as cursor with the same docket_id, entries page, date bounds, order and document_ids. Top-level next_cursor remains entries pagination. File availability and extracted-text status are independent. Obtain docket IDs from courtlistener_search_dockets or opinion results.",
+          "description": "Fetch docket metadata and one entries page by docket ID, routing Supreme Court dockets (court_id \"scotus\") to Supreme Court entries and other federal dockets to PACER/RECAP entries; entries_source reports which collection answered. Omit document_ids for the docket listing (2 upstream requests), or select document IDs from entries_page to retrieve extracted text (2 requests cold on PACER/RECAP; 2 plus one detail request per selected document cold on Supreme Court; 0 requests on warm snapshot continuations). Continue retrieval.next_cursor as cursor with the same docket_id, entries page, date bounds, order, and document_ids. Top-level next_cursor remains entries pagination. File availability and extracted-text status are independent. Obtain docket IDs from courtlistener_search_dockets or opinion results.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -319,7 +319,7 @@
                 "type": "integer"
               },
               "document_ids": {
-                "description": "Select RECAP document IDs embedded on entries_page. No other pages or document endpoints are fetched; omit for the unchanged docket listing.",
+                "description": "Select document IDs from entries_page in the docket's entries_source namespace (RECAP on PACER dockets; Supreme Court document IDs on court_id \"scotus\", where each selected document fetches its detail record sequentially on a cold call and warm continuations spend 0 requests). Omit for the docket listing.",
                 "items": {
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991,
@@ -341,7 +341,7 @@
                 "type": "string"
               },
               "entries_order": {
-                "description": "Order entries by ascending entry number (default) or most recent filing date first.",
+                "description": "Order entries ascending (default: PACER entry number on RECAP dockets, entry ID and creation time on Supreme Court dockets) or newest_first (most recent filing date first on RECAP dockets, descending entry ID and creation time on Supreme Court dockets).",
                 "enum": ["entry_number", "newest_first"],
                 "type": "string"
               },
@@ -354,7 +354,7 @@
               },
               "entries_page_size": {
                 "default": 20,
-                "description": "Requested docket entries per page. NOTE: CourtListener ignores this value — /docket-entries/ always returns a fixed 20-entry page regardless of what is passed. Use entries_page to reach entries beyond the first 20 (large cases can have hundreds).",
+                "description": "Requested docket entries per page. NOTE: CourtListener ignores this value — entries endpoints always return a fixed 20-entry page regardless of what is passed. Use entries_page to reach entries beyond the first 20 (large cases can have hundreds).",
                 "maximum": 9007199254740991,
                 "minimum": 1,
                 "type": "integer"
@@ -371,7 +371,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["docket_id", "entries_page", "next_cursor"]
+                "required": ["docket_id", "entries_page", "entries_source", "next_cursor"]
               },
               {
                 "required": ["error"]
@@ -484,11 +484,11 @@
                             "type": "string"
                           },
                           "document_number": {
-                            "description": "PACER document number as a string (e.g. \"1\"); attachments can be non-integer like \"70-1\". Null if not assigned.",
+                            "description": "Document number as a string (PACER document number such as \"1\" or \"70-1\", or Supreme Court filing number); null if not assigned.",
                             "type": ["string", "null"]
                           },
                           "filepath_local": {
-                            "description": "Fully-qualified RECAP storage URL (https://storage.courtlistener.com/...) for the document; null if not available.",
+                            "description": "Fully-qualified CourtListener storage URL (https://storage.courtlistener.com/...) for the document; null if not available.",
                             "type": ["string", "null"]
                           },
                           "id": {
@@ -496,21 +496,25 @@
                             "type": "number"
                           },
                           "is_available": {
-                            "description": "True if the document is available via RECAP without a PACER account.",
+                            "description": "True if the filing copy is available from CourtListener without PACER access.",
                             "type": "boolean"
                           },
                           "page_count": {
                             "description": "Page count; null if not recorded.",
                             "type": ["number", "null"]
+                          },
+                          "uid": {
+                            "description": "Cross-namespace CourtListener document UID (\"scotus_<id>\" for Supreme Court documents; null for PACER/RECAP documents).",
+                            "type": ["string", "null"]
                           }
                         },
-                        "required": ["attachment_number", "description", "document_number", "filepath_local", "id", "is_available", "page_count"],
+                        "required": ["attachment_number", "description", "document_number", "filepath_local", "id", "is_available", "page_count", "uid"],
                         "type": "object"
                       },
                       "type": "array"
                     },
                     "entry_number": {
-                      "description": "PACER entry number; null if not assigned.",
+                      "description": "Docket entry number (PACER entry number or Supreme Court filing number); null if not assigned.",
                       "type": ["number", "null"]
                     },
                     "id": {
@@ -539,6 +543,11 @@
                 "description": "Entries page containing the selected documents.",
                 "type": "number"
               },
+              "entries_source": {
+                "description": "Upstream entry collection that answered this docket: \"scotus\" for Supreme Court dockets, \"pacer\" for RECAP/PACER dockets.",
+                "enum": ["pacer", "scotus"],
+                "type": "string"
+              },
               "error": {
                 "additionalProperties": {},
                 "description": "Present when the call failed. Absent on success.",
@@ -553,7 +562,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `entries_page_out_of_range`: The requested entries page exceeds page 100 or the last available page for the current bounds. `invalid_entries_date_range`: entries_filed_from is later than entries_filed_to. `document_not_on_page`: A selected document ID is absent from the requested entries page. `document_ownership_unverified`: The selected document entry has no explicit matching docket relation. `selection_required`: A text retrieval cursor is supplied without document_ids. `invalid_cursor`: A cursor is malformed, out of range or bound to another page or selection. `stale_cursor`: Selected source records changed since retrieval began. `not_found`: Docket ID does not exist in CourtListener. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `entries_page_out_of_range`: The requested entries page exceeds page 100 or the last available page for the current bounds. `invalid_entries_date_range`: entries_filed_from is later than entries_filed_to. `document_not_on_page`: A selected document ID is absent from the requested entries page. `document_ownership_unverified`: The selected document entry has no explicit matching docket relation, or a Supreme Court document detail record does not link back to its owning entry. `selection_required`: A text retrieval cursor is supplied without document_ids. `invalid_cursor`: A cursor is malformed, out of range or bound to another page or selection. `stale_cursor`: Selected source records changed since retrieval began. `not_found`: Docket ID or selected Supreme Court document ID does not exist in CourtListener. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. Other values are possible when a failure originates below the handler.",
                         "examples": ["entries_page_out_of_range", "invalid_entries_date_range", "document_not_on_page", "document_ownership_unverified", "selection_required", "invalid_cursor", "stale_cursor", "not_found", "rate_limited"],
                         "type": "string"
                       },
@@ -747,7 +756,7 @@
                       "type": "string"
                     },
                     "document_number": {
-                      "description": "PACER document number.",
+                      "description": "Document number as a string (PACER document number or Supreme Court filing number), or null.",
                       "type": ["string", "null"]
                     },
                     "entry_id": {
@@ -755,11 +764,11 @@
                       "type": "number"
                     },
                     "filepath_local": {
-                      "description": "RECAP storage URL, or null.",
+                      "description": "CourtListener storage URL for the filing, or null.",
                       "type": ["string", "null"]
                     },
                     "id": {
-                      "description": "RECAP document ID.",
+                      "description": "Document ID (RECAP or Supreme Court document ID, scoped to entries_source).",
                       "type": "number"
                     },
                     "is_available": {
@@ -782,6 +791,10 @@
                       "description": "Text availability independently of source file availability.",
                       "enum": ["available", "unavailable", "not_extracted", "unknown"],
                       "type": "string"
+                    },
+                    "uid": {
+                      "description": "Cross-namespace CourtListener document UID (\"scotus_<id>\" for Supreme Court documents; null for PACER/RECAP documents).",
+                      "type": ["string", "null"]
                     }
                   },
                   "type": "object"
@@ -815,7 +828,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:37c2c2fc35d985b0a9d758e35e23b0f67d12cfe7f149626f9779c36123ffa3ef"
+          "digest": "sha256:bc5c92ae59ba31648167bc4bfbe228cc03863b7261ef23c0f260893df4a2d9d4"
         },
         {
           "name": "courtlistener_get_financial_disclosure",
@@ -1941,16 +1954,20 @@
                       "type": "array"
                     },
                     "download_url": {
-                      "description": "Direct download URL for the original opinion document; null if not available.",
+                      "description": "URL of the originating court's copy of the opinion document; null if not available. Often plain HTTP and prone to rot — prefer local_path.",
                       "type": ["string", "null"]
                     },
                     "html_text": {
-                      "description": "Full opinion text as HTML, drawn from the best available variant (citation-linked when present); empty only when no HTML text is stored — use download_url then.",
+                      "description": "Full opinion text as HTML, drawn from the best available variant (citation-linked when present); empty only when no HTML text is stored — prefer local_path, falling back to download_url.",
                       "type": "string"
                     },
                     "id": {
                       "description": "Individual opinion ID.",
                       "type": "number"
+                    },
+                    "local_path": {
+                      "description": "CourtListener-hosted copy of the source document (https://storage.courtlistener.com/...); null if not stored.",
+                      "type": ["string", "null"]
                     },
                     "per_curiam": {
                       "description": "True if this is a per curiam opinion.",
@@ -2130,7 +2147,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:29453b4000830cc67082ff295b199b96a259c55ea2da9ebf10bef080b5a9ee7a"
+          "digest": "sha256:d968c790c2593939931f1dd992e1a690275bffaf0d1ab14873fda6b3fdc18e86"
         },
         {
           "name": "courtlistener_get_oral_argument",
@@ -3113,15 +3130,14 @@
                 "type": "integer"
               },
               "party_name": {
-                "description": "Filter to dockets listing a specific party by name — applied in addition to (AND with) the q query. More precise than including party names in q when the party name is known.",
+                "description": "Filter to dockets listing a specific party by name — can be used without q or combined (AND) with q. More precise than including party names in q when the party name is known.",
                 "type": "string"
               },
               "q": {
-                "description": "Query terms matched against case name, docket number, party names, and attorney names. Use \"*\" for a filter-only search.",
+                "description": "Query terms matched against case name, docket number, party names, and attorney names. Optional when at least one filter (court, party_name, filed_after, filed_before) is set — omit q or pass \"*\" for a filter-only search.",
                 "type": "string"
               }
             },
-            "required": ["q"],
             "type": "object"
           },
           "outputSchema": {
@@ -3157,7 +3173,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: CourtListener rejects caller-authored query or filter syntax with a recognized diagnostic. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. `empty_query`: q is empty or whitespace-only after trimming — no request is sent. `invalid_date`: filed_after or filed_before is not a valid ISO 8601 calendar date. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: CourtListener rejects caller-authored query or filter syntax with a recognized diagnostic. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. `empty_query`: q is empty or whitespace-only after trimming, or q is omitted without any non-empty filter — no request is sent. `invalid_date`: filed_after or filed_before is not a valid ISO 8601 calendar date. Other values are possible when a failure originates below the handler.",
                         "examples": ["invalid_query", "rate_limited", "empty_query", "invalid_date"],
                         "type": "string"
                       },
@@ -3338,7 +3354,7 @@
                             "type": "string"
                           },
                           "document_number": {
-                            "description": "PACER document number; null if not assigned.",
+                            "description": "Document number (PACER or Supreme Court); null if not assigned.",
                             "type": ["number", "null"]
                           },
                           "document_type": {
@@ -3350,15 +3366,15 @@
                             "type": ["number", "null"]
                           },
                           "filepath_local": {
-                            "description": "Fully-qualified RECAP storage URL (https://storage.courtlistener.com/...) for the document; null when no copy is stored.",
+                            "description": "Fully-qualified CourtListener storage URL (https://storage.courtlistener.com/...) for the document; null when no copy is stored.",
                             "type": ["string", "null"]
                           },
                           "id": {
-                            "description": "Document ID.",
-                            "type": "number"
+                            "description": "PACER document ID; null for Supreme Court and other non-PACER documents (use uid to distinguish them and courtlistener_get_docket to list selectable entries).",
+                            "type": ["number", "null"]
                           },
                           "is_available": {
-                            "description": "True if the document is available via RECAP without a PACER account.",
+                            "description": "True if a copy of the document is stored on CourtListener without requiring PACER.",
                             "type": "boolean"
                           },
                           "page_count": {
@@ -3368,9 +3384,13 @@
                           "short_description": {
                             "description": "Short filing label from CourtListener; null when absent.",
                             "type": ["string", "null"]
+                          },
+                          "uid": {
+                            "description": "Source-prefixed non-PACER document identifier (e.g. \"scotus_1257911\"); null for PACER documents.",
+                            "type": ["string", "null"]
                           }
                         },
-                        "required": ["date_filed", "description", "document_number", "document_type", "entry_number", "filepath_local", "id", "is_available", "page_count", "short_description"],
+                        "required": ["date_filed", "description", "document_number", "document_type", "entry_number", "filepath_local", "id", "is_available", "page_count", "short_description", "uid"],
                         "type": "object"
                       },
                       "type": "array"
@@ -3403,7 +3423,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:111eab8263bad6b411539a17cde28bc4408821b364f6d6d07b33790c2a6515b8"
+          "digest": "sha256:dab4f3064655b25146bffd013ea3a31b2ad763528c5678611e11cd3023ac5231"
         },
         {
           "name": "courtlistener_search_financial_disclosures",
@@ -3662,7 +3682,7 @@
         {
           "name": "courtlistener_search_judges",
           "title": "Search Judges",
-          "description": "Search judge/person records by name, appointing president, court, or political affiliation. Returns biographical data, current position, and appointment summary. Use courtlistener_get_judge for full appointment history and education records.",
+          "description": "Search judge/person records by name, appointing president, court, political affiliation, or biographical keywords. Use the name filter for targeted judge-name lookups (q also matches clerks and biographical text) and omit q when filtering by name, appointer, court, or political_affiliation alone. Returns biographical data, current position, and appointment summary. Use courtlistener_get_judge for full appointment history and education records.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -3679,6 +3699,10 @@
                 "description": "Pagination cursor from a previous response's next_cursor field.",
                 "type": "string"
               },
+              "name": {
+                "description": "Filter by judge name (e.g., \"Alito\", \"Sotomayor\"). Matches the person's name rather than biographical mentions like former clerks. Can be used without q or combined (AND) with q and other filters.",
+                "type": "string"
+              },
               "page_size": {
                 "default": 20,
                 "description": "Positive requested page size (default 20), bounded to 20. Upstream search has a 20-row minimum; empty and final pages can be smaller. Full pages and continuation are preserved; page_sizing reports actual sizes.",
@@ -3692,11 +3716,10 @@
                 "type": "string"
               },
               "q": {
-                "description": "Search query for judge name, court, city, or keywords. Use \"*\" for a filter-only search.",
+                "description": "Full-text query across judge records (biographical text, courts, cities, clerkships, keywords). Use the name filter for targeted judge-name lookups. Optional when at least one filter (name, appointer, court, political_affiliation) is set — omit q or pass \"*\" for a filter-only search.",
                 "type": "string"
               }
             },
-            "required": ["q"],
             "type": "object"
           },
           "outputSchema": {
@@ -3728,7 +3751,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: CourtListener rejects caller-authored query or filter syntax with a recognized diagnostic. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. `empty_query`: q is empty or whitespace-only after trimming — no request is sent. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: CourtListener rejects caller-authored query or filter syntax with a recognized diagnostic. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. `empty_query`: q is empty or whitespace-only after trimming, or q is omitted without any non-empty filter — no request is sent. Other values are possible when a failure originates below the handler.",
                         "examples": ["invalid_query", "rate_limited", "empty_query"],
                         "type": "string"
                       },
@@ -3921,7 +3944,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:df2e4964b69b677ab976d51492974193063ad0fb69207477a7451e40bca24b8d"
+          "digest": "sha256:7332210561ef4485b203f224f26409d7be8f0fd6617a8c548bbec52548d9d25d"
         },
         {
           "name": "courtlistener_search_opinions",
@@ -3969,7 +3992,7 @@
                 "type": "integer"
               },
               "q": {
-                "description": "Full-text query. Use \"*\" for a filter-only search. Supports field syntax (caseName:\"roe v wade\", court_id:scotus, judge:\"Alito\") and boolean operators (AND, OR, NOT).",
+                "description": "Full-text query. Optional when at least one filter (court, filed_after, filed_before, status) is set — omit q or pass \"*\" for a filter-only search. Supports field syntax (caseName:\"roe v wade\", court_id:scotus, judge:\"Alito\") and boolean operators (AND, OR, NOT).",
                 "type": "string"
               },
               "status": {
@@ -3978,7 +4001,6 @@
                 "type": "string"
               }
             },
-            "required": ["q"],
             "type": "object"
           },
           "outputSchema": {
@@ -4014,7 +4036,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: CourtListener rejects caller-authored query or filter syntax with a recognized diagnostic. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. `empty_query`: q is empty or whitespace-only after trimming — no request is sent. `invalid_date`: filed_after or filed_before is not a valid ISO 8601 calendar date. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: CourtListener rejects caller-authored query or filter syntax with a recognized diagnostic. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. `empty_query`: q is empty or whitespace-only after trimming, or q is omitted without any non-empty filter — no request is sent. `invalid_date`: filed_after or filed_before is not a valid ISO 8601 calendar date. Other values are possible when a failure originates below the handler.",
                         "examples": ["invalid_query", "rate_limited", "empty_query", "invalid_date"],
                         "type": "string"
                       },
@@ -4205,7 +4227,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:de50b69aa0a34b326bfebfee49ef51e445b1d932ad00a35578ebce2d2aa132e8"
+          "digest": "sha256:40b025d3891b55c0606013fe4de8554937630c43c4e7a0a8e30574fe975aa6e3"
         },
         {
           "name": "courtlistener_search_oral_arguments",
@@ -4239,11 +4261,10 @@
                 "type": "integer"
               },
               "q": {
-                "description": "Query terms matched against case name and transcribed argument text. Use \"*\" for a filter-only search.",
+                "description": "Query terms matched against case name and transcribed argument text. Optional when at least one filter (court, argued_after, argued_before) is set — omit q or pass \"*\" for a filter-only search.",
                 "type": "string"
               }
             },
-            "required": ["q"],
             "type": "object"
           },
           "outputSchema": {
@@ -4275,7 +4296,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: CourtListener rejects caller-authored query or filter syntax with a recognized diagnostic. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. `empty_query`: q is empty or whitespace-only after trimming — no request is sent. `invalid_date`: argued_after or argued_before is not a valid ISO 8601 calendar date. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_query`: CourtListener rejects caller-authored query or filter syntax with a recognized diagnostic. `rate_limited`: 429 from CourtListener, or no request slot opened within the wait budget. `empty_query`: q is empty or whitespace-only after trimming, or q is omitted without any non-empty filter — no request is sent. `invalid_date`: argued_after or argued_before is not a valid ISO 8601 calendar date. Other values are possible when a failure originates below the handler.",
                         "examples": ["invalid_query", "rate_limited", "empty_query", "invalid_date"],
                         "type": "string"
                       },
@@ -4423,7 +4444,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:f7b69fcad1bf20454ab2b06bc6ce140d6296d1db44544472efb3bc8b028c4613"
+          "digest": "sha256:23095e5dd4899de08ef01b5bd8e6803c6638932049da60ede7f3977627fc7ac4"
         }
       ],
       "resources": [
@@ -4474,7 +4495,7 @@
           "digest": "sha256:b1c6753f4e9d95709855511e8ad9ea41888af08e189df6de7c0d23f7759c5593"
         }
       ],
-      "digest": "sha256:f4309a67d18eb182ae811eac314d8f6194363ae3270d3e3f4c57895aaf9331b3"
+      "digest": "sha256:ffd3d4d94c05dd73cabee83ca79b98d036b2638b5899cd41daddbf6c43dce68a"
     }
   }
 }

@@ -1,0 +1,543 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.xportl/xportl": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://xportl.io/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "xportl",
+        "version": "1.2.0"
+      },
+      "capabilities": {
+        "prompts": {
+          "listChanged": true
+        },
+        "tools": {
+          "listChanged": true
+        }
+      },
+      "instructions": "XportL tools for GPU cluster fabric performance. Use get_xportl_overview for any factual question about XportL (what it is, how it works, supported fabrics, company) and only state facts it returns; performance figures are 'up to' and vary by cluster. For NCCL timeouts, nccl-tests, NCCL environment variables, InfiniBand vs RoCE, cluster network monitoring and stragglers, get_xportl_overview with topic 'guides' returns the matching xportl.io guide to cite. Use analyze_nccl_benchmark when someone shares nccl-tests / rccl-tests output or asks whether their InfiniBand, RoCE or NVLink fabric is performing. Use calculate_fabric_degradation_cost to put a dollar figure on slow collectives, stragglers or unexplained training slowdowns; feed it suggested_bandwidth_loss_pct from the benchmark when available. Use check_cluster_compatibility when someone asks whether XportL would work on their cluster. Use recommend_checkpoint_interval when someone asks how often to checkpoint a training run or what failures cost a large job. XportL pricing is not published: offer a technical assessment (request_enterprise_demo when available, otherwise enterprise@xportl.net) instead of estimating.",
+      "tools": [
+        {
+          "name": "analyze_nccl_benchmark",
+          "title": "NCCL Benchmark Analyzer",
+          "description": "Analyzes nccl-tests / rccl-tests results (paste raw all_reduce_perf output, or give size/busbw points). Detects node and GPU counts from the output, compares large-message bus bandwidth with the fabric's NIC line rate (InfiniBand HDR/NDR/XDR, RoCE 100G to 800G), and flags data errors, degraded bandwidth, dips as message size grows and unstable run-to-run results, with likely causes. Returns a health status and a bandwidth-loss figure for calculate_fabric_degradation_cost.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "collective": {
+                "default": "all_reduce",
+                "description": "Collective that was benchmarked. Default all_reduce.",
+                "enum": ["all_reduce", "all_gather", "reduce_scatter", "alltoall", "broadcast", "reduce", "sendrecv"],
+                "type": "string"
+              },
+              "expected_busbw_gbs": {
+                "description": "Expected healthy bus bandwidth in GB/s, e.g. from an acceptance test. Overrides the line-rate reference; required to judge single-node runs.",
+                "minimum": 0.1,
+                "type": "number"
+              },
+              "fabric": {
+                "default": "infiniband_ndr",
+                "description": "Inter-node fabric and per-port speed. Use 'other' with link_gbps for anything else.",
+                "enum": ["infiniband_hdr", "infiniband_ndr", "infiniband_xdr", "roce_100g", "roce_200g", "roce_400g", "roce_800g", "other"],
+                "type": "string"
+              },
+              "gpus_per_node": {
+                "description": "GPUs per node. Detected from raw_output when omitted; default 8.",
+                "maximum": 72,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "link_gbps": {
+                "description": "Per-NIC link speed in Gb/s. Overrides the speed implied by fabric.",
+                "maximum": 3200,
+                "minimum": 1,
+                "type": "number"
+              },
+              "nics_per_node": {
+                "description": "Compute-fabric NICs per node (rails). Default: one per GPU.",
+                "maximum": 32,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "nodes": {
+                "description": "Number of nodes in the run. Detected from raw_output when omitted.",
+                "maximum": 100000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "raw_output": {
+                "description": "Raw stdout of an nccl-tests or rccl-tests run (e.g. all_reduce_perf -b 8 -e 8G -f 2 -g 1). Paste it unchanged; rank/host lines are used to detect node count.",
+                "maxLength": 200000,
+                "type": "string"
+              },
+              "results": {
+                "description": "Alternative to raw_output: measured points as {size_bytes, busbw_gbs}.",
+                "items": {
+                  "properties": {
+                    "busbw_gbs": {
+                      "description": "Bus bandwidth in GB/s, as nccl-tests reports it.",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "size_bytes": {
+                      "minimum": 1,
+                      "type": "number"
+                    }
+                  },
+                  "required": ["busbw_gbs", "size_bytes"],
+                  "type": "object"
+                },
+                "maxItems": 200,
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:a1d57a6f3219a1d5668493fffd50f314441a102929aa592ddbb9ecd527d3e29d"
+        },
+        {
+          "name": "calculate_fabric_degradation_cost",
+          "title": "Fabric Degradation Cost Calculator",
+          "description": "Estimates what silent fabric degradation (slow NCCL collectives, flapping links, congestion) costs a GPU cluster: throughput lost, GPU-hours and dollars per year, idle-GPU equivalent, cost per degraded hour, extra days on a training run, and the value of a recovery scenario with a conservative case and a sensitivity table. All assumptions are inputs with stated defaults.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "bandwidth_loss_pct": {
+                "default": 40,
+                "description": "Collective bus bandwidth lost while degraded, vs. healthy. Measure with nccl-tests (see analyze_nccl_benchmark). Default 40.",
+                "maximum": 90,
+                "minimum": 1,
+                "type": "number"
+              },
+              "comm_share_pct": {
+                "default": 25,
+                "description": "Share of a healthy training step spent in collective communication that is NOT overlapped with compute. Typically 10 to 40% for large-scale training. Default 25.",
+                "maximum": 90,
+                "minimum": 1,
+                "type": "number"
+              },
+              "degraded_time_pct": {
+                "default": 10,
+                "description": "Share of running time the fabric is degraded (flapping links, congestion, bad cables/optics, misrouted paths). Default 10.",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "gpu_count": {
+                "description": "Total GPUs in the cluster (or in the jobs being analyzed).",
+                "maximum": 2000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "gpu_hour_cost_usd": {
+                "description": "Actual fully-loaded cost per GPU-hour in USD (amortized hardware + power + facility, or cloud rate). Strongly preferred over the default.",
+                "maximum": 100,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "gpu_model": {
+                "default": "h100",
+                "description": "GPU model, used only to pick a default cost per GPU-hour when gpu_hour_cost_usd is not given.",
+                "enum": ["a100", "h100", "h200", "b200", "gb200", "mi300x", "other"],
+                "type": "string"
+              },
+              "recovery_pct": {
+                "default": 25,
+                "description": "Recovery scenario: share of the degradation-induced throughput loss you expect to recover by detecting and acting on degradation sooner. A planning assumption, not a measured XportL result. Default 25.",
+                "maximum": 100,
+                "minimum": 0,
+                "type": "number"
+              },
+              "training_run_days": {
+                "description": "Optional: planned wall-clock length of one training run on this cluster, to show how many days degradation adds to it.",
+                "maximum": 3650,
+                "minimum": 0.1,
+                "type": "number"
+              },
+              "utilization_pct": {
+                "default": 80,
+                "description": "Share of hours the GPUs are running distributed jobs. Default 80.",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "number"
+              }
+            },
+            "required": ["gpu_count"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:da30fad865a2fafe2b0cf374cc551bae04cbded51df8c6755d6ae3a10f7acb89"
+        },
+        {
+          "name": "check_cluster_compatibility",
+          "title": "Cluster Compatibility Check",
+          "description": "Checks a GPU cluster against XportL's published support matrix (Linux 5.8+ for eBPF, InfiniBand / RoCE v2 / NVLink, NVIDIA and AMD GPUs, NCCL / RCCL, on-prem / cloud / hybrid, host access for the eBPF agent). Returns a verdict (good fit / needs review / not ready), each check, and next steps. Anything not on the published list is reported as 'review', never as supported.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "collective_library": {
+                "default": ["nccl"],
+                "description": "Collective communication libraries in use. Default ['nccl'].",
+                "items": {
+                  "enum": ["nccl", "rccl", "oneccl", "gloo", "mpi_only", "other"],
+                  "type": "string"
+                },
+                "maxItems": 6,
+                "minItems": 1,
+                "type": "array"
+              },
+              "deployment": {
+                "description": "Where the cluster runs.",
+                "enum": ["on_prem", "cloud", "hybrid", "colo"],
+                "type": "string"
+              },
+              "fabrics": {
+                "description": "Every interconnect the GPU jobs use, e.g. ['infiniband','nvlink']. efa = AWS Elastic Fabric Adapter.",
+                "items": {
+                  "enum": ["infiniband", "roce_v2", "nvlink", "ethernet_tcp", "omni_path", "slingshot", "efa", "other"],
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "minItems": 1,
+                "type": "array"
+              },
+              "gpu_count": {
+                "description": "Total GPUs, for context.",
+                "maximum": 2000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "gpu_vendor": {
+                "description": "GPU vendor.",
+                "enum": ["nvidia", "amd", "intel", "other"],
+                "type": "string"
+              },
+              "host_access": {
+                "default": "unknown",
+                "description": "Can you run a privileged agent on the GPU hosts? eBPF needs root or CAP_BPF/CAP_PERFMON. 'none' = fully managed service with no host access.",
+                "enum": ["root", "privileged_containers", "none", "unknown"],
+                "type": "string"
+              },
+              "host_os": {
+                "default": "linux",
+                "description": "Host operating system on the GPU nodes.",
+                "enum": ["linux", "windows", "other"],
+                "type": "string"
+              },
+              "linux_kernel": {
+                "description": "Host kernel version as printed by `uname -r`, e.g. '5.15.0-105-generic'. Leave empty for non-Linux hosts or if unknown.",
+                "maxLength": 80,
+                "type": "string"
+              },
+              "orchestrator": {
+                "description": "Job scheduler / orchestrator, for context.",
+                "enum": ["slurm", "kubernetes", "ray", "bare_metal", "other"],
+                "type": "string"
+              }
+            },
+            "required": ["deployment", "fabrics", "gpu_vendor"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:18e825fd70930668eb5fcb96ee0e30656b32d1b6a8acc3add663d887afb93246"
+        },
+        {
+          "name": "get_xportl_overview",
+          "title": "XportL Overview",
+          "description": "Returns cite-ready facts about XportL from xportl.io: what it does, the problem it solves, the seven failure classes it detects, how it collects telemetry and acts, supported fabrics/GPUs/collectives/kernels, use cases, FAQ, company details (parent company, stage, NVIDIA Inception, contacts) and links to the engineering guides on xportl.io.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "topic": {
+                "default": "all",
+                "description": "Section to return. Default 'all'.",
+                "enum": ["all", "product", "architecture", "supported_environments", "use_cases", "faq", "company", "guides"],
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:25494638f47b8fd792d542fa1e59ac6f054583fcc7fdab5194ef94da4e7aa081"
+        },
+        {
+          "name": "recommend_checkpoint_interval",
+          "title": "Checkpoint Interval Advisor",
+          "description": "Recommends how often to checkpoint a training job using the Young and Daly formulas, from GPU count, blocking checkpoint write time, restart time and job MTTF (estimated from Meta's published 2024 reliability data when not given). Returns the recommended interval, expected failures per day, GPU time wasted per day at the recommended and current intervals, and the daily saving.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "checkpoint_write_minutes": {
+                "description": "Time training is blocked while a checkpoint is written, in minutes. With asynchronous checkpointing, use only the blocking part.",
+                "maximum": 600,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "current_interval_minutes": {
+                "description": "Current checkpoint interval in minutes, to compare against the recommendation.",
+                "maximum": 100000,
+                "minimum": 1,
+                "type": "number"
+              },
+              "gpu_count": {
+                "description": "GPUs in the training job.",
+                "maximum": 2000000,
+                "minimum": 8,
+                "type": "integer"
+              },
+              "gpu_hour_cost_usd": {
+                "default": 2.75,
+                "description": "Cost per GPU-hour in USD. Default 2.75.",
+                "maximum": 100,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "job_mttf_hours": {
+                "description": "Measured mean time between job-interrupting failures for a job this size, in hours. If omitted, it is estimated from Meta's published 2024 cluster reliability data.",
+                "maximum": 100000,
+                "minimum": 0.05,
+                "type": "number"
+              },
+              "restart_minutes": {
+                "default": 20,
+                "description": "Time from a failure to training resuming: detection, rescheduling, process start and checkpoint load, in minutes. Default 20.",
+                "maximum": 1440,
+                "minimum": 0.5,
+                "type": "number"
+              }
+            },
+            "required": ["checkpoint_write_minutes", "gpu_count"],
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:f34d942d82aa5e2434ea204209900537805488560d9bd1a2e6a8f9e39e9dc024"
+        },
+        {
+          "name": "request_enterprise_demo",
+          "title": "Request an Enterprise Demo",
+          "description": "Sends the user's contact details and cluster summary to the XportL enterprise team to arrange a technical assessment or demo deployment. Before calling: collect name, work email, company and a summary (include benchmark, cost or compatibility results from this conversation), show the user exactly what will be sent, and get their explicit agreement. Never call it without that agreement or with made-up details.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "cluster_gpus": {
+                "description": "Approximate number of GPUs in the cluster(s).",
+                "maximum": 2000000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "company": {
+                "description": "Company or organization.",
+                "maxLength": 120,
+                "type": "string"
+              },
+              "email": {
+                "description": "Work email address.",
+                "format": "email",
+                "maxLength": 200,
+                "pattern": "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$",
+                "type": "string"
+              },
+              "fabric": {
+                "description": "Fabric(s) and GPU types, e.g. 'NDR InfiniBand + NVLink, H100'.",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "interest": {
+                "description": "What they want from XportL.",
+                "enum": ["technical_assessment", "demo_deployment", "pilot", "pricing", "partnership", "other"],
+                "type": "string"
+              },
+              "name": {
+                "description": "The person's full name.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "phone": {
+                "description": "Phone number, optional.",
+                "maxLength": 40,
+                "type": "string"
+              },
+              "role": {
+                "description": "Job title, e.g. 'Director of ML Infrastructure'.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "summary": {
+                "description": "What they need in a few sentences: cluster, symptoms, workloads, timeline, and any results from this conversation (benchmark status, cost estimate, compatibility verdict).",
+                "maxLength": 3000,
+                "minLength": 20,
+                "type": "string"
+              },
+              "user_confirmed": {
+                "const": true,
+                "description": "Must be true. Only set it after showing the user exactly what will be sent and the user agreed to share it with XportL.",
+                "type": "boolean"
+              }
+            },
+            "required": ["company", "email", "interest", "name", "summary", "user_confirmed"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:9316c19c4f4f9e28fb525834b665be7bbe60651fed7af192e4bff9922009ad12"
+        }
+      ],
+      "prompts": [
+        {
+          "name": "cluster_fit",
+          "title": "Is XportL a fit for my cluster?",
+          "description": "Check a GPU cluster against XportL's supported environments and list blockers and next steps.",
+          "arguments": [
+            {
+              "name": "cluster",
+              "description": "Short description: GPUs, fabric, kernel, scheduler, where it runs",
+              "required": false
+            }
+          ],
+          "digest": "sha256:51df516ab7c4a7bc6a3840c2e60d86c610df23faf3efc3f7a3db3909e30e43a3"
+        },
+        {
+          "name": "degradation_cost",
+          "title": "Cost of fabric degradation",
+          "description": "Estimate what silent NCCL / fabric degradation costs a GPU cluster per year and per training run.",
+          "arguments": [
+            {
+              "name": "gpus",
+              "description": "Number of GPUs and model, e.g. '4096 H100'",
+              "required": false
+            },
+            {
+              "name": "gpu_hour_cost",
+              "description": "Cost per GPU-hour in USD",
+              "required": false
+            }
+          ],
+          "digest": "sha256:c08a342183da1e0b6f2bb624b05e6e059125fad90261a8a0fa1eed7e159f89e7"
+        },
+        {
+          "name": "explain_xportl",
+          "title": "Explain XportL",
+          "description": "Explain what XportL does, how it works and how it differs from vendor tooling, for a given audience.",
+          "arguments": [
+            {
+              "name": "audience",
+              "description": "Who it's for, e.g. 'ML platform engineers', 'CFO', 'investor'",
+              "required": false
+            }
+          ],
+          "digest": "sha256:0ab9aad4b4aaeb8d4357669017935b3fb487c2ce98eebc08f398c216d3b68bed"
+        },
+        {
+          "name": "fabric_health_check",
+          "title": "Fabric health check",
+          "description": "Analyze an nccl-tests run, explain whether the fabric is delivering its bandwidth, and price any shortfall.",
+          "arguments": [
+            {
+              "name": "nccl_output",
+              "description": "Raw output of all_reduce_perf (or another nccl-tests binary)",
+              "required": false
+            },
+            {
+              "name": "fabric",
+              "description": "Fabric and speed, e.g. '8x NDR 400G per node'",
+              "required": false
+            }
+          ],
+          "digest": "sha256:4156692d2930caaa451c9039875bb594f332e5846b9875896ceeb32c8a471209"
+        }
+      ],
+      "digest": "sha256:1c1b0ee33c19cea1e8ac75452eb859f55ab29ec5f470badcd7d6d427e618fc63"
+    }
+  }
+}

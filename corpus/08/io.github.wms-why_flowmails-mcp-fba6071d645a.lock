@@ -394,6 +394,21 @@
           "digest": "sha256:a709908e388b17c5945185072a88524a193b59afa713249f7bba5346d74d0e25"
         },
         {
+          "name": "list_email_templates",
+          "description": "List the outbound email templates available to this account: the five built-in public templates (otp_verification, magic_link_login, password_reset, email_confirmation, security_alert) plus this account'''s approved custom templates. Each entry carries its variable schema — the names and types to pass as `variables` to `send_email` — and public templates carry their supported locales and content. Read-only; call it before `send_email` with `templateId`.",
+          "inputSchema": {
+            "properties": {},
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:c802c5850f1af27365ce74cff25379d9d244390cb58877a96360538cc5c40032"
+        },
+        {
           "name": "list_events",
           "description": "Read the inbound event log for the account. Returns one row per received message with the mailbox it landed in, the sender, the subject line and the message id — no message bodies. Use `after` to resume from the previous page's `nextCursor`, and the filters to narrow the page (a case-insensitive substring for `subject`). Call `get_email` with a row's `messageId` to read the content.",
           "inputSchema": {
@@ -545,8 +560,16 @@
         },
         {
           "name": "send_email",
-          "description": "Send an email from the account's bound domain. Requires a credential bound to a domain — a listen-only credential cannot send. A credential bound to several domains picks the one the `from` address is on; a `from` outside that set is refused. A domain with no outbound provider configured is refused with `sending_not_configured` (enable sending in the dashboard first). Pass `replyToMessageId` (a `messageId` from `list_events` or `get_email`) to send a reply in the same thread. Returns the message id and the SMTP Message-ID, which `get_send_status` accepts. Several recipients each get their own message, and the answer reports what happened to EACH address: `status` is `sent`, `partial` (some refused) or `failed` (all refused), and `recipients` carries every address with its own verdict and reason. A domain on the platform-managed channel carries transactional and one-to-one mail only: bulk marketing and cold outreach are refused with `outbound_policy_rejected` (422), and a domain paused by the abuse breakers answers `domain_send_paused` (429). Both carry a `guidanceUrl`; the way to send a campaign is to switch that domain to its own sending account (BYO) in the dashboard — receiving, reading and BYO sending are never affected by a pause. Replying to a message that really arrived, to at most three recipients on its original sender, is always allowed without a content check.",
+          "description": "Send an email from the account's bound domain. Requires a credential bound to a domain — a listen-only credential cannot send. A credential bound to several domains picks the one the `from` address is on; a `from` outside that set is refused (`from_domain_mismatch`). A domain with no outbound provider configured is refused with `sending_not_configured` (enable sending in the dashboard first). Managed (`flowmails`) outbound has five governed tracks: T1 verified replies and T2 verified recipients (transactional/conversational), T3 reviewed templates (transactional/conversational), T4 Enterprise freeform (transactional/conversational), and T5 Enterprise marketing on a dedicated marketing domain/subdomain. T5 requires Enterprise `marketingOutbound`, accepted versioned terms (`managed_policy_acceptance_required` when missing/stale), a configured dedicated marketing sender node (`marketing_sender_unavailable` fail-closed), DNS readiness (`marketing_dns_not_ready`), and a non-frozen marketing capability (`capability_frozen`); it enforces ramp limits (`marketing_ramp_limit_exceeded`), per-recipient 24h frequency limits (`recipient_frequency_limit_exceeded`), one envelope per recipient with no `cc`/`bcc`/`sendAt`/caller `listUnsubscribe` (`marketing_envelope_invalid`, `marketing_scheduled_send_unsupported`), and automatically injects the platform-hosted RFC 8058 one-click unsubscribe URL. Content is checked asynchronously after acceptance, so a content verdict never blocks or refuses the current send and can only throttle, freeze or pause future sends. Pass `replyToMessageId` (a `messageId` from `list_events` or `get_email`) to send a reply in the same thread. For a template send, discover available `templateId` values and schemas with `list_email_templates`, then pass `templateId`, `variables` and optional `locale` (mutually exclusive with `subject`/`text`/`html`); on Base and Pro, managed sends to unverified recipients require a template (`template_required_for_plan`). Returns the message id and SMTP Message-ID, which `get_send_status` accepts. Several recipients each get their own message, and the answer reports what happened to EACH address: `status` is `sent`, `partial` or `failed`, and `recipients` carries every address with its own verdict and reason. A paused domain answers `domain_send_paused` (429) with `reason` and `guidanceUrl`; switch that domain to its own sending account (BYO) or request review in the dashboard. Receiving, reading and BYO sending are never affected by a pause.",
           "inputSchema": {
+            "anyOf": [
+              {
+                "required": ["subject"]
+              },
+              {
+                "required": ["templateId"]
+              }
+            ],
             "properties": {
               "attachments": {
                 "description": "Optional: files to attach. The bytes travel with the request, so keep them small — this is a mail attachment, not a file store.",
@@ -582,7 +605,7 @@
                     "type": "array"
                   }
                 ],
-                "description": "Blind carbon copies: they reach the SMTP envelope and the delivery ledger and never appear in the message, so the other recipients cannot see them. Requires `perRecipient: false`."
+                "description": "Blind carbon copies: they reach the SMTP envelope and the delivery ledger and never appear in the message, so the other recipients cannot see them. Requires `perRecipient: false`. T5 marketing rejects `bcc` with `422 marketing_envelope_invalid`."
               },
               "cc": {
                 "anyOf": [
@@ -596,7 +619,7 @@
                     "type": "array"
                   }
                 ],
-                "description": "Carbon copies. They appear in the `Cc:` header and are DKIM-signed. Only valid with `perRecipient: false`: a divide send is one message per recipient, so copies would duplicate mail."
+                "description": "Carbon copies. They appear in the `Cc:` header and are DKIM-signed. Only valid with `perRecipient: false`: a divide send is one message per recipient, so copies would duplicate mail. T5 marketing rejects `cc` with `422 marketing_envelope_invalid`."
               },
               "feedbackId": {
                 "description": "Campaign token formatted into Feedback-ID; the raw domain id is never exposed.",
@@ -611,7 +634,7 @@
                 "type": "string"
               },
               "html": {
-                "description": "The HTML body. One of `text` or `html` is required.",
+                "description": "The HTML body. One of `text` or `html` is required for freeform sends.",
                 "type": "string"
               },
               "idempotencyKey": {
@@ -619,7 +642,7 @@
                 "type": "string"
               },
               "listUnsubscribe": {
-                "description": "RFC 8058 one-click unsubscribe. At least one of url (https) or mailto. The platform derives and DKIM-signs the headers.",
+                "description": "RFC 8058 one-click unsubscribe. At least one of url (https) or mailto. The platform derives and DKIM-signs the headers. On T5 marketing the platform injects per-recipient hosted unsubscribe URLs automatically and rejects caller-supplied `listUnsubscribe` with `422 marketing_envelope_invalid`.",
                 "properties": {
                   "mailto": {
                     "type": "string"
@@ -630,8 +653,13 @@
                 },
                 "type": "object"
               },
+              "locale": {
+                "description": "Locale for public templates. Defaults to `en`.",
+                "enum": ["en", "zh"],
+                "type": "string"
+              },
               "perRecipient": {
-                "description": "Optional: send one message per recipient (the default). Set it to false to put every recipient on ONE shared envelope — one message, one relay call, cheaper on a provider that bills per message, but everybody sees each other and a single refused address refuses the whole send. With one message per recipient the answer reports what happened to EACH address, and a send where only some were refused answers `status: \"partial\"`.",
+                "description": "Optional: send one message per recipient (the default). Set it to false to put every recipient on ONE shared envelope — one message, one relay call, cheaper on a provider that bills per message, but everybody sees each other and a single refused address refuses the whole send. With one message per recipient the answer reports what happened to EACH address, and a send where only some were refused answers `status: \"partial\"`. T5 marketing requires one envelope per recipient and rejects `perRecipient: false` with `422 marketing_envelope_invalid`.",
                 "type": "boolean"
               },
               "priority": {
@@ -648,11 +676,11 @@
                 "type": "string"
               },
               "sendAt": {
-                "description": "Optional RFC 3339 instant to deliver at, inside the sender's window (7 days by default). Omitted means now.",
+                "description": "Optional RFC 3339 instant to deliver at, inside the sender's window (7 days by default). Omitted means now. T5 marketing rejects scheduled sends with `422 marketing_scheduled_send_unsupported`.",
                 "type": "string"
               },
               "subject": {
-                "description": "The subject line.",
+                "description": "The subject line. Required for freeform sends; mutually exclusive with `templateId`.",
                 "type": "string"
               },
               "tags": {
@@ -662,8 +690,12 @@
                 "description": "Optional up to five `[A-Za-z0-9._-]` key/value pairs. They are stored on the dispatch and surfaced in `get_send_status`, so a caller can find a batch later without inventing a reference.",
                 "type": "object"
               },
+              "templateId": {
+                "description": "Send a built-in public template by slug (otp_verification, magic_link_login, password_reset, email_confirmation, security_alert) or an approved custom template id. Mutually exclusive with subject, text and html.",
+                "type": "string"
+              },
               "text": {
-                "description": "The plain-text body. One of `text` or `html` is required.",
+                "description": "The plain-text body. One of `text` or `html` is required for freeform sends.",
                 "type": "string"
               },
               "to": {
@@ -679,9 +711,16 @@
                   }
                 ],
                 "description": "One recipient address, or a list of them."
+              },
+              "variables": {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "Values for the template's declared variables (string values only).",
+                "type": "object"
               }
             },
-            "required": ["from", "subject", "to"],
+            "required": ["from", "to"],
             "type": "object"
           },
           "behavior": {
@@ -690,7 +729,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:c2230f7318f126a8b638da7176d8e67dd827fde117a35e9a4fbad8e42c1bf11d"
+          "digest": "sha256:938cac16af24a3fb08ecfbe2429ce895a4b07900372245ee54e002c684e02a68"
         },
         {
           "name": "wait_for_email",
@@ -726,7 +765,7 @@
           "digest": "sha256:9f1ae70b3d4722ae9e0ae4305e747998109dcd3a3c05a132d829cb9c9e10a55b"
         }
       ],
-      "digest": "sha256:15426eeec5d036720fb222b580fdd900112680265822f8ce8e1607af24d3668a"
+      "digest": "sha256:d4940bed74a8545d7e6684320fef0655f38fefb24770a6b1c4c6a76daf5bdf2c"
     }
   }
 }

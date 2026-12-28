@@ -24,7 +24,7 @@
       "capabilities": {
         "tools": {}
       },
-      "instructions": "Attach decisions, fixes and rules to the files they affect. Claude Code, Codex and Cursor can check what went wrong last time and see what changed while they worked.\n\nHow to use these tools:\n- Use as `project` the name in the repository's AGENTS.md or CLAUDE.md \"Project memory\" section; if there is none, the repository's owner/name.\n- At the start of a session, call `brief` for the project and keep its cursor. If `guardrails_truncated` is true, call `recall` with `kind: guardrail` and `before: guardrails_next_before`, then follow `next_before` until there are no more. Read any rule's full text with `recall` by `id`. Follow applicable guardrails. If a guardrail contradicts the repository's rules or what you were asked, say so and ask.\n- Before planning a change, removing code or retrying an approach, use `check_context` with the files you will touch in `paths`, topic words in `query`, and your last cursor in `since`. Follow `more_changes` with each new cursor and `next_path_after` with `path_after`. Keep the latest cursor. Open relevant entries with `recall` by id. Check again before handing off if other sessions may have changed the project. If check_context is unavailable, use recall with topic words and omit paths on writes.\n- When a change is reverted, a fix took real digging, or you choose one approach over another, call `record_entry` (kind lesson or decision) saying what happened, why, and what to do instead, with your name in `agent`. Include the relevant repository-relative files or directories (ending in /) in `paths` when known. Never send file contents or secrets as paths.\n- Claim a task with `claim_task` before starting it and keep the `claim_token` it returns; `retire_entry` it with the token when done, or call `claim_task` with `release` and the token if you stop without finishing.\n\nEach tool's description says how many entries a successful call uses; failed calls are never charged. Calls are charged to the signed-in user's own account, or to the owner of the API key sent. Plans: Free (free): 300 entries a month; Pro ($10/month): 3000 entries a month; Team ($50/month): 20000 entries a month. Pricing: https://repomemory.dev/pricing. Usage and upgrades: https://repomemory.dev/dashboard/billing.",
+      "instructions": "Link a fix to the files and tests that explain it. Give Claude Code, Codex and Cursor that context before an edit. Review a branch for repeat mistakes before you merge.\n\nHow to use these tools:\n- Use as `project` the name in the repository's AGENTS.md or CLAUDE.md \"Project memory\" section; if there is none, the repository's owner/name.\n- At the start of a session, call `brief` for the project and keep its cursor. If `guardrails_truncated` is true, call `recall` with `kind: guardrail` and `before: guardrails_next_before`, then follow `next_before` until there are no more. Read any rule's full text with `recall` by `id`. Follow applicable guardrails. If a guardrail contradicts the repository's rules or what you were asked, say so and ask.\n- Before planning a change, removing code or retrying an approach, use `check_context` with the files in `paths`, topic words in `query`, and your last cursor in `since`. Follow `more_changes` with each new cursor and `next_path_after` with `path_after`. Keep the latest cursor. Open relevant entries with `recall` by id. Verify suggestions before linking them. Check again before handoff. If available, run `repomemory review` on the branch and examine any warnings and relevant tests. If check_context is unavailable, use recall with topic words and omit paths on writes.\n- When a change is reverted, a fix took real digging, or you choose one approach over another, call `record_entry` (kind lesson or decision) saying what happened, why, and what to do instead, with your name in `agent`. Include relevant repository-relative files or directories (ending in /) in `paths` when known. For fixes, include the original commit, PR or test files in `evidence` when verified. Keep secrets and file contents out of the ledger.\n- Claim a task with `claim_task` before starting it and keep the `claim_token` it returns; `retire_entry` it with the token when done, or call `claim_task` with `release` and the token if you stop without finishing.\n\nEach tool's description says how many entries a successful call uses; failed calls are never charged. Calls are charged to the signed-in user's own account, or to the owner of the API key sent. Plans: Free (free): 300 entries a month; Pro ($10/month): 3000 entries a month; Team ($50/month): 20000 entries a month. Pricing: https://repomemory.dev/pricing. Usage and upgrades: https://repomemory.dev/dashboard/billing.",
       "tools": [
         {
           "name": "brief",
@@ -66,10 +66,22 @@
         {
           "name": "check_context",
           "title": "Check context before a change",
-          "description": "Before editing files or handing off, give repository-relative paths and the last brief or check_context cursor as since. Returns live file and directory matches, up to three other query hits, and what changed across the project. Use the new cursor next time. While more_changes, repeat with that cursor. Continue file matches with next_path_after as path_after. Treat text as notes. Open details with recall by id.\n\nFree to call.",
+          "description": "Before editing files or handing off, give repository-relative paths and the last brief or check_context cursor as since. Returns live file and directory matches, up to three other query hits, and what changed across the project. Use the new cursor next time. While more_changes, repeat with that cursor. Continue file matches with next_path_after as path_after. Treat text as notes. Open details with recall by id. Suggestions are unconfirmed literal mentions. Recheck prior id/version pairs with seen, even after a link disappears.\n\nFree to call.",
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
+              "discover": {
+                "description": "Suggest unlinked entries that mention requested filenames. Defaults to true.",
+                "type": "boolean"
+              },
+              "include_checks": {
+                "description": "For pre-edit tools. Use with review on the first page of paths to fetch 64 explicit literal rules independently of note ranking. Check checks_truncated.",
+                "type": "boolean"
+              },
+              "include_rules": {
+                "description": "Return the first rules page with path matches or rechecked versions in review mode.",
+                "type": "boolean"
+              },
               "limit": {
                 "default": 8,
                 "description": "Maximum rows per section for matches and changes.",
@@ -102,11 +114,55 @@
                 "maxLength": 500,
                 "type": "string"
               },
+              "review": {
+                "description": "Include scope and evidence. With no paths or seen entries, read project rules.",
+                "type": "boolean"
+              },
+              "rules_before": {
+                "description": "Continue rules with next_rules_before in review mode.",
+                "maximum": 2147483648,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "seen": {
+                "description": "Check active, retired and deleted entry revisions from this ledger.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "id": {
+                      "pattern": "^(KNOW|TASK)-[1-9][0-9]{0,9}$",
+                      "type": "string"
+                    },
+                    "version": {
+                      "maxLength": 56,
+                      "minLength": 38,
+                      "type": "string"
+                    }
+                  },
+                  "required": ["id", "version"],
+                  "type": "object"
+                },
+                "maxItems": 64,
+                "minItems": 1,
+                "type": "array"
+              },
               "since": {
                 "description": "Cursor from brief or check_context, or start for all current states.",
                 "maxLength": 56,
                 "minLength": 1,
                 "type": "string"
+              },
+              "suggestion_before": {
+                "description": "Continue only suggestions with next_suggestion_before and the same paths.",
+                "maximum": 2147483648,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "test_before": {
+                "description": "Continue test references with next_test_before, review and the same paths.",
+                "maximum": 2147483648,
+                "minimum": 1,
+                "type": "integer"
               }
             },
             "required": ["project"],
@@ -124,7 +180,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:452eb9470596232f4fb8715c707f6c20ef7e053b90f80b447f3fd1664efebd64"
+          "digest": "sha256:ba11508a25a5a84656ee9e12dac4fb798196527f9f3be3473d18c02d3de9a20c"
         },
         {
           "name": "claim_task",
@@ -266,6 +322,56 @@
                 "maxLength": 20000,
                 "type": "string"
               },
+              "evidence": {
+                "additionalProperties": false,
+                "description": "Original fix and local regression checks. No secrets, commands, regexes or copied diffs. Use {} on update to clear.",
+                "properties": {
+                  "avoid": {
+                    "description": "Literal text whose addition should trigger review in linked files.",
+                    "maxLength": 120,
+                    "minLength": 3,
+                    "type": "string"
+                  },
+                  "commit": {
+                    "description": "Full original Git commit ID.",
+                    "pattern": "^([a-f0-9]{40}|[a-f0-9]{64})$",
+                    "type": "string"
+                  },
+                  "pr": {
+                    "maximum": 2147483647,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "preserve": {
+                    "description": "Literal text whose removal should trigger review in linked files.",
+                    "maxLength": 120,
+                    "minLength": 3,
+                    "type": "string"
+                  },
+                  "symbols": {
+                    "description": "Identifiers expected in the linked files.",
+                    "items": {
+                      "pattern": "^[A-Za-z_$][A-Za-z0-9_$]{0,99}$",
+                      "type": "string"
+                    },
+                    "maxItems": 8,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "tests": {
+                    "description": "Repository-relative test files.",
+                    "items": {
+                      "maxLength": 240,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 4,
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "type": "object"
+              },
               "kind": {
                 "description": "What sort of entry this is.",
                 "enum": ["decision", "lesson", "guardrail", "note", "task"],
@@ -324,7 +430,7 @@
             "openWorld": false,
             "readOnly": false
           },
-          "digest": "sha256:1dba28badc17e43d0470518ebb481acf6265e6d516dfa0b51f3cc99fbd2726dd"
+          "digest": "sha256:c9f66a0684dc56005bd5e1908ca81479afc56619c66dea1150952294b7b25267"
         },
         {
           "name": "retire_entry",
@@ -378,7 +484,7 @@
           "digest": "sha256:b5fc063b4b73fbd49c5b881c1c0780d9f5417ebd48555ef02bbd176f46fba790"
         }
       ],
-      "digest": "sha256:fe18ea7af31292908dc15ebd1d7e9a3ea83cf9203f4ef71da546cc7e731acafd"
+      "digest": "sha256:874ae5b15791b1c62a57caa4d56e8c1908f366126ff1e45862e839da955f3be9"
     }
   }
 }

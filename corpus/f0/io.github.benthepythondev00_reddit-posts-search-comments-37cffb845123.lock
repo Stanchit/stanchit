@@ -47,7 +47,7 @@
           "listChanged": true
         }
       },
-      "instructions": "Read-only Reddit tools without a Reddit login or API key. get_subreddit_posts reads live subreddit feeds (hot, new, top), search_reddit searches posts by keyword with an exact date range (a plain date or a period back from now), optional score and comment-count filters and each post's top comments in the same call (rows carry data_source naming the live read or the archive or snapshot that answered), get_post_comments reads whole comment threads of post links, get_user_posts reads a user's posts with content in markdown, html or text (output_format) and optional images (include_images), and get_reddit_archive goes back years by UTC date window (PullPush and Arctic Shift archives), past the ~1,000 newest posts Reddit's own lists show; search_archive_comments searches archived comment text in one subreddit and get_thread_archive reads one old thread by id. score_buying_intent_posts ranks live posts by a deterministic 0-100 buying-intent score with the phrases that matched, and get_domain_mentions finds posts that link to or mention one domain with a keyword sentiment label. Every row has `type` (post or comment). Calls take 5-90 s.",
+      "instructions": "Read-only Reddit tools without a Reddit login or API key. get_subreddit_posts reads live subreddit feeds (hot, new, top), search_reddit searches posts by keyword with an exact date range (a plain date or a period back from now), optional score and comment-count filters and each post's top comments in the same call (rows carry data_source naming the live read or the archive or snapshot that answered), get_post_comments reads whole comment threads of post links, get_user_posts reads a user's posts with content in markdown, html or text (output_format), optional images (include_images), opt-in sentiment, intent and brand tags (analyze, track_brands) and RAG-ready markdown chunks (rag_output), and get_reddit_archive goes back years by UTC date window (PullPush and Arctic Shift archives), past the ~1,000 newest posts Reddit's own lists show; search_archive_comments searches archived comment text in one subreddit and get_thread_archive reads one old thread by id. score_buying_intent_posts ranks live posts by a deterministic 0-100 buying-intent score with the phrases that matched, and get_domain_mentions finds posts that link to or mention one domain with a keyword sentiment label. Every row has `type` (post or comment). Calls take 5-90 s.",
       "tools": [
         {
           "name": "get_domain_mentions",
@@ -365,9 +365,14 @@
         },
         {
           "name": "get_user_posts",
-          "description": "Returns the posts of one Reddit user (name with or without u/), 5-60 s.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: 1 user and max 50 posts per call via max_posts.\n\nInputs: max_posts 1-50 (default 25); output_format markdown (default), html or text fills each row's `content`\nfield with that representation and sets `content_format`; include_images (default true), false returns an\nempty `images` list and a null `thumbnail`. The Actor's only-new watch mode is not offered here because its\nmemory would sit in our account behind one shared token. Rows always come newest first (for the top posts of a\nsubreddit use get_subreddit_posts).\nEach row: type \"post\", id, title, author, subreddit, score, upvote_ratio, num_comments, created_utc, url,\npermalink, link and pubDate (feed-reader ready), link_flair_text, domain, selftext, selftext_markdown, content\nand content_format, word_count, token_count, images and data_source (empty for posts read from Reddit,\n\"arctic-shift-archive\" when Reddit blocked the read and the public archive answered instead; the archive can\nlag Reddit and keep posts deleted since). Posts only: no comments (use get_post_comments with the permalink\nfor those), no profile data, and no follower lists. Reads Reddit's public user listing, so a private, suspended\nor deleted account returns no rows, and a long history may end before the first post. Upstream failures return\nToolError with HTTP status. For years of one subreddit's history use get_reddit_archive instead.\nExample prompt: \"What has u/spez posted recently?\"",
+          "description": "Returns the posts of one Reddit user (name with or without u/), 5-60 s.\nPlan cost: 1 MCPize call (Free 50/mo, Pro $9/330, Business $29/1,066). Hard cap: 1 user and max 50 rows per call via max_posts (50 RAG chunks with rag_output).\n\nInputs: max_posts 1-50 (default 25); output_format markdown (default), html or text fills each row's `content`\nfield with that representation and sets `content_format`; include_images (default true), false returns an\nempty `images` list and a null `thumbnail`; analyze (default false) adds sentiment (positive, negative, neutral,\nmixed), sentiment_score (-1 to 1), intent (purchase_intent, recommendation, comparison, complaint, question,\npraise, announcement, discussion) and brands (built-in brand list plus track_brands, comma-separated extra\nnames matched as whole words); track_brands needs analyze on; rag_output (default false) returns RAG-ready\nmarkdown chunks instead of post rows (type \"rag_chunk\" with chunk_id, text, metadata, chunk_index,\nchunk_count; posts over 6,000 characters split into several rows). The Actor's only-new watch mode is not\noffered here because its memory would sit in our account behind one shared token. Rows always come newest\nfirst (for the top posts of a subreddit use get_subreddit_posts).\nEach row: type \"post\" (or \"rag_chunk\" with rag_output), id, title, author, subreddit, score, upvote_ratio,\nnum_comments, created_utc, url, permalink, link and pubDate (feed-reader ready), link_flair_text, domain,\nselftext, selftext_markdown, content and content_format, word_count, token_count, images and data_source\n(empty for posts read from Reddit, \"arctic-shift-archive\" when Reddit blocked the read and the public archive\nanswered instead; the archive can lag Reddit and keep posts deleted since). With analyze on, rows also carry\nsentiment, sentiment_score, intent and brands. Posts only: no comments (use get_post_comments with the\npermalink for those), no profile data, and no follower lists. Reads Reddit's public user listing, so a private,\nsuspended or deleted account returns no rows, and a long history may end before the first post. Upstream\nfailures return ToolError with HTTP status. For years of one subreddit's history use get_reddit_archive instead.\nExample prompt: \"What has u/spez posted recently, and which posts read as purchase intent or mention Stripe?\"",
           "inputSchema": {
             "properties": {
+              "analyze": {
+                "default": false,
+                "description": "Tag each row with sentiment, sentiment_score, intent and brands using a local lexicon (default false); same 1 MCPize call.",
+                "type": "boolean"
+              },
               "include_images": {
                 "default": true,
                 "description": "Include image URLs and thumbnails (default true); false returns `images: []` and `thumbnail: null`.",
@@ -384,6 +389,16 @@
                 "default": "markdown",
                 "description": "Text stored in each row's `content` field: markdown (default), html or text.",
                 "enum": ["markdown", "html", "text"],
+                "type": "string"
+              },
+              "rag_output": {
+                "default": false,
+                "description": "Return RAG-ready markdown chunks (type rag_chunk: chunk_id, text, metadata, chunk_index, chunk_count) instead of post rows (default false).",
+                "type": "boolean"
+              },
+              "track_brands": {
+                "default": "",
+                "description": "Comma-separated extra brand or product names to detect when analyze is on, for example \"Acme, MyProduct\".",
                 "type": "string"
               },
               "username": {
@@ -420,7 +435,7 @@
               "tags": []
             }
           },
-          "digest": "sha256:b7b7d7bf30836258a86dd71bdf7b95cde16c791f0be5b36b01297bc0297efe90"
+          "digest": "sha256:12193f90cb4c03c9ebcdc24f9f5d77e211bc7cf1b99e0bb623ea65c3cf1a66ef"
         },
         {
           "name": "score_buying_intent_posts",
@@ -660,7 +675,7 @@
           "digest": "sha256:64fa590b8f1d2cb176c46591da7043d6edaecc9b2693f214b815d330c3b509e7"
         }
       ],
-      "digest": "sha256:ae66c33e98e53b29ef56d93202276dd51f20704ae44215a413a4afcb7a073f18"
+      "digest": "sha256:8e293afbe9a1b02dc282cc796ba09a8a066290f8cdebb8e76bf0dedbbd2a712a"
     }
   }
 }
