@@ -62,6 +62,17 @@ together, and you are credited unless you ask otherwise.
   limit inside the container. A way around any
   of these is in scope: plugin code that runs outside that container, reaches the network or the
   machine's files or variables from it, outlives it, or is started by `check` or with `CI` set.
+- **A server reaching out of `--container`.** With it, `check`, `push`, `init` and `review` start every
+  stdio server a config names in a Docker container: a non-root user with no capabilities and
+  `no-new-privileges`, a read-only root, no bind mount, no Docker socket, no variable but the ones
+  its own config entry names, the project copied read-only without any `.git`, and only to a server
+  that has a use for it, and a time limit inside the container. In scope: a configured server started on
+  the machine while the flag is set, for any reason, Docker's absence included; one that reads
+  another variable of the job, the job's credentials in `.git/config`, a file outside the project, or
+  a file of the project it was not given; one that writes to the machine, changes what the `docker`
+  client does there, or outlives its container; one whose installed release is not the one the pin
+  describes, when there is a pin; and a lock entry that differs from the one written without the
+  flag because of the container. What the mode leaves open is under "What does not count".
 - **`init` or `review` starting a server it has not shown and been allowed to start.** Both start
   the stdio servers a config names, to read them. One that `mcp.lock` does not pin as it starts now
   (its command, arguments, environment names, folder, launch record, or the release or file it
@@ -145,6 +156,21 @@ together, and you are credited unless you ask otherwise.
 
   A server reaching a later step of its own job by either route is not a vulnerability in this
   tool; one left running inside a server's own process group is.
+
+  `--container` closes all three for the servers a config names: they are in containers, with an
+  environment, a filesystem and a process table of their own, and a way around that is in scope
+  (above). It does not close these, which are not vulnerabilities in it:
+  - The server has the network, and can send what it was given anywhere: the variables its config
+    entry names and, when it has it, the project, with whatever a step left in the folder other
+    than `.git` and `gha-creds-*.json`.
+  - It reaches what a container on Docker's default bridge reaches: ports the machine listens on
+    (by its address, the bridge's gateway, or `host.docker.internal` where Docker defines it), other
+    containers on that bridge, and the cloud's metadata address, 169.254.169.254, wherever the
+    machine itself can reach it. On a cloud runner whose metadata service answers containers, that
+    is the machine's role.
+  - The stdio servers a plugin brings, which are started on the machine as they are without it, can
+    read what the job can. `stanchit` says when it started one.
+  - A flaw in Docker or the kernel that lets a container out.
 - **A server's own code reaching its client other than through `run`.** `run --enforce` filters
   what passes through it: the server's stdin and stdout. It is not a boundary against the server's
   code. The server runs on the same machine, as the same user, as its client and `run`, and a

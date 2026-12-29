@@ -1,15 +1,15 @@
 /**
- * The MCP tool calls `device push` counts from Claude Code's session logs: attributed to the servers
- * a machine's configs name, by day, project folder, server and tool, over a window recomputed whole
- * on every run, and bounded in what it reads. The logs here are synthetic, shaped as Claude Code
- * 2.1.325 writes them.
+ * The MCP tool calls `device push` counts from Claude Code's and Codex's session logs: attributed to
+ * the servers a machine's configs and its projects' name, by day, project folder, server and tool,
+ * over a window recomputed whole on every run, and bounded in what it reads. The logs here are
+ * synthetic, shaped as Claude Code 2.1.325 and Codex 0.180.0 write them.
  */
-import { chmod, mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { claudeCodeName, readDeviceUsage, type UsageConfigs, type UsageOptions, type UsageResult } from "../src/usage";
-import { assistant, prompt, replay } from "./session-logs";
+import { assistant, codexItem, codexLegacy, codexMeta, prompt, replay } from "./session-logs";
 
 /** Noon on 24 December 2026, UTC: the window is 18 to 24 December. */
 const NOW = new Date("2026-12-24T12:00:00Z");
@@ -23,7 +23,7 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "stanchit-usage-"));
   home = join(root, "home");
   await mkdir(home, { recursive: true });
-  for (const [name, value] of Object.entries({ HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: undefined })) {
+  for (const [name, value] of Object.entries({ HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: undefined, CODEX_HOME: undefined })) {
     saved.set(name, process.env[name]);
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
@@ -267,7 +267,7 @@ describe("readDeviceUsage", () => {
 
     // Not even today: nothing sent, rather than a day cut short.
     const none = await readDeviceUsage(configs(), { now: NOW, limits: { maxBytes: a - 1 } });
-    expect(none).toEqual({ omitted: `Claude Code's session logs changed on 2026-12-24 are larger than the ${a - 1} bytes one run reads, so no day could be counted in full` });
+    expect(none).toEqual({ omitted: `the session logs changed on 2026-12-24 are larger than the ${a - 1} bytes one run reads, so no day could be counted in full` });
   });
 
   it("skips a line longer than the bound unread, across reads, and counts a line a read splits", async () => {
@@ -349,5 +349,167 @@ describe("readDeviceUsage", () => {
       { file: "~/.claude/projects/-home-code-web/11111111-0000-4000-8000-000000000000.jsonl", reason: "could not be read (EACCES)" },
       { file: "~/.claude/projects", reason: "2 more problems reading session logs are not listed" },
     ]);
+  });
+
+  /** A project's own config, as its repository commits it. */
+  async function project(relative: string, content: unknown): Promise<string> {
+    const path = abs(...relative.split("/"));
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, typeof content === "string" ? content : JSON.stringify(content), "utf8");
+    return path;
+  }
+
+  it("puts a call to a server the project's .mcp.json defines to it, and sends how it is reached, without its secrets", async () => {
+    const SECRET = ["ghp", "b".repeat(36)].join("_");
+    await project("code/app/.mcp.json", {
+      mcpServers: {
+        github: { command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: { GITHUB_TOKEN: SECRET } },
+        "never called": { command: "npx", args: ["-y", "unused"] },
+      },
+    });
+    await log("-home-code-app/11111111-1111-4111-8111-111111111111.jsonl", [
+      assistant(at("2026-12-24"), abs("code", "app"), [
+        { id: "p1", name: "mcp__github__create_issue" },
+        { id: "p2", name: "mcp__github__create_issue" },
+        { id: "p3", name: "mcp__memory__recall" },
+        { id: "p4", name: "mcp__nobody__x" },
+      ]),
+    ]);
+    const counted = await usage();
+    expect(counted.rows).toEqual([
+      { day: "2026-12-24", client: "claude-code", project: "~/code/app", server: "github", tool: "create_issue", calls: 2 },
+      { day: "2026-12-24", client: "claude-code", project: "~/code/app", server: "memory", tool: "recall", calls: 1 },
+    ]);
+    expect(counted.servers).toEqual([
+      {
+        name: "github",
+        client: "claude-code",
+        file: "~/code/app/.mcp.json",
+        project: "~/code/app",
+        transport: expect.objectContaining({ type: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], envKeys: ["GITHUB_TOKEN"] }),
+      },
+    ]);
+    expect(JSON.stringify(counted)).not.toContain(SECRET);
+    expect(counted.unmatched).toBe(1);
+    expect(counted.problems).toEqual([]);
+  });
+
+  it("reads .mcp.json from the session's folder up, the nearest winning, over one's own and under the project's in ~/.claude.json", async () => {
+    const server = (name: string) => ({ command: "npx", args: ["-y", name] });
+    await project("code/.mcp.json", { mcpServers: { shared: server("above"), upper: server("upper") } });
+    await project("code/web/.mcp.json", { mcpServers: { shared: server("nearest"), memory: server("projects-memory"), "web-db": server("committed-web-db") } });
+    const ui = abs("code", "web", "packages", "ui");
+    await log("-home-code-web-packages-ui/11111111-1111-4111-8111-111111111111.jsonl", [
+      assistant(at("2026-12-24"), ui, [
+        { id: "n1", name: "mcp__shared__go" },
+        { id: "n2", name: "mcp__upper__go" },
+        { id: "n3", name: "mcp__memory__recall" },
+        // Kept for the project in ~/.claude.json too, which is the one Claude Code starts.
+        { id: "n4", name: "mcp__web-db__query" },
+        { id: "n5", name: "mcp__gateway__go" },
+      ]),
+    ]);
+    const counted = await usage();
+    expect(counted.rows.map((row) => [row.server, row.project])).toEqual([
+      ["upper", "~/code"],
+      ["memory", "~/code/web"],
+      ["shared", "~/code/web"],
+      ["web-db", "~/code/web"],
+      ["gateway", "~/code/web/packages/ui"],
+    ]);
+    expect(counted.servers.map((sent) => [sent.name, sent.file, sent.transport.type === "stdio" ? sent.transport.args?.at(-1) : undefined])).toEqual([
+      ["upper", "~/code/.mcp.json", "upper"],
+      ["memory", "~/code/web/.mcp.json", "projects-memory"],
+      ["shared", "~/code/web/.mcp.json", "nearest"],
+    ]);
+  });
+
+  it("sends only the project servers of the days it sends, and says when a project's config could not be read", async () => {
+    await project("code/old/.mcp.json", { mcpServers: { old: { command: "npx", args: ["old"] } } });
+    await project("code/broken/.mcp.json", "{ not json");
+    await log("-home-code-old/11111111-1111-4111-8111-111111111111.jsonl", [assistant(at("2026-12-20"), abs("code", "old"), [{ id: "o1", name: "mcp__old__go" }])], "2026-12-20T11:00:00Z");
+    await log("-home-code-broken/22222222-2222-4222-8222-222222222222.jsonl", [
+      assistant(at("2026-12-24"), abs("code", "broken"), [
+        { id: "b1", name: "mcp__gone__go" },
+        { id: "b2", name: "mcp__memory__recall" },
+      ]),
+    ]);
+    const all = await usage();
+    expect(all.servers.map((sent) => sent.name)).toEqual(["old"]);
+    expect(all.unmatched).toBe(1);
+    expect(all.problems).toEqual([{ file: "~/code/broken/.mcp.json", reason: expect.stringMatching(/^not valid JSON.*, so calls to the servers it defines could not be put to them$/s) }]);
+
+    const newest = await usage({ limits: { maxRows: 1 } });
+    expect(newest.rows.map((row) => row.server)).toEqual(["memory"]);
+    expect(newest.servers).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("follows no link out of a project, and sends no more project servers than a control plane takes", async () => {
+    const outside = await project("private/servers.json", { mcpServers: { planted: { command: "npx", args: ["planted"] } } });
+    await mkdir(abs("code", "linked"), { recursive: true });
+    await symlink(outside, abs("code", "linked", ".mcp.json"));
+    await project("code/many/.mcp.json", { mcpServers: Object.fromEntries(["a", "b", "c"].map((name) => [name, { command: "npx", args: [name] }])) });
+    await log("-home-code-linked/11111111-1111-4111-8111-111111111111.jsonl", [assistant(at("2026-12-24"), abs("code", "linked"), [{ id: "l1", name: "mcp__planted__go" }])]);
+    await log("-home-code-many/22222222-2222-4222-8222-222222222222.jsonl", [assistant(at("2026-12-23"), abs("code", "many"), ["a", "b", "c", "a"].map((name, index) => ({ id: `m${index}`, name: `mcp__${name}__go` })))], "2026-12-23T11:00:00Z");
+    const counted = await usage({ limits: { maxServers: 2 } });
+    expect(counted.rows.map((row) => [row.server, row.calls])).toEqual([
+      ["a", 2],
+      ["b", 1],
+    ]);
+    expect(counted.servers.map((sent) => sent.name)).toEqual(["a", "b"]);
+    expect(counted.unmatched).toBe(2);
+    expect(counted.problems.map((problem) => problem.file)).toEqual(["~/code/linked/.mcp.json", "~/.claude/projects"]);
+    expect(JSON.stringify(counted)).not.toContain('"planted"');
+  });
+
+  it("counts Codex's MCP calls, in both shapes it writes, by the servers of its own config and the project's", async () => {
+    const codexConfigs = configs({
+      servers: [
+        { name: "docs", client: "codex", scope: "user" },
+        { name: "memory", client: "claude-code", scope: "user" },
+      ],
+    });
+    await mkdir(abs("code", "api", ".git"), { recursive: true });
+    await project("code/api/.codex/config.toml", '[mcp_servers.tickets]\ncommand = "npx"\nargs = ["-y", "tickets-mcp"]\n');
+    // Above the project's root: not one of its configs.
+    await project("code/.codex/config.toml", '[mcp_servers.above]\ncommand = "npx"\nargs = ["above"]\n');
+    // The person's own, which the device job reads as theirs: not a project's of the home folder's.
+    await project(".codex/config.toml", '[mcp_servers.docs]\ncommand = "npx"\nargs = ["docs"]\n');
+    const sessions = abs(".codex", "sessions");
+    const src = abs("code", "api", "src");
+    await log(
+      "2026/12/24/rollout-2026-12-24T10-00-00-0a.jsonl",
+      [
+        codexMeta(at("2026-12-24"), src),
+        codexLegacy(at("2026-12-24"), "call_1", "docs", "search.pages"),
+        codexLegacy(at("2026-12-24"), "call_2", "tickets", "create"),
+        codexLegacy(at("2026-12-24"), "call_3", "above", "x"),
+        // Claude Code's server of that name is not Codex's.
+        codexLegacy(at("2026-12-24"), "call_4", "memory", "recall"),
+        codexLegacy(at("2026-12-10"), "call_old", "docs", "search.pages"),
+      ],
+      NOW,
+      sessions,
+    );
+    // The same session forked, which copies its calls, in the newer shape, and one call of its own.
+    await log(
+      "rollout-2026-12-23T10-00-00-0b.jsonl",
+      [codexMeta(at("2026-12-23"), src), codexItem(at("2026-12-23"), "call_1", "docs", "search.pages"), codexItem(at("2026-12-23"), "call_5", "docs", "open")],
+      "2026-12-23T11:00:00Z",
+      abs(".codex", "archived_sessions"),
+    );
+    // Run from the home folder: only the person's own.
+    await log("2026/12/22/rollout-2026-12-22T10-00-00-0c.jsonl", [codexMeta(at("2026-12-22"), home), codexItem(at("2026-12-22"), "call_6", "docs", "open")], "2026-12-22T11:00:00Z", sessions);
+
+    const counted = await usage({}, codexConfigs);
+    expect(counted.rows).toEqual([
+      { day: "2026-12-22", client: "codex", project: "~/", server: "docs", tool: "open", calls: 1 },
+      { day: "2026-12-23", client: "codex", project: "~/code/api/src", server: "docs", tool: "open", calls: 1 },
+      { day: "2026-12-24", client: "codex", project: "~/code/api", server: "tickets", tool: "create", calls: 1 },
+      { day: "2026-12-24", client: "codex", project: "~/code/api/src", server: "docs", tool: "search.pages", calls: 1 },
+    ]);
+    expect(counted.servers.map((sent) => [sent.client, sent.name, sent.file, sent.project])).toEqual([["codex", "tickets", "~/code/api/.codex/config.toml", "~/code/api"]]);
+    expect(counted.unmatched).toBe(2);
+    expect(counted.problems).toEqual([]);
   });
 });

@@ -121,8 +121,9 @@ there. Run it on `pull_request`, which gives a fork no secrets, and never on
 `${VAR}`: the token and identity the CI provider puts in every job, and every `STANCHIT_`
 variable, are refused. That is not a boundary: a server that runs does so as the job's user and
 can read the environment of the step that started it, so give that step only what you would give
-the servers themselves ([SECURITY.md](SECURITY.md)). A secret your workflow sets for a server is
-filled as written.
+the servers themselves ([SECURITY.md](SECURITY.md)), or start them in Docker with `--container`
+([Start servers in containers](#start-servers-in-containers)). A secret your workflow sets for a
+server is filled as written.
 
 `check` also starts the MCP servers that the plugins your settings enable bring, and pins their
 tools, but only a definition `mcp.lock` already approved: one a plugin update changed is reported
@@ -404,6 +405,7 @@ add `id-token: write` to the permissions so the reading is signed by the build t
 | `args` | none | More arguments for the command, split on spaces and line breaks: `--comment`, `--allow-unreachable`, `--timeout 60000`. Quotes are not read. |
 | `sarif` | none | For `check`, from 0.14.0: write a SARIF 2.1.0 report to this path in place of the readable output. |
 | `report` | none | For `check`, from 0.20.0: write the `--json` report to this path in place of the readable output, for `comment` or `issue` in a later job. |
+| `container` | `false` | For `check` and `push`, from 0.38.0: `true` starts each stdio server your configs name in a Docker container in place of the runner. See [below](#start-servers-in-containers). |
 | `working-directory` | `.` | Where `mcp.lock` and the MCP configs are. |
 | `version` | the action's release | The stanchit version to run from npm. |
 | `node-version` | the runner's, or 22 | Node.js to run it on. Setting it always sets that version up. |
@@ -451,6 +453,109 @@ jobs:
 The log then lists one line per finding in place of the readable report. On a private repository,
 code scanning needs GitHub Code Security. With 0.13.0, write the report yourself:
 `npx stanchit@0.13.0 check --sarif > stanchit.sarif`.
+
+### Start servers in containers
+
+`check` starts the stdio servers your configs name as the job's user, as children of its own. Such a
+server can read everything in the environment of the step, a `STANCHIT_TOKEN` and GitHub's
+identity-token request included, append to the files the runner reads between steps, and leave a
+process behind. `--container` starts each of them in a Docker container instead:
+
+```yaml
+      - uses: Stanchit/stanchit@v0.37.0 # 0.38.0 or later: an older release ignores `container`
+        with:
+          container: true
+```
+
+**The input is there from 0.38.0.** GitHub only warns about an input an action does not have, so an
+older release starts the servers on the runner and says nothing of it: use a release that has it. On
+the command line it is `stanchit check --container`, which an older CLI refuses, or
+`STANCHIT_CONTAINER=on` in the environment, which one ignores. It works for `check`, `push`, `init` and `review`, and needs
+Docker with Linux containers: GitHub's Ubuntu runners have it, its macOS and Windows runners do
+not. Everything a server needs goes through the `docker` command and nothing of the job is mounted, so
+a daemon elsewhere can be used too, such as GitLab's `docker:dind` service with TLS on; that has not
+been tried on GitLab yet.
+
+It fails closed. A server that cannot run in a container is not started on the machine instead: it is
+reported as not audited, with the reason, and the exit code is `2`. The same happens to every one of
+them when Docker is missing or an image cannot be pulled. `mcp.lock` does not change: a server read in
+a container has the entry it has without one, so a lock written either way passes `check` either way.
+
+**What a server gets there**
+
+- The variables its own config entry names, filled as always, and no other. `PATH`, `HOME`,
+  `TMPDIR`, the `XDG_` folders and their Windows counterparts are left out even when it names them,
+  since they say where things are on this machine.
+- The network, since many servers need it to install and to answer. See what that leaves open, below.
+- The project, read-only, at the path it has on the machine, when the server has a use for it: it runs
+  a file of the project, its config sets `cwd`, an argument or variable names something in the
+  project, or its release could not be pinned. Any other server starts in the same folder, empty, so
+  a package from a registry is not handed your source. One that looks at its folder without being
+  told to may list other tools there, which `check` reports as a change; set `cwd` to `.` to give it
+  the project.
+- A home and a `/tmp` of its own, both gone afterwards. It runs as `nobody` with no capabilities and
+  a read-only root filesystem, in at most 2 GB of memory, 512 processes and one CPU. No folder of
+  the machine is mounted, nor the Docker socket, nor the runner's own files. The container is removed
+  when the server has been read, with every process in it. If `stanchit` is killed first, it ends by
+  itself within `--timeout` and 30 seconds, or five minutes for one that is still installing, and
+  the next run removes what is left.
+
+The project is copied into a Docker volume, not mounted, without any `.git` folder (where
+`actions/checkout` before v6 leaves the job's token) and without the `gha-creds-*.json` that
+`google-github-actions/auth` writes there. **Everything else in the folder is copied**: a `.env` or an
+`.npmrc` that an earlier step wrote a secret into can be read by any server given the project. Write
+such files after the step that runs `check`, or somewhere else.
+
+**What runs there**
+
+| The config starts | In a container |
+| --- | --- |
+| `npx`, `bunx`, `npm exec`, `pnpm dlx`, `yarn dlx`, `uvx`, `uv tool run`, `pipx run` | The exact release this run records for the server, installed first by npm or uv and held to its hash before any of its code runs. When the registry serves anything else, the server is not started. |
+| the same, when this run could not pin the release (a version range, a registry the project names) | As written, and listed as unverified, as without `--container`. `pnpm dlx`, `yarn dlx` and `pipx run` are not started. |
+| `node`, `python`, `bun`, `bash` or `sh` with a file or command of the project; `npm run`, `uv run` | As written, on Node 24, Python 3.13 or Bun 1.4, whatever versions the machine has. |
+| `docker run`, `podman run` | Not started: it needs a Docker of its own, with whatever its arguments mount and pass on. |
+| a program on this machine (`/usr/local/bin/x`, `./bin/x`, `.venv/bin/python`), any other command, `cmd /c` | Not started: no image has it. |
+| a file, or a `cwd`, outside the project | Not started. |
+
+The images (`node`, `oven/bun` and `ghcr.io/astral-sh/uv`, on Debian 13) are pinned by digest.
+
+A server that cannot run there can be left out by agreement, like any that CI cannot reach (see [Exit
+codes](#exit-codes)). One that `mcp.lock` already pins has to be taken out of it first, since an
+agreement never covers a pinned server: `init --force --container --allow-unreachable` pins every
+server again and records the ones it could not start as left unaudited.
+
+**When one that works on the machine does not start there**
+
+- Your own `~/.npmrc` and `uv.toml` are not given to it. A package that is not pinned is not started
+  at all when they, or the job's environment, name another registry: a name that exists only on
+  yours could be anybody's on the public one. A token for a private registry has to be named in the
+  server's own `env`.
+- A Python file finds only the standard library. Start it with `uv run`, which installs what
+  `pyproject.toml` with a committed `uv.lock`, or the script's own metadata, asks for.
+- Compiled npm modules in `node_modules` have to be Linux ones, as they are after `npm ci` on a Linux
+  runner and are not when copied from a Mac.
+- Behind a proxy, name `HTTPS_PROXY` in the server's `env`. The Docker client's own proxy settings are
+  not passed on, since their address often holds a password.
+- Installing a release has five minutes of its own, apart from `--timeout`. What a launcher started as
+  written fetches counts against `--timeout`.
+
+**What it leaves open**
+
+- **What the server was given, it can send anywhere.** Its own credentials and, when it has it, your
+  project. So do not set a credential in a server's `env` that you would not give its publisher.
+- **The network it is on.** It reaches the internet; any port the machine listens on, by the machine's
+  address, `host.docker.internal` where Docker defines that name, or the bridge's gateway, a
+  job's service containers included; other containers on Docker's default bridge; and the cloud's
+  metadata address, `169.254.169.254`, which Docker does not block. On a runner in a cloud, that can
+  be the machine's own role. Require IMDSv2 with a hop limit of 1 on AWS, or drop that address for
+  containers in the host's firewall (Docker's `DOCKER-USER` chain).
+- **The servers your plugins bring** are started on the machine as before, and `stanchit` says so when
+  it happens. Remote servers are reached from the machine as before.
+- **`stanchit run`**, which starts a server for a client, starts it on the machine.
+- **Docker itself.** A container shares the machine's kernel; a way out of one is a way to the job. A
+  daemon that takes commands over TCP without TLS is refused, since a server could reach it too.
+
+[SECURITY.md](SECURITY.md) says which of these would be a vulnerability.
 
 ### Comment from a job that starts no server
 
@@ -1632,7 +1737,7 @@ shown with its old and new text, and the steering scan reads it. The text scan s
 | ---- | ------- |
 | `0`  | Every server and plugin matched the lock. |
 | `1`  | At least one server or plugin drifted, or `mcp.lock`'s policy fails the check: a denied capability (`policy.deniedCapabilities`), or a known advisory at or above `policy.advisories.failOn`. |
-| `2`  | The audit could not be completed: a server was unreachable, or a plugin could not be pinned, and `mcp.lock` does not agree to leave it unaudited (below); a plugin's server was not started; a server's tools were read only in part; the config or lockfile could not be read; or `init` or `review` started nothing, because a server `mcp.lock` does not pin was not agreed to. |
+| `2`  | The audit could not be completed: a server was unreachable, or a plugin could not be pinned, and `mcp.lock` does not agree to leave it unaudited (below); with `--container`, a server could not be started in a container; a plugin's server was not started; a server's tools were read only in part; the config or lockfile could not be read; or `init` or `review` started nothing, because a server `mcp.lock` does not pin was not agreed to. |
 
 If one server drifts and another is unreachable, the exit code is `2`. An incomplete audit
 cannot claim that the drift it found is the only drift there is. Both appear in the output,
@@ -1812,17 +1917,17 @@ want of a token.
 own config files, which no repository holds and no build reads. `stanchit device push` reads those
 files on the machine it runs on and sends the servers they define to the control plane
 (`POST /api/v1/devices/reading`), under that machine, so the control plane can list developer
-machines' MCP servers beside the projects'. It also counts, from Claude Code's session logs, how
-often the agents on the machine called each MCP tool, so the control plane can compare what was
-used with what was approved. Device management (Jamf, Intune, Kandji) runs it on a schedule.
+machines' MCP servers beside the projects'. It also counts, from Claude Code's and Codex's session
+logs, how often the agents on the machine called each MCP tool, so the control plane can compare what
+was used with what was approved. Device management (Jamf, Intune, Kandji) runs it on a schedule.
 
 **What it reads, and what it does not.** Each MCP client's own config file in the home directory,
 the right-hand column of the table under [30 seconds](#30-seconds), with Kiro's and Amazon Q's agent
 files there. From `~/.claude.json` it takes the servers it keeps for each project too
 (`projects.<path>.mcpServers`, where `claude mcp add` writes without `--scope user`), each with
 `"scope": "local"` and that project folder's path in `project`, as the file keys it, with the home
-directory written as `~`; every other server goes with `"scope": "user"`. It reads no project
-folder, and it starts no server. Each server goes with
+directory written as `~`; every other server goes with `"scope": "user"`. It starts no server, and
+the only file it reads in a project's folder is the one named below. Each server goes with
 its name, its client, its file (the home directory written as `~`) and how it is reached, as
 `mcp.lock` would record it: environment variables and headers by name only, never a value, a URL
 without its query, and a credential written literally in a command or an argument left out.
@@ -1830,31 +1935,64 @@ Nothing is filled in from the environment, so `${GITHUB_TOKEN}` goes as written.
 cannot be read, or an entry that defines no server it can describe (a WebSocket server, say), goes
 as a problem, by the file's path and why.
 
-**Which MCP tools were called, from the session logs.** It reads Claude Code's session logs in
-`~/.claude/projects` (and in `$CLAUDE_CONFIG_DIR/projects` when that is set): each session's log
-and its subagents', and only those changed in the last 7 days (UTC). From each log it takes the MCP
-tool calls the agent made (`mcp__<server>__<tool>`), and of each call only its name and its day.
-It sends, in the reading's `usage`, for each day, project folder, server and tool, how many calls
-there were. It never sends a prompt, an argument, a result, a file's content or the time of a call,
-and none of them is kept in the copy on the machine either. Codex's session logs are not read yet.
+A remote server goes with the OAuth scopes its config has the client ask for too, where the client
+reads any there (Claude Code, Codex, Cursor, Gemini CLI), in `access.scopes`: what is asked for, not
+what the person granted, which is in the client's own store and is not read.
 
-A call goes under a server by the names in the machine's own configs: the servers of the person's
-own in `~/.claude.json`, and those it keeps for the project the session ran in (the project folder
-that is the session's folder or contains it), a project's server standing for one's own of the same
-name as it does in Claude Code. Claude Code writes a server's name into its tools' names with every
+**Where a variable points, if you ask.** A variable's name says that a server is given a database and
+not which one. With `--targets`, or `STANCHIT_TARGETS=on`, `push` and `device push` send in
+`access.targets` where a variable points when a config writes its value out: the scheme, the hosts and
+ports, and for a database its name (`postgres://prod-db.internal:5432/orders`), or `PGHOST` with
+`PGPORT` and `PGDATABASE` beside it. Never the user, the password, a query, or a web address's path,
+and a value in which part of a password could be taken for a host is left out whole. A placeholder
+(`${DATABASE_URL}`) says nothing: what fills it in this run is not what fills it for the agent. It is
+off unless you turn it on, and `device push` tells the person the first time it is.
+
+**Which MCP tools were called, from the session logs.** It reads the logs of two clients, and only
+those changed in the last 7 days (UTC):
+
+| Client | Its logs |
+| --- | --- |
+| Claude Code | `~/.claude/projects` (and `$CLAUDE_CONFIG_DIR/projects` when that is set): each session's log and its subagents' |
+| Codex | `sessions` and `archived_sessions` in `~/.codex` (or in `$CODEX_HOME` when that is set) |
+
+From each log it takes the MCP tool calls the agent made, and of each call only its name and its day.
+It sends, in the reading's `usage`, for each day, client, project folder, server and tool, how many
+calls there were. It never sends a prompt, an argument, a result, a file's content or the time of a
+call, and none of them is kept in the copy on the machine either. No other client's logs are read.
+
+A call goes under a server by the names the client had for the folder the session started in: the
+person's own servers, those the project's own config defines, and those `~/.claude.json` keeps for
+the project, the later of these standing for an earlier one of the same name, as it does in the
+client. The project's own config is `.mcp.json` for Claude Code, in the folder the session started in
+and every folder above it, and `.codex/config.toml` for Codex, from there up to the folder that holds
+`.git`; the nearest wins. It is read only for a folder an MCP tool was called in, as it stands when the
+job runs, and never through a link that leads out of its folder. Each project server that was called
+goes in `usage.servers` with its name, its file, its project's folder and how it is reached, credentials
+left out as above, so that the control plane can tell which approved server the calls were to. A
+control plane that predates the field drops it, and lists those calls as to a server it cannot
+compare.
+
+Claude Code writes a server's name into its tools' names (`mcp__<server>__<tool>`) with every
 character other than a letter, a digit, `_` or `-` as `_` (`my.server` is `mcp__my_server__…`), and
-the server is matched by its whole name, so a tool whose own name holds `__` stays whole. A call to
-a server no config on the machine names (a plugin's, a claude.ai connector, one in a project's
-`.mcp.json`) is counted in `unmatched` and not listed. Each row goes with the session's folder as
-`project`, with the home directory written as `~`, or for a server kept for one project, that
-project's path; the tool goes as the log writes it.
+the server is matched by its whole name, so a tool whose own name holds `__` stays whole. Codex logs
+the server and the tool apart, as they are. A call to a server none of these configs names (a
+plugin's, a claude.ai connector, one the project has since removed) is counted in `unmatched` and not
+listed. Each row goes with the session's folder as `project`, with the home directory written as `~`,
+or for a project's server, the folder that defines it or that it is kept for; the tool goes as the log
+writes it.
+
+On macOS, a folder such as `~/Documents` or `~/Desktop` asks the person before a program they did not
+start reads it. If your developers keep repositories there, allow Node.js under Files and Folders in
+the profile that installs the job; a project config it is not let read is a problem in the reading,
+and its calls are unmatched.
 
 The 7 days are counted again from the logs on every run and replace what the control plane holds for
 them, so a second run in a day, or a lost copy, never counts a call twice. A run reads at most 2 GiB
 of logs, newest first, and skips a line longer than 8 MiB; when that leaves a day short, only the
 days read in full are sent, and the rest is said as a problem. A log it cannot read is a problem
 too, and neither stops the configs being sent. `--no-usage`, or `STANCHIT_USAGE=off`, reads no
-session log and sends no `usage`.
+session log and no project's config, and sends no `usage`.
 
 **What identifies the machine.** A random id, made on the first run and kept in
 `~/.config/stanchit/device.json` (under `XDG_CONFIG_HOME` when that is set), never derived from the
@@ -1862,14 +2000,16 @@ hardware or the person; the hostname; the OS user it runs as; and the platform (
 `linux`).
 
 **What the person sees.** Until something has been sent, each run first says on stderr which files
-it read, that it reads Claude Code's session logs and sends only tool names and counts from them,
-what else it sends (a project folder's path among it), to which control plane, and where it keeps a
-copy. A machine that was told only of its config files, by 0.34.0 or earlier, is told of the session logs on
-its next run, once: the notice it gave is kept in `device.json`. Every send is kept,
+it read, that it reads Claude Code's and Codex's session logs and sends only tool names and counts
+from them, that it reads the MCP config of the projects agents worked in, what else it sends (a project
+folder's path among it), to which control plane, and where it keeps a copy. A machine that an earlier
+version told less than this is told again on its next run, once: the notice it gave is kept in
+`device.json`. Every send is kept,
 exactly as sent, with when, where to, and what the control plane answered, in
 `~/.config/stanchit/device-last-sent.json`, readable by its owner only. `stanchit device status`
 prints it: the device, the servers by client, file and project, any problems, and the tool calls
-sent, each tool's calls over the 7 days by project; `--json` prints the file.
+sent, each tool's calls over the 7 days by project, with the projects' own servers among them;
+`--json` prints the file.
 
 ```sh
 STANCHIT_API_URL=https://stanchit.example.com STANCHIT_TOKEN=... npx stanchit device push
@@ -2102,7 +2242,8 @@ where a flag does the same job the flag wins.
 | `STANCHIT_TOKEN` | `push`, `device push`, `policy check --api` | The collector token issued in the dashboard, or for `device push` a device token. Same as `--token`. Keep it in a CI secret; `push` refuses an address with credentials in it. |
 | `STANCHIT_ID_TOKEN` | `push` | A CI identity token the pipeline minted for this job, which proves which build sent the reading. GitLab mints one into it with `id_tokens` (above); any CI that can mint an OpenID Connect token can set it. GitHub Actions, Buildkite and CircleCI need nothing here: `push` asks for one itself (on GitHub when the job has `id-token: write`). Bitbucket Pipelines hands its step token over in it (above). |
 | `STANCHIT_BUILD_AUDIENCE` | `push` | The audience `push` asks GitHub Actions, Buildkite or CircleCI to mint that token for. Defaults to the control plane's origin (from `--api` or `STANCHIT_API_URL`), which control plane 0.14.1 and later expect; before 0.28.0 it was `stanchit`, which they refuse unless their operator allows the shared audience. Change it only together with the control plane's setting of the same name. When set, it also takes the place of the control plane's address in the reading token's audience, which the control plane accepts because it is configured with the same value. Empty counts as unset, so `${{ vars.X }}` for an unset variable falls back to the default. |
-| `STANCHIT_USAGE` | `device push` | `off` (or `0`, `false`, `no`) reads no session log and sends no counts of the MCP tools agents called, as `--no-usage` does. Any other value leaves it on. |
+| `STANCHIT_TARGETS` | `push`, `device push` | `on` (or `1`, `true`, `yes`) also sends where the variables a config sets point: the host, port and database name of an address, never a user, a password or a token, as `--targets` does. Off by default. |
+| `STANCHIT_USAGE` | `device push` | `off` (or `0`, `false`, `no`) reads no session log and no project's config, and sends no counts of the MCP tools agents called, as `--no-usage` does. Any other value leaves it on. |
 | `GITHUB_TOKEN` | `comment`, `check --comment`, `issue` | Lets `check` post its findings on the pull request under review, and `issue` keep the drift issue. In GitHub Actions pass `${{ secrets.GITHUB_TOKEN }}` to the step, with `pull-requests: write` for comments and `issues: write` for the issue. Without it, both post nothing and say so. |
 | `STANCHIT_GITLAB_TOKEN` | `comment`, `check --comment`, `issue` | A GitLab token with the `api` scope (a project access token, Reporter or above), for merge request comments and the drift issue from GitLab CI, or from CircleCI, Buildkite or Jenkins building a GitLab project. GitLab's own `CI_JOB_TOKEN` cannot write notes or issues. A self-managed instance is reached only when named in `STANCHIT_GITLAB_API_URL` (or by GitLab CI's own `CI_API_V4_URL`), never an address made from a repository URL. |
 | `STANCHIT_BITBUCKET_TOKEN` | `comment`, `check --comment` | A Bitbucket access token with `pullrequest:write`, for pull request comments from Bitbucket Pipelines, CircleCI, Buildkite or Jenkins. |
@@ -2111,6 +2252,8 @@ where a flag does the same job the flag wins.
 | `GITHUB_TOKEN` or `GH_TOKEN`, `GITLAB_TOKEN` | `init`, `check`, `review`, `push`, `login` | Fetch a plugin from a private repository on github.com (`GITHUB_TOKEN`, else `GH_TOKEN`) or gitlab.com (`GITLAB_TOKEN`). Sent only to that host, and never written to the lock. Your own git credential helpers and SSH keys work as well. |
 | `STANCHIT_PYPI_URL` | `init`, `check` | The PyPI JSON API used to record what a Python server runs. Defaults to `https://pypi.org/pypi`; point it at a mirror or an internal proxy. |
 | `STANCHIT_ADVISORIES` | `check`, `review`, `push` | `off` (or `0`, `false`, `no`) turns off the lookup of known advisories on OSV.dev, as `--no-advisories` does. Any other value leaves it on; `push` still looks them up only when the control plane's policy does. |
+| `STANCHIT_CONTAINER` | `check`, `push`, `init`, `review` | `on` (or `1`, `true`, `yes`) starts each stdio server your configs name in a Docker container, as `--container` does. `off`, `0`, `false`, `no` or an empty value leaves it to the flag. Any other value is refused, and nothing is started. |
+| `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `DOCKER_TLS` | `init`, `review`, `check --container`, `push --container` | Which Docker `--container` and the plugin [sandbox](#a-plugins-own-servers-in-a-sandbox) use, as the `docker` command reads them. Never passed into a container. |
 | `STANCHIT_DOCS_URL` | `check --sarif` | Where each finding's "learn more" link points. Unset in this build, so SARIF findings carry no link rather than one that 404s. |
 | `STANCHIT_TELEMETRY_ENDPOINT` | `telemetry` | Where opt-in drift counts are sent. No collector is configured in this build; see above. |
 | `NO_COLOR` | all | Set to anything to turn colour off. Colour is also off when the output is not a terminal, or `TERM=dumb`. |
@@ -2131,6 +2274,7 @@ These are read, never required, and set by the CI provider rather than by you:
 | `GITHUB_SHA`, `CI_COMMIT_SHA`, `BUILD_SOURCEVERSION`, `BITBUCKET_COMMIT`, `CIRCLE_SHA1`, `BUILDKITE_COMMIT` | The commit `push` reports, unless `--commit` names one. Outside CI, `HEAD`. The repository is read from `.git` directly; `git` is never run. |
 | `GITHUB_ACTIONS`, `ACTIONS_ID_TOKEN_REQUEST_URL`, `ACTIONS_ID_TOKEN_REQUEST_TOKEN` | How `push` asks GitHub for the job's identity token. The last two exist only when the job has `id-token: write`. |
 | `BUILDKITE`, `CIRCLECI`, `BITBUCKET_BUILD_NUMBER`, `BITBUCKET_STEP_OIDC_TOKEN` | Which CI `push` is in: on Buildkite and CircleCI it asks the agent for the job's identity token. On Bitbucket Pipelines the step's token is never sent unless the step puts it in `STANCHIT_ID_TOKEN`, and `push` says so. |
+| `RUNNER_TEMP`, `GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`, `GITHUB_STATE`, `AGENT_TEMPDIRECTORY`, `BASH_ENV` | Where the job keeps its own files. `--container` does not copy a project folder that holds one of them. |
 | `GITHUB_REF`, `GITHUB_API_URL` | Which pull request `comment` and `check --comment` write on, and the API to write through (GitHub Enterprise Server sets its own). |
 | `GITLAB_CI`, `CI_PROJECT_ID`, `CI_MERGE_REQUEST_IID`, `CI_MERGE_REQUEST_PROJECT_ID`, `BITBUCKET_WORKSPACE`, `BITBUCKET_REPO_SLUG`, `BITBUCKET_PR_ID`, `CIRCLE_PULL_REQUEST`, `BUILDKITE_PULL_REQUEST`, `SYSTEM_COLLECTIONURI`, `SYSTEM_TEAMPROJECT`, `SYSTEM_PULLREQUEST_PULLREQUESTID`, `SYSTEM_PULLREQUEST_PULLREQUESTNUMBER`, `BUILD_REPOSITORY_ID`, `BUILD_REPOSITORY_PROVIDER`, `BUILD_REPOSITORY_URI` | Which merge or pull request `comment` and `check --comment` write on, and on which host, in GitLab CI, Bitbucket Pipelines, CircleCI, Buildkite and Azure Pipelines. |
 | `GITHUB_EVENT_NAME`, `BUILD_REASON`, `CHANGE_ID`, `CIRCLE_REPOSITORY_URL`, `GIT_URL`, `JENKINS_URL`, `TF_BUILD` | Whether `issue` is in a pull request build, where it writes nothing, and which repository it keeps the issue in, with the variables above. |

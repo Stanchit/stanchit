@@ -100,6 +100,7 @@ export async function runInit(options: InitOptions): Promise<ExitCode> {
       timeoutMs: options.timeoutMs,
       provenance: options.provenance,
       userConfigs: options.userConfigs,
+      ...(options.container !== undefined ? { container: options.container } : {}),
       // A person is running this, and is about to approve what it pins: every plugin's servers start, once they agree.
       pluginServers: "all",
       // And those that run their plugin's own code, in a sandbox, with a person at the terminal.
@@ -110,7 +111,7 @@ export async function runInit(options: InitOptions): Promise<ExitCode> {
        */
       confirmLaunches: {
         lock: replaced,
-        confirm: askToStart({ command: "init", interactive: process.stdin.isTTY === true && process.stdout.isTTY === true, startServers: options.startServers === true }),
+        confirm: askToStart({ command: "init", interactive: process.stdin.isTTY === true && process.stdout.isTTY === true, startServers: options.startServers === true, container: options.container === true }),
       },
     });
   } catch (error) {

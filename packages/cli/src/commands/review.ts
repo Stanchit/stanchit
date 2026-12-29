@@ -189,6 +189,7 @@ export async function runReview(options: ReviewOptions): Promise<ExitCode> {
       previous: committed,
       provenance: options.provenance,
       userConfigs: options.userConfigs,
+      ...(options.container !== undefined ? { container: options.container } : {}),
       /*
        * A person is reading what changed, so a plugin's server whose definition changed upstream is
        * started here, once they agree to it below, where `check` would not start it, and its surface
@@ -198,12 +199,14 @@ export async function runReview(options: ReviewOptions): Promise<ExitCode> {
       // And one that runs its plugin's code, in a sandbox, when its plugin's files are not the ones its tools were read from.
       sandbox: sandboxSetting(options),
       // Only as the committed lock pins it, or once the person here agrees: a branch's config is the branch's.
-      confirmLaunches: { lock: committed, confirm: askToStart({ command: "review", interactive, startServers: options.startServers === true }) },
+      confirmLaunches: { lock: committed, confirm: askToStart({ command: "review", interactive, startServers: options.startServers === true, container: options.container === true }) },
     });
   } catch (error) {
     if (error instanceof LaunchesNotStarted) return EXIT_INCOMPLETE;
     throw error;
   }
+  // As `init` and `check` say it, whatever there is to review: with `--container`, that a plugin's own servers started here all the same.
+  for (const note of result.pluginNotes) process.stdout.write(`${dim(visibleControls(`note: ${note}`))}\n`);
 
   const changes = compareWithLock(committed, result);
   const unrecorded = unrecordedLaunch(committed, result);

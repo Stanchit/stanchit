@@ -31,6 +31,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { ConfiguredTransport } from "../config/types";
+import { hardened, killedAfter, SMALL } from "../containers/docker";
 
 /*
  * By digest, the multi-platform index `node:22-alpine` named on 30 November 2026 (Node 22.23.5,
@@ -112,24 +113,12 @@ export function sandboxedStdio(pkg: RegistryPackage, options: SandboxOptions = {
   const confined = [
     "run",
     "--rm",
-    "--read-only",
     "--user",
     "node",
-    "--cap-drop",
-    "ALL",
-    "--security-opt",
-    "no-new-privileges",
-    "--pids-limit",
-    String(options.pidsLimit ?? 256),
-    "--memory",
-    options.memory ?? "512m",
-    "--cpus",
-    options.cpus ?? "1",
+    ...hardened({ pids: options.pidsLimit ?? SMALL.pids, memory: options.memory ?? SMALL.memory, cpus: options.cpus ?? SMALL.cpus }),
     // npm needs somewhere to write; nothing here survives the run.
     "--tmpfs",
     "/tmp:rw,exec,nosuid,size=256m",
-    // An init process as PID 1, so the hard limit below ends the container, not just its client.
-    "--init",
   ];
 
   // Phase one: the network, and none of the package's code. A volume, never a bind mount.
@@ -184,21 +173,7 @@ export function sandboxedStdio(pkg: RegistryPackage, options: SandboxOptions = {
     "gateway.docker.internal:127.0.0.1",
     "--add-host",
     "metadata.google.internal:127.0.0.1",
-    "--entrypoint",
-    "timeout",
-    image,
-    "-s",
-    "KILL",
-    String(options.fetchSeconds ?? 120),
-    "npm",
-    "install",
-    "--prefix",
-    "/home/node/pkg",
-    "--ignore-scripts",
-    "--no-audit",
-    "--no-fund",
-    "--omit=dev",
-    spec,
+    ...killedAfter(options.fetchSeconds ?? 120, image, ["npm", "install", "--prefix", "/home/node/pkg", "--ignore-scripts", "--no-audit", "--no-fund", "--omit=dev", spec]),
   ];
 
   // Phase two: the package's code, and no network at all.
@@ -213,17 +188,7 @@ export function sandboxedStdio(pkg: RegistryPackage, options: SandboxOptions = {
     "HOME=/tmp",
     "--env",
     "NO_COLOR=1",
-    "--entrypoint",
-    "timeout",
-    image,
-    "-s",
-    "KILL",
-    String(options.lifetimeSeconds ?? 120),
-    "sh",
-    "-c",
-    'file=$(node -e "$1" "$0") && exec node "$file"',
-    pkg.identifier,
-    RESOLVE_BIN,
+    ...killedAfter(options.lifetimeSeconds ?? 120, image, ["sh", "-c", 'file=$(node -e "$1" "$0") && exec node "$file"', pkg.identifier, RESOLVE_BIN]),
   ];
 
   // No `env` on the transport: nothing from this machine reaches the package.

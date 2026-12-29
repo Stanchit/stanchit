@@ -40,8 +40,8 @@ runner. A later step in the same job is not separate: a server can leave a proce
 change what the next step runs through files the CI reads between steps (see the main README and
 SECURITY.md).
 
-None of them is published yet: each is to be run on its real CI first (see
-[Publishing](#publishing-needs-an-account-on-each-platform)).
+None of them is published yet: each is to be run on its real CI first, which needs an account there
+(see [Publishing](#publishing-needs-an-account-on-each-platform)).
 
 | Folder | What it is | Shows findings in | To be published as |
 |---|---|---|---|
@@ -69,20 +69,33 @@ None of them is published yet: each is to be run on its real CI first (see
     reading its parent's environment saw none of the secrets; with the previous task, it saw every one;
   - Bitbucket: the image built against the same registry, and run with the checkout copied in. A
     `VERSION` other than the image's exits 2 and names the tag to use.
-- **Not yet run on the platforms themselves.** Each is to be run once on its real CI before it is
-  published.
+- `node integrations/smoke/run.mjs` runs what each integration runs, with the release it names
+  installed from npm, on a clean project and on one whose server gained a tool, and fails unless the
+  first passes and the second exits 1 naming the tool. CI runs it, with Buildkite's own plugin linter
+  and a build of the Azure extension.
+- **Not yet run on the platforms themselves.** What only a platform does is unproven until then:
+  including the component, resolving the orb, storing test results, drawing the annotation. Each has a
+  pipeline for that first run, in `smoke/pipelines/`.
 
 ## Publishing (needs an account on each platform)
 
-- **GitLab:** a project, for example `<group>/stanchit`, holding `templates/check.yml` and a
-  README. Mark it as a CI/CD Catalog resource, and create a release tagged `0.37.0`.
-- **CircleCI:** `circleci namespace create stanchit`, `circleci orb create stanchit/stanchit`,
-  then `circleci orb publish orb.yml stanchit/stanchit@0.37.0`.
-- **Bitbucket:** `docker build --build-arg VERSION=0.37.0 -t stanchit/stanchit-pipe:0.37.0
-  bitbucket/`, then push it to Docker Hub. Pipelines use it as
-  `pipe: docker://stanchit/stanchit-pipe:0.37.0`. The base image is pinned by digest, and
-  Dependabot proposes new ones.
-- **Azure Pipelines:** create a Marketplace publisher `stanchit`, then
-  `npx tfx-cli extension create --manifest-globs vss-extension.json` in `azure/` and upload it.
-- **Buildkite:** push `buildkite/` as the root of a repository named `stanchit-buildkite-plugin`
-  and tag `v0.37.0`. Pipelines use it as `Stanchit/stanchit#v0.37.0`.
+`node integrations/pack.mjs <folder>` lays each one out as its platform publishes it: the integration,
+its listing page, the licence, the smoke projects, and the first-run pipeline where the platform looks
+for it. It refuses when the files do not all name one release. For each: publish it privately or as a
+development version, run the pipeline once, look at where the findings land, then publish the release.
+
+- **GitLab:** make a project named `stanchit`, push `gitlab/` to it and let its pipeline pass. Turn on
+  Settings, General, CI/CD Catalog project, then tag `0.37.0`, which releases it.
+- **CircleCI:** `circleci namespace create stanchit`, `circleci orb create stanchit/stanchit`, then
+  `circleci orb publish orb.yml stanchit/stanchit@dev:first`. Push `circleci/` to a project CircleCI
+  builds: `clean passes` has to pass, and `drifted fails` to fail with the new tool in its Tests tab.
+  Then `circleci orb publish orb.yml stanchit/stanchit@0.37.0`.
+- **Bitbucket:** `docker build --build-arg VERSION=0.37.0 -t stanchit/stanchit-pipe:0.37.0 .` in
+  `bitbucket/`, then push it to Docker Hub and push the folder to a repository with Pipelines on.
+  Pipelines use it as `pipe: docker://stanchit/stanchit-pipe:0.37.0`. The base image is pinned by
+  digest, and Dependabot proposes new ones.
+- **Azure Pipelines:** make a Marketplace publisher `stanchit`, then in `azure/`, `npx tfx-cli extension
+  publish --manifest-globs vss-extension.json --share-with <organization>`, which only that organization
+  sees. Install it there, run the pipeline, then make it public in the Marketplace.
+- **Buildkite:** push `buildkite/` as the root of a repository named `stanchit-buildkite-plugin`, run
+  its pipeline, then tag `v0.37.0`. Pipelines use it as `Stanchit/stanchit#v0.37.0`.

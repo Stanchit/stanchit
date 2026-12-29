@@ -13,6 +13,7 @@
  */
 import { z } from "zod";
 import type { ClientKind } from "../lock/types";
+import { configuredScopes } from "./access";
 import { FROM_ENVIRONMENT, type FromEnvironment, shapeEntry } from "./shapes";
 import type { ConfiguredTransport } from "./types";
 
@@ -33,7 +34,9 @@ const serverEntrySchema = z.looseObject({
       clientSecret: z.string().optional(),
       issuer: z.string().optional(),
       scope: z.string().optional(),
-      scopes: z.array(z.string()).optional(),
+      // A list for Gemini CLI, and one string of them for Claude Code: refused as a string, every
+      // server that named its scopes there was skipped as no server definition, and not audited.
+      scopes: z.union([z.array(z.string()), z.string()]).optional(),
     })
     .optional(),
 });
@@ -53,10 +56,15 @@ export interface ServerEntry {
   headers?: Record<string, string | number | boolean>;
   envFile?: string;
   headersHelper?: string;
-  oauth?: { [key: string]: unknown; clientId?: string; clientSecret?: string; issuer?: string; scope?: string; scopes?: string[] };
+  oauth?: { [key: string]: unknown; clientId?: string; clientSecret?: string; issuer?: string; scope?: string; scopes?: string[] | string };
   /** Codex's values taken from the environment by a variable's name: see `FROM_ENVIRONMENT`. */
   [FROM_ENVIRONMENT]?: FromEnvironment;
+  /** The OAuth scopes the entry has its client ask for, wherever that client reads them: see `configuredScopes`. */
+  [ASKED_SCOPES]?: string[];
 }
+
+/** A symbol, so that no config file can set it. */
+export const ASKED_SCOPES = Symbol("askedScopes");
 
 export function scalarsToStrings(record: Record<string, string | number | boolean | null> | undefined): Record<string, string> {
   const out: Record<string, string> = {};
@@ -82,7 +90,8 @@ export function writtenTransport(entry: ServerEntry): ConfiguredTransport | unde
   if (declared === "http" || declared === "sse" || (declared === undefined && entry.url !== undefined)) {
     if (entry.url === undefined) return undefined;
     const headers = { ...scalarsToStrings(entry.headers), ...Object.fromEntries(Object.keys(fromEnvironment?.headers ?? {}).map((name) => [name, ""])) };
-    return { type: declared === "sse" ? "sse" : "http", url: entry.url, asWritten: { url: entry.url }, headers };
+    const scopes = entry[ASKED_SCOPES];
+    return { type: declared === "sse" ? "sse" : "http", url: entry.url, asWritten: { url: entry.url }, headers, ...(scopes === undefined ? {} : { askedScopes: scopes }) };
   }
   if (entry.command === undefined) return undefined;
   const args = (entry.args ?? []).map((argument) => String(argument));
@@ -196,6 +205,9 @@ export function* readServerEntries(raw: unknown, mapKey: MapKey, client: ClientK
     }
     const entry: ServerEntry = parsed.data;
     if (shaped.fromEnvironment) entry[FROM_ENVIRONMENT] = shaped.fromEnvironment;
+    // From the entry as the file writes it: shaping keeps only what starts a server.
+    const scopes = configuredScopes(client, value);
+    if (scopes.length > 0) entry[ASKED_SCOPES] = scopes;
     yield { name, entry };
   }
 }

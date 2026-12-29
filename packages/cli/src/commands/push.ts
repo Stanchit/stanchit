@@ -6,6 +6,7 @@
  * checking: policy lives where the repository being audited cannot edit it, so a pull request
  * cannot widen what its own build is allowed to do.
  */
+import { accessHints } from "@stanchit/core/config/access";
 import { createHash } from "node:crypto";
 import { redactIssuerFormats, severityRank } from "@stanchit/core";
 import { z } from "zod";
@@ -443,6 +444,7 @@ export async function runPush(options: PushOptions): Promise<ExitCode> {
     timeoutMs: options.timeoutMs,
     provenance: options.provenance,
     userConfigs: options.userConfigs,
+    ...(options.container !== undefined ? { container: options.container } : {}),
     /*
      * Fetched as `check` fetches them, and sent in lists of their own beside the servers', never in
      * `servers` or `unreachable`. Control planes up to 0.7.0 drop the two new lists unread, where a
@@ -522,8 +524,12 @@ export async function runPush(options: PushOptions): Promise<ExitCode> {
     return EXIT_INCOMPLETE;
   }
 
+  // What each config says its server reaches, for the control plane's access map: beside the lock entry, which has no place for it.
+  const access = new Map(result.discovery.servers.map((server) => [server.name, accessHints(server.transport, { targets: options.targets === true })]));
   const servers = pinnedServers.map(([name, entry]) => ({
     name,
+    // A control plane from before the field drops it unread.
+    ...(access.get(name) === undefined ? {} : { access: access.get(name) }),
     transport: entry.transport.type,
     protocolEra: entry.protocol.era,
     protocolVersion: entry.protocol.version,
