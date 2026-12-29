@@ -96,7 +96,7 @@ async function servers(definitions: Record<string, unknown>, file = join(root, "
 
 const wire = { command: process.execPath, args: [WIRE] };
 
-function push(overrides: { configFiles?: string[]; project?: string | null; projectRoot?: string } = {}) {
+function push(overrides: { configFiles?: string[]; project?: string | null; projectRoot?: string; targets?: boolean } = {}) {
   const projectRoot = overrides.projectRoot ?? root;
   return runPush({
     projectRoot,
@@ -108,6 +108,7 @@ function push(overrides: { configFiles?: string[]; project?: string | null; proj
     provenance: false,
     apiUrl: origin,
     token: "stch_test",
+    ...(overrides.targets === undefined ? {} : { targets: overrides.targets }),
     ...(overrides.project === null ? {} : { project: overrides.project ?? "web" }),
   });
 }
@@ -131,6 +132,25 @@ const sent = (): SentBody => {
   expect(received).toHaveLength(1);
   return JSON.parse(received[0]!) as SentBody;
 };
+
+describe("what a config says its server reaches", () => {
+  it(
+    "goes beside the server: where a variable points only when asked, never its password, and never in the lock entry",
+    async () => {
+      const password = ["hunter", "2"].join("");
+      await servers({ db: { ...wire, env: { DATABASE_URL: `postgres://app:${password}@prod-db.internal:5432/orders` } }, plain: wire });
+      const access = () => Object.fromEntries((JSON.parse(received.at(-1)!) as { servers: Array<{ name: string; access?: unknown }> }).servers.map((server) => [server.name, server.access]));
+
+      expect((await captured(() => push())).code).toBe(EXIT_CLEAN);
+      expect(access()).toEqual({ db: undefined, plain: undefined });
+      expect((await captured(() => push({ targets: true }))).code).toBe(EXIT_CLEAN);
+      expect(access()).toEqual({ db: { targets: [{ variable: "DATABASE_URL", address: "postgres://prod-db.internal:5432/orders" }] }, plain: undefined });
+      expect(received.join("")).not.toContain(password);
+      expect(JSON.stringify((JSON.parse(received.at(-1)!) as SentBody).servers.map((server) => server.surface))).not.toContain("prod-db.internal");
+    },
+    TIMEOUT,
+  );
+});
 
 describe("what only labels a thing is cut to the control plane's limit", () => {
   it(

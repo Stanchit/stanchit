@@ -150,6 +150,7 @@ function resolveTransport(name: string, entry: ServerEntry, context: ExpandConte
       url: take(written.url, "url"),
       asWritten: { url: written.url },
       headers: Object.fromEntries(Object.entries(scalarsToStrings(entry.headers)).map(([key, value]) => [key, take(value, "headers")])),
+      ...(written.askedScopes === undefined ? {} : { askedScopes: written.askedScopes }),
       ...(oauth === undefined
         ? {}
         : {
@@ -158,7 +159,7 @@ function resolveTransport(name: string, entry: ServerEntry, context: ExpandConte
               clientId: oauth.clientId === undefined ? undefined : take(oauth.clientId, "oauth"),
               clientSecret: oauth.clientSecret === undefined ? undefined : take(oauth.clientSecret, "oauth"),
               issuer: oauth.issuer === undefined ? undefined : take(oauth.issuer, "oauth"),
-              scope: oauth.scope ?? oauth.scopes?.join(" "),
+              scope: oauth.scope ?? (typeof oauth.scopes === "string" ? oauth.scopes : oauth.scopes?.join(" ")),
             },
           }),
     };

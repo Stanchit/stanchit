@@ -29,51 +29,26 @@
  * written are the ones fetched; and a server that picks a binary per platform is measured as Linux
  * on this machine's CPU.
  *
- * Every container and volume carries the label `stanchit.sandbox`, with the run, the process, the
- * host and the owner that made it: a random id kept in this user's config folder, so two people on
- * one daemon, or two machines that share a hostname, never take each other's for their own. The
- * run removes its own when it ends; the next run removes any a killed process of the same owner
- * left (`staleResources`). Nothing without the label, or with another owner's, is touched.
+ * The images, what a container is denied, the label every container and volume carries and their
+ * removal are shared with `--container` and are in `containers/docker.ts`.
  */
-import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { hostname } from "node:os";
-import { join, posix } from "node:path";
+import { posix } from "node:path";
 import { MARKETPLACE_ENTRY_FILE } from "@stanchit/core";
 import type { ConfiguredStdio } from "../config/types";
-import { configHome } from "../lib/config-home";
+import { CLIENT_FOLDER, confined, DockerRun, fillArgs, IMAGES, killedAfter, noProxies, SANDBOX_USER, tmpfs, volumeMount, type SandboxLabels } from "../containers/docker";
+import { tarEnd, tarEntry } from "../containers/tar";
 import { hashContent, sha256 } from "../lock/files";
 import { isObject, type PluginClient } from "./clients";
 import { insidePath, linkLands, type TreeEntry } from "./tree";
 
-/*
- * The two images, by the digest of each one's multi-platform index, so the same image runs on
- * amd64 and arm64 and a tag that moves cannot change what a server runs on. Read on 9 December
- * 2026 from Docker Hub with `docker buildx imagetools inspect <tag>`: `node:24.23.0-trixie-slim`
- * (and `node:24-trixie-slim`, the same index then; Node 24.23.0 on Debian 13, glibc, bash, GNU tar
- * and coreutils' `timeout`), and `oven/bun:1.4.5-slim` (and `oven/bun:1-slim`; Bun 1.4.5 on Debian
- * 13, the same tools). Both indexes list linux/amd64 and linux/arm64. The tag stays in front for
- * whoever reads a `docker ps`; Docker pulls by the digest. To raise one, inspect the new tag the
- * same way, and check it still has bash, GNU tar, `timeout` and a `nobody` user (65534).
- */
-export const SANDBOX_IMAGES = {
-  node: "node:24.23.0-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143",
-  bun: "oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643",
-} as const;
-export type SandboxImage = keyof typeof SANDBOX_IMAGES;
+export { SANDBOX_LABEL, sandboxOwner, STALE_AFTER_MS, staleResources, type LabelledResource, type SandboxLabels } from "../containers/docker";
 
-/** On every container and volume a sandbox makes, valued with the run. Nothing without it is ever removed. */
-export const SANDBOX_LABEL = "stanchit.sandbox";
-const PID_LABEL = `${SANDBOX_LABEL}.pid`;
-const HOST_LABEL = `${SANDBOX_LABEL}.host`;
-const OWNER_LABEL = `${SANDBOX_LABEL}.owner`;
+/** The two images a plugin's server is started on; see `IMAGES`, where each is pinned by digest. */
+export const SANDBOX_IMAGES = { node: IMAGES.node, bun: IMAGES.bun } as const;
+export type SandboxImage = keyof typeof SANDBOX_IMAGES;
 
 /** How long one container may live at all, inside it. Longer than any audit of one server waits. */
 export const SANDBOX_LIFETIME_SECONDS = 120;
-
-/** `nobody` in both images: not root, and owning nothing in them. */
-const SANDBOX_USER = "65534:65534";
 
 /** Where a server finds its plugin, its data folder, its home and the project, as it sees them. */
 export interface SandboxPaths {
@@ -243,72 +218,6 @@ export function sandboxLaunch(client: PluginClient, value: unknown, paths: Sandb
   return { ok: true, launch: { image: image.image, command: command.value, args, env, cwd } };
 }
 
-/*
- * A tar of the plugin, in ustar with POSIX extended headers for a name that does not fit, built in
- * memory from bytes checked against the pin. Every file and folder is 0555, owned by root, dated
- * 1 January 2000: the lock pins content, not modes or times, so what runs depends only on content.
- */
-const BLOCK = 512;
-const MODE = 0o555;
-const MTIME = 946_684_800;
-
-function octal(value: number, width: number): string {
-  return `${value.toString(8).padStart(width - 1, "0")}\0`;
-}
-
-function ascii(text: string): boolean {
-  return /^[\x20-\x7e]*$/.test(text);
-}
-
-function header(name: string, type: "0" | "2" | "5" | "x", size: number, linkname = ""): Buffer {
-  const block = Buffer.alloc(BLOCK);
-  block.write(name, 0, 100, "utf8");
-  block.write(octal(type === "2" ? 0o777 : type === "x" ? 0o644 : MODE, 8), 100, "ascii");
-  block.write(octal(0, 8), 108, "ascii");
-  block.write(octal(0, 8), 116, "ascii");
-  block.write(octal(size, 12), 124, "ascii");
-  block.write(octal(MTIME, 12), 136, "ascii");
-  block.write("        ", 148, "ascii");
-  block.write(type, 156, "ascii");
-  block.write(linkname, 157, 100, "utf8");
-  block.write("ustar\0", 257, "ascii");
-  block.write("00", 263, "ascii");
-  block.write("root", 265, "ascii");
-  block.write("root", 297, "ascii");
-  let sum = 0;
-  for (const byte of block) sum += byte;
-  block.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "ascii");
-  return block;
-}
-
-function padded(body: Buffer): Buffer[] {
-  const rest = body.length % BLOCK;
-  return rest === 0 ? [body] : [body, Buffer.alloc(BLOCK - rest)];
-}
-
-/** One POSIX extended record: its own length, counted with the digits that say it. */
-function paxRecord(key: string, value: string): string {
-  const body = ` ${key}=${value}\n`;
-  const bodyLength = Buffer.byteLength(body, "utf8");
-  let length = bodyLength + 1;
-  while (String(length).length + bodyLength !== length) length = String(length).length + bodyLength;
-  return `${length}${body}`;
-}
-
-/** The blocks of one entry: an extended header first when its name or its link's target does not fit the ustar fields. */
-function entryBlocks(name: string, type: "0" | "2" | "5", body: Buffer = Buffer.alloc(0), linkname = ""): Buffer[] {
-  const blocks: Buffer[] = [];
-  const long = Buffer.byteLength(name, "utf8") > 100 || !ascii(name);
-  const longLink = Buffer.byteLength(linkname, "utf8") > 100 || !ascii(linkname);
-  if (long || longLink) {
-    const records = Buffer.from(`${long ? paxRecord("path", name) : ""}${longLink ? paxRecord("linkpath", linkname) : ""}`, "utf8");
-    blocks.push(header("././@PaxHeader", "x", records.length), ...padded(records));
-  }
-  blocks.push(header(long ? name.replace(/[^\x20-\x7e]/g, "_").slice(-100) : name, type, body.length, longLink ? "" : linkname));
-  if (body.length > 0) blocks.push(...padded(body));
-  return blocks;
-}
-
 export type PluginTar = { ok: true; tar: Buffer; paths: string[] } | { ok: false; reason: string };
 
 /**
@@ -319,7 +228,8 @@ export type PluginTar = { ok: true; tar: Buffer; paths: string[] } | { ok: false
  * `marketplace-entry.json`, which is the marketplace's and not a file of the plugin. A file that
  * reads differently from its hash, a path the pin does not hold, a submodule (whose files were
  * never fetched), a link that leaves the plugin and a path that passes through a link are refused:
- * nothing is written, and nothing starts.
+ * nothing is written, and nothing starts. Every file and folder is 0555, owned by root, with one
+ * date: the lock pins content, not modes or times, so what runs depends only on content.
  */
 export async function pluginTar(entries: readonly TreeEntry[], files: Readonly<Record<string, string>>): Promise<PluginTar> {
   const expected = new Set(Object.keys(files).filter((path) => path !== MARKETPLACE_ENTRY_FILE));
@@ -345,7 +255,7 @@ export async function pluginTar(entries: readonly TreeEntry[], files: Readonly<R
   }
 
   const blocks: Buffer[] = [];
-  for (const folder of [...folders].sort()) blocks.push(...entryBlocks(`${folder}/`, "5"));
+  for (const folder of [...folders].sort()) blocks.push(tarEntry(`${folder}/`, "5"));
   for (const path of [...seen.keys()].sort()) {
     const entry = seen.get(path)!;
     const pinned = files[path];
@@ -355,7 +265,7 @@ export async function pluginTar(entries: readonly TreeEntry[], files: Readonly<R
       case "symlink": {
         if (linkLands(path, entry.target) === undefined) return { ok: false, reason: `${path} is a symbolic link to ${entry.target}, outside the plugin` };
         if (sha256(Buffer.from(`symlink ${entry.target}`, "utf8")) !== pinned) return { ok: false, reason: `${path} reads differently from its pin` };
-        blocks.push(...entryBlocks(path, "2", undefined, entry.target));
+        blocks.push(tarEntry(path, "2", undefined, entry.target));
         break;
       }
       case "file": {
@@ -366,123 +276,27 @@ export async function pluginTar(entries: readonly TreeEntry[], files: Readonly<R
           return { ok: false, reason: `${path} could not be read again` };
         }
         if (hashContent(bytes, path) !== pinned) return { ok: false, reason: `${path} reads differently from its pin` };
-        blocks.push(...entryBlocks(path, "0", bytes));
+        blocks.push(tarEntry(path, "0", bytes));
         break;
       }
     }
   }
-  blocks.push(Buffer.alloc(BLOCK * 2));
+  blocks.push(tarEnd());
   return { ok: true, tar: Buffer.concat(blocks), paths: [...seen.keys()].sort() };
 }
 
-/** The labels every container and volume of one run carries. */
-export interface SandboxLabels {
-  run: string;
-  pid: number;
-  host: string;
-  /** Whose runs these are: see `sandboxOwner`. */
-  owner: string;
-}
-
-function labelArgs(labels: SandboxLabels): string[] {
-  return [
-    "--label",
-    `${SANDBOX_LABEL}=${labels.run}`,
-    "--label",
-    `${PID_LABEL}=${labels.pid}`,
-    "--label",
-    `${HOST_LABEL}=${labels.host}`,
-    "--label",
-    `${OWNER_LABEL}=${labels.owner}`,
-  ];
-}
-
-/*
- * The proxy variables the `docker` client adds to every container from the `proxies` of its own
- * config (`~/.docker/config.json`), unless the run sets them. A proxy address there often carries
- * a password, and a server in the sandbox could put it in a tool description, which the lock then
- * pins and the repository publishes. So each is set, to nothing, unless the plugin's definition
- * sets it itself. The sandbox has no network for a proxy to serve anyway.
- */
-const PROXY_VARIABLES = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "NO_PROXY", "ALL_PROXY"].flatMap((name) => [name, name.toLowerCase()]);
-
-function noProxies(set: Readonly<Record<string, string>> = {}): string[] {
-  return PROXY_VARIABLES.filter((name) => !Object.hasOwn(set, name)).flatMap((name) => ["--env", `${name}=`]);
-}
-
-/** What every container here takes away. */
-function confined(labels: SandboxLabels): string[] {
-  return [
-    "run",
-    "--rm",
-    "--interactive",
-    // The image is pulled, by digest, before anything runs; a run never fetches one.
-    "--pull",
-    "never",
-    "--network",
-    "none",
-    "--read-only",
-    "--cap-drop",
-    "ALL",
-    "--security-opt",
-    "no-new-privileges",
-    "--pids-limit",
-    "256",
-    "--memory",
-    "512m",
-    "--cpus",
-    "1",
-    "--log-driver",
-    "none",
-    // An init process as PID 1, so the limit inside ends the container, not just its client.
-    "--init",
-    ...labelArgs(labels),
-  ];
-}
-
-/** The container that writes the plugin into its volume: GNU tar from the image, reading the tar on its input. */
+/** The container that writes the plugin into its volume, from bytes already held to the pin. */
 export function extractArgs(volume: string, image: SandboxImage, labels: SandboxLabels, lifetimeSeconds = SANDBOX_LIFETIME_SECONDS): string[] {
-  return [
-    ...confined(labels),
-    /*
-     * Root, which owns the new volume's folder, with one capability back: GNU tar run as root makes
-     * each folder 0555 as it creates it, and writes into it after, which root without
-     * DAC_OVERRIDE cannot. Nothing of the plugin's runs in this container, only the image's tar on
-     * bytes already held to the pin.
-     */
-    "--cap-add",
-    "DAC_OVERRIDE",
-    "--user",
-    "0:0",
-    "--mount",
-    `type=volume,src=${volume},dst=${CONTAINER_PATHS.plugin},volume-nocopy`,
-    ...noProxies(),
-    "--entrypoint",
-    "timeout",
-    SANDBOX_IMAGES[image],
-    "-s",
-    "KILL",
-    String(lifetimeSeconds),
-    "tar",
-    "--extract",
-    "--file=-",
-    `--directory=${CONTAINER_PATHS.plugin}`,
-    "--no-same-owner",
-    "--same-permissions",
-    "--touch",
-    "--delay-directory-restore",
-  ];
+  return fillArgs(volume, CONTAINER_PATHS.plugin, image, labels, lifetimeSeconds);
 }
 
 /** The container one server runs in. */
 export function runArgs(volume: string, launch: SandboxLaunch, labels: SandboxLabels, lifetimeSeconds = SANDBOX_LIFETIME_SECONDS): string[] {
-  const tmpfs = (path: string) => ["--tmpfs", `${path}:rw,exec,nosuid,nodev,size=256m,mode=1777`];
   return [
     ...confined(labels),
     "--user",
     SANDBOX_USER,
-    "--mount",
-    `type=volume,src=${volume},dst=${CONTAINER_PATHS.plugin},readonly,volume-nocopy`,
+    ...volumeMount(volume, CONTAINER_PATHS.plugin, { readonly: true }),
     ...tmpfs(CONTAINER_PATHS.data),
     ...tmpfs(CONTAINER_PATHS.home),
     ...tmpfs(CONTAINER_PATHS.tmp),
@@ -493,80 +307,8 @@ export function runArgs(volume: string, launch: SandboxLaunch, labels: SandboxLa
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .flatMap(([name, value]) => ["--env", `${name}=${value}`]),
     ...noProxies(launch.env),
-    "--entrypoint",
-    "timeout",
-    SANDBOX_IMAGES[launch.image],
-    "-s",
-    "KILL",
-    String(lifetimeSeconds),
-    launch.command,
-    ...launch.args,
+    ...killedAfter(lifetimeSeconds, SANDBOX_IMAGES[launch.image], [launch.command, ...launch.args]),
   ];
-}
-
-/** A container or volume the label marks, as `docker inspect` describes it. */
-export interface LabelledResource {
-  id: string;
-  labels: Readonly<Record<string, string>>;
-  created?: Date;
-}
-
-/** Older than this, anything labelled is a leftover, whoever made it: no run lasts this long. */
-export const STALE_AFTER_MS = 60 * 60 * 1000;
-
-/**
- * The labelled containers and volumes a run of this owner that ended without cleaning up left:
- * made on this host by a process that is no longer running, or made more than an hour ago by the
- * daemon's clock. Not one a live run on this host is still using, never one another owner made,
- * and never anything without the label.
- *
- * `now.time` is the daemon's, which stamped `created`: compared with this machine's clock, a client
- * running an hour ahead took every run on a shared daemon for a leftover. Without the daemon's time
- * nothing is removed for its age.
- */
-export function staleResources(resources: readonly LabelledResource[], now: { host: string; owner: string; time: Date | undefined; alive: (pid: number) => boolean }): string[] {
-  return resources
-    .filter((resource) => {
-      if (!Object.hasOwn(resource.labels, SANDBOX_LABEL)) return false;
-      if (now.owner === "" || resource.labels[OWNER_LABEL] !== now.owner) return false;
-      if (resource.created !== undefined && now.time !== undefined && now.time.getTime() - resource.created.getTime() > STALE_AFTER_MS) return true;
-      const pid = Number(resource.labels[PID_LABEL]);
-      return resource.labels[HOST_LABEL] === now.host && Number.isInteger(pid) && pid > 0 && !now.alive(pid);
-    })
-    .map((resource) => resource.id);
-}
-
-const OWNER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/**
- * This user's sandbox owner id: a random id kept in their config folder, made the first time. Not
- * the hostname or the user name, which two machines or two people on one daemon can share. When it
- * can be neither read nor kept, an id for this run alone, so this run removes nothing but its own.
- */
-export async function sandboxOwner(folder = join(configHome(), "stanchit")): Promise<string> {
-  const file = join(folder, "sandbox-owner");
-  const read = async () => (await readFile(file, "utf8").catch(() => "")).trim();
-  const held = await read();
-  if (OWNER_ID.test(held)) return held;
-  const made = randomUUID();
-  try {
-    await mkdir(folder, { recursive: true, mode: 0o700 });
-    await writeFile(file, `${made}\n`, { mode: 0o600, flag: "wx" });
-    return made;
-  } catch {
-    // Another run made it first, or it cannot be kept.
-    const now = await read();
-    return OWNER_ID.test(now) ? now : made;
-  }
-}
-
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 /**
@@ -598,173 +340,49 @@ export interface Sandbox {
   dispose(): Promise<void>;
 }
 
-/** What the `docker` client may be told on this machine about where its daemon is: never passed into a container. */
-const DOCKER_CLIENT_VARIABLES = ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PATH", "DOCKER_TLS_VERIFY"];
-
-interface Ran {
-  code: number | null;
-  stdout: string;
-  stderr: string;
-  error?: string;
-}
-
-/** The last line of what a command said, for a reason. */
-function lastLine(text: string): string {
-  return (
-    text
-      .trim()
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .pop()
-      ?.trim()
-      .slice(0, 300) ?? ""
-  );
-}
-
 /** The sandbox on this machine's Docker. */
 export class DockerSandbox implements Sandbox {
   readonly paths = CONTAINER_PATHS;
-  private readonly labels: SandboxLabels;
-  private readonly volumes: string[] = [];
-  private readonly env: Record<string, string>;
+  private readonly docker: DockerRun;
   private readonly lifetimeSeconds: number;
-  /** Whether `ready` ran, so a sandbox never used asks Docker nothing when it is disposed of. */
-  private used = false;
 
-  /** Set for tests; otherwise read from the config folder by `ready`, before anything is made. */
-  private readonly owner: string | undefined;
-
+  /** `owner` is set for tests; otherwise it is read from the config folder by `ready`, before anything is made. */
   constructor(options: { env?: NodeJS.ProcessEnv; lifetimeSeconds?: number; owner?: string } = {}) {
-    this.labels = { run: randomUUID(), pid: process.pid, host: hostname(), owner: "" };
-    this.owner = options.owner;
-    const env = options.env ?? process.env;
-    this.env = Object.fromEntries(DOCKER_CLIENT_VARIABLES.flatMap((name) => (env[name] !== undefined ? [[name, env[name]!]] : [])));
     this.lifetimeSeconds = options.lifetimeSeconds ?? SANDBOX_LIFETIME_SECONDS;
+    this.docker = new DockerRun({
+      env: options.env ?? process.env,
+      what: "the plugin sandbox",
+      lifetimeSeconds: this.lifetimeSeconds,
+      ...(options.owner !== undefined ? { owner: options.owner } : {}),
+    });
   }
 
   /** This run's label value, for tests that look for what it left. */
   get run(): string {
-    return this.labels.run;
-  }
-
-  private docker(args: readonly string[], options: { input?: Buffer; timeoutMs: number }): Promise<Ran> {
-    return new Promise((resolve) => {
-      const child = spawn("docker", args, { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env["PATH"] ?? "", HOME: process.env["HOME"] ?? "", ...this.env } });
-      let stdout = "";
-      let stderr = "";
-      let settled = false;
-      const done = (ran: Ran) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(ran);
-      };
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        done({ code: null, stdout, stderr, error: `did not finish within ${Math.round(options.timeoutMs / 1000)} s` });
-      }, options.timeoutMs);
-      child.stdout.on("data", (chunk: Buffer) => {
-        stdout = (stdout + chunk.toString("utf8")).slice(-1_000_000);
-      });
-      child.stderr.on("data", (chunk: Buffer) => {
-        stderr = (stderr + chunk.toString("utf8")).slice(-4_000);
-      });
-      child.on("error", (error: NodeJS.ErrnoException) => done({ code: null, stdout, stderr, error: error.code === "ENOENT" ? "there is no `docker` command on PATH" : error.message }));
-      child.on("close", (code) => done({ code, stdout, stderr }));
-      child.stdin.on("error", () => {});
-      if (options.input !== undefined) child.stdin.end(options.input);
-      else child.stdin.end();
-    });
+    return this.docker.labels.run;
   }
 
   async ready(images: readonly SandboxImage[]): Promise<string | undefined> {
-    this.used = true;
-    this.labels.owner = this.owner ?? (await sandboxOwner());
-    const version = await this.docker(["version", "--format", "{{.Server.Os}}"], { timeoutMs: 20_000 });
-    if (version.code !== 0) return `Docker is not available: ${version.error ?? (lastLine(version.stderr) || "the daemon did not answer")}`;
-    const os = version.stdout.trim();
-    if (os !== "linux") return `Docker here runs ${os || "unknown"} containers, and the sandbox needs Linux ones`;
-    await this.removeStale();
+    const unavailable = await this.docker.available();
+    if (unavailable !== undefined) return unavailable;
     for (const image of new Set(images)) {
-      const reference = SANDBOX_IMAGES[image];
-      const present = await this.docker(["image", "inspect", "--format", "{{.Id}}", reference], { timeoutMs: 20_000 });
-      if (present.code === 0) continue;
-      process.stderr.write(`Pulling ${reference.slice(0, reference.indexOf("@"))} for the plugin sandbox...\n`);
-      const pulled = await this.docker(["pull", "--quiet", reference], { timeoutMs: 600_000 });
-      if (pulled.code !== 0) return `could not pull the sandbox image ${reference}: ${pulled.error ?? lastLine(pulled.stderr)}`;
+      const unpulled = await this.docker.image(image);
+      if (unpulled !== undefined) return unpulled;
     }
     return undefined;
   }
 
   async materialize(tar: Buffer, image: SandboxImage): Promise<{ ok: true; handle: string } | { ok: false; reason: string }> {
-    const volume = `stanchit-sandbox-${randomUUID()}`;
-    const created = await this.docker(["volume", "create", ...labelArgs(this.labels), volume], { timeoutMs: 30_000 });
-    if (created.code !== 0) return { ok: false, reason: `could not create a Docker volume: ${created.error ?? lastLine(created.stderr)}` };
-    this.volumes.push(volume);
-    const written = await this.docker(extractArgs(volume, image, this.labels, this.lifetimeSeconds), { input: tar, timeoutMs: (this.lifetimeSeconds + 30) * 1000 });
-    if (written.code !== 0) return { ok: false, reason: `could not write the plugin into the sandbox: ${written.error ?? lastLine(written.stderr)}` };
-    return { ok: true, handle: volume };
+    const made = await this.docker.volume(tar, CONTAINER_PATHS.plugin, image, "the plugin");
+    return made.ok ? { ok: true, handle: made.volume } : made;
   }
 
   transport(handle: string, launch: SandboxLaunch): ConfiguredStdio {
-    // `env` is the docker client's, on this machine; nothing in it is passed into the container.
-    return { type: "stdio", command: "docker", args: runArgs(handle, launch, this.labels, this.lifetimeSeconds), env: { ...this.env } };
+    // `env` and `cwd` are the docker client's, on this machine; nothing in it is passed into the container.
+    return { type: "stdio", command: "docker", args: runArgs(handle, launch, this.docker.labels, this.lifetimeSeconds), env: { ...this.docker.env }, cwd: CLIENT_FOLDER };
   }
 
   async dispose(): Promise<void> {
-    if (!this.used) return;
-    const containers = await this.docker(["ps", "--all", "--quiet", "--filter", `label=${SANDBOX_LABEL}=${this.labels.run}`], { timeoutMs: 30_000 });
-    const ids = containers.stdout.split(/\s+/).filter((id) => id !== "");
-    if (ids.length > 0) await this.docker(["rm", "--force", ...ids], { timeoutMs: 60_000 });
-    const listed = await this.docker(["volume", "ls", "--quiet", "--filter", `label=${SANDBOX_LABEL}=${this.labels.run}`], { timeoutMs: 30_000 });
-    const volumes = [...new Set([...this.volumes, ...listed.stdout.split(/\s+/).filter((name) => name !== "")])];
-    if (volumes.length > 0) await this.docker(["volume", "rm", "--force", ...volumes], { timeoutMs: 60_000 });
-    this.volumes.length = 0;
-  }
-
-  /** What a run killed before it could clean up left behind: see `staleResources`. Best effort. */
-  private async removeStale(): Promise<void> {
-    const now = { host: this.labels.host, owner: this.labels.owner, time: await this.daemonTime(), alive: processAlive };
-    const containers = await this.inspect("container");
-    const stale = staleResources(containers, now);
-    if (stale.length > 0) await this.docker(["rm", "--force", ...stale], { timeoutMs: 60_000 });
-    const volumes = staleResources(await this.inspect("volume"), now);
-    if (volumes.length > 0) await this.docker(["volume", "rm", "--force", ...volumes], { timeoutMs: 60_000 });
-  }
-
-  /** The daemon's clock, which stamps what it makes, or nothing when it does not say. */
-  private async daemonTime(): Promise<Date | undefined> {
-    const info = await this.docker(["system", "info", "--format", "{{json .SystemTime}}"], { timeoutMs: 20_000 });
-    if (info.code !== 0) return undefined;
-    try {
-      const time = new Date(JSON.parse(info.stdout) as string);
-      return Number.isNaN(time.getTime()) ? undefined : time;
-    } catch {
-      return undefined;
-    }
-  }
-
-  private async inspect(kind: "container" | "volume"): Promise<LabelledResource[]> {
-    const listed = await this.docker(kind === "container" ? ["ps", "--all", "--quiet", "--no-trunc", "--filter", `label=${SANDBOX_LABEL}`] : ["volume", "ls", "--quiet", "--filter", `label=${SANDBOX_LABEL}`], {
-      timeoutMs: 30_000,
-    });
-    const ids = listed.stdout.split(/\s+/).filter((id) => id !== "");
-    if (listed.code !== 0 || ids.length === 0) return [];
-    const inspected = await this.docker(kind === "container" ? ["container", "inspect", ...ids] : ["volume", "inspect", ...ids], { timeoutMs: 30_000 });
-    if (inspected.code !== 0) return [];
-    try {
-      const parsed = JSON.parse(inspected.stdout) as unknown[];
-      return parsed.flatMap((item): LabelledResource[] => {
-        if (!isObject(item)) return [];
-        const id = kind === "container" ? item["Id"] : item["Name"];
-        const labels = kind === "container" ? (isObject(item["Config"]) ? item["Config"]["Labels"] : undefined) : item["Labels"];
-        const created = kind === "container" ? item["Created"] : item["CreatedAt"];
-        if (typeof id !== "string" || !isObject(labels)) return [];
-        const date = typeof created === "string" ? new Date(created) : undefined;
-        return [{ id, labels: Object.fromEntries(Object.entries(labels).filter((entry): entry is [string, string] => typeof entry[1] === "string")), ...(date && !Number.isNaN(date.getTime()) ? { created: date } : {}) }];
-      });
-    } catch {
-      return [];
-    }
+    await this.docker.dispose();
   }
 }

@@ -222,7 +222,7 @@ describe("device push", () => {
         { file: "~/.codeium/windsurf/mcp_config.json", reason: expect.stringMatching(/^not valid JSON/) },
       ],
       // No session log on this machine: the window, with no call in it.
-      usage: { window: { from: expect.stringMatching(DAY), to: expect.stringMatching(DAY) }, rows: [], unmatched: 0, problems: [] },
+      usage: { window: { from: expect.stringMatching(DAY), to: expect.stringMatching(DAY) }, rows: [], servers: [], unmatched: 0, problems: [] },
     });
     // A server of the person's own carries no project; one kept for a project carries it, with nothing of the folder read.
     const sent = body["servers"] as Array<Record<string, unknown>>;
@@ -265,7 +265,7 @@ describe("device push", () => {
     expect(ids[1]).toBe(ids[0]);
     const kept = JSON.parse(await readFile(devicePath(), "utf8")) as { id: string; createdAt: string };
     // And which notice it gave, so that a later version that reads more says so.
-    expect(kept).toEqual({ id: ids[0], createdAt: expect.any(String), notice: 2 });
+    expect(kept).toEqual({ id: ids[0], createdAt: expect.any(String), notice: 3 });
     expect(Number.isNaN(Date.parse(kept.createdAt))).toBe(false);
 
     // What it reads, by name; what it sends, and where; and where the copy is kept.
@@ -278,7 +278,7 @@ describe("device push", () => {
     expect(first.stderr).toContain(`to     ${origin}`);
     expect(first.stderr).toContain("~/.config/stanchit/device-last-sent.json");
     // The session logs: what is read from them, and that only names and counts are sent.
-    expect(first.stderr).toContain("and Claude Code's session logs of the last 7 days (~/.claude/projects),\n         for the MCP tools its agents called");
+    expect(first.stderr).toContain("and Claude Code's and Codex's session logs of the last 7 days (~/.claude/projects and ~/.codex/sessions and ~/.codex/archived_sessions),\n         for the MCP tools their agents called, with the project's own MCP config (.mcp.json, or\n         .codex/config.toml)");
     expect(first.stderr).toContain("the OS (" + process.platform + ") and a random device id;\n         and from the session logs only tool names and counts");
     expect(first.stderr).toContain("never a prompt, an argument, a result, a file's\n         content or the time of a call");
     expect(first.stderr).toContain("--no-usage, or STANCHIT_USAGE=off, leaves the session logs unread");
@@ -429,11 +429,13 @@ describe("device push", () => {
         { day, client: "claude-code", project: "~/code/web", server: "memory", tool: "recall", calls: 1 },
         { day, client: "claude-code", project: "~/code/web", server: "web-db", tool: "query", calls: 2 },
       ],
+      // Both are the person's own configs', so sent with the rest of theirs.
+      servers: [],
       // The claude.ai connector, which no config on the machine names.
       unmatched: 1,
       problems: [],
     });
-    expect(run.stdout).toMatch(/and 4 MCP tool call\(s\) counted from Claude Code's session logs, \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}, 1 of them to a server none of this machine's configs names/);
+    expect(run.stdout).toMatch(/and 4 MCP tool call\(s\) counted from session logs, \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2}, 1 of them to a server no config it read names/);
 
     // Kept as sent, and shown as counts.
     const kept = await readFile(lastSentPath(), "utf8");
@@ -441,7 +443,7 @@ describe("device push", () => {
     const shown = await status();
     expect(shown.stdout).toMatch(/4 MCP tool call\(s\) from session logs, \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2} \(UTC\)/);
     expect(shown.stdout).toMatch(/claude-code · project ~\/code\/web\n +memory +recall +1 call\(s\) on 1 day\(s\)\n +web-db +query +2 call\(s\) on 1 day\(s\)/);
-    expect(shown.stdout).toContain("1 call(s) to a server none of this machine's configs names");
+    expect(shown.stdout).toContain("1 call(s) to a server no config it read names");
     const json = await status(true);
 
     // Nothing of what the session said, asked or was answered, anywhere.
@@ -490,17 +492,71 @@ describe("device push", () => {
 
     const told = await push();
     expect(told.code).toBe(EXIT_CLEAN);
-    expect(told.stderr).toContain("note: stanchit device push now also reads Claude Code's session logs. Each time it runs, stanchit device push:");
+    expect(told.stderr).toContain("note: stanchit device push now reads more than when it last said so: Claude Code's and Codex's session logs, and the MCP config of the projects agents worked in. Each time it runs, stanchit device push:");
     expect(told.stderr).not.toContain("nothing has been sent");
-    expect(told.stderr).toContain("and Claude Code's session logs of the last 7 days (~/.claude/projects),\n         for the MCP tools its agents called");
+    expect(told.stderr).toContain("and Claude Code's and Codex's session logs of the last 7 days (~/.claude/projects and ~/.codex/sessions and ~/.codex/archived_sessions),\n         for the MCP tools their agents called, with the project's own MCP config (.mcp.json, or\n         .codex/config.toml)");
     expect(told.stderr).toContain("and from the session logs only tool names and counts");
     // The same device, now with the notice it was given.
-    expect(JSON.parse(await readFile(devicePath(), "utf8"))).toEqual({ id, createdAt: "2026-12-24T09:00:00.000Z", notice: 2 });
+    expect(JSON.parse(await readFile(devicePath(), "utf8"))).toEqual({ id, createdAt: "2026-12-24T09:00:00.000Z", notice: 3 });
     expect(received.map((request) => (JSON.parse(request.body) as { device: { id: string } }).device.id)).toEqual([id, id]);
 
     const again = await push();
     expect(again.code).toBe(EXIT_CLEAN);
     expect(again.stderr).not.toContain("Each time it runs");
+  });
+
+  it("sends a project's own server that an agent called, shows it, and says once that it now reads projects' configs", async () => {
+    await fixtures();
+    const id = randomUUID();
+    await mkdir(dirname(devicePath()), { recursive: true });
+    // As 0.35.0 to 0.37.0 left a machine: told of the session logs, and not of the projects.
+    await writeFile(devicePath(), `${JSON.stringify({ id, createdAt: "2026-12-26T09:00:00.000Z", notice: 2 }, null, 2)}\n`);
+    await writeFile(lastSentPath(), JSON.stringify({ sentAt: "2026-12-26T09:00:00.000Z", api: origin, body: { device: { id, hostname: "h", user: "u", os: "darwin" }, collectorVersion: "0.37.0", servers: [], problems: [] } }));
+    await inHome("code/app/.mcp.json", { mcpServers: { tickets: { command: "npx", args: ["-y", "tickets-mcp"], env: { TICKETS_KEY: "k".repeat(30) } } } });
+    const when = new Date(Date.now() - 60_000).toISOString();
+    await inHome(".claude/projects/-code-app/0d0d0d0d-0d0d-4d0d-8d0d-0d0d0d0d0d0d.jsonl", assistant(when, join(home, "code", "app"), [{ id: "toolu_1", name: "mcp__tickets__create" }]));
+
+    const run = await push();
+    expect(run.code).toBe(EXIT_CLEAN);
+    expect(run.stderr).toContain("now reads more than when it last said so: Codex's session logs, and the MCP config of the projects agents worked in.");
+    const { usage, servers } = JSON.parse(received[0]?.body ?? "") as { usage: { rows: unknown[]; servers: unknown[]; unmatched: number }; servers: Array<{ name: string }> };
+    expect(usage.servers).toEqual([
+      { name: "tickets", client: "claude-code", file: "~/code/app/.mcp.json", project: "~/code/app", transport: expect.objectContaining({ command: "npx", args: ["-y", "tickets-mcp"], envKeys: ["TICKETS_KEY"] }) },
+    ]);
+    expect(usage.unmatched).toBe(0);
+    // Not one of the machine's own servers: the repository's reading is what lists it.
+    expect(servers.map((server) => server.name)).not.toContain("tickets");
+    expect(received[0]?.body).not.toContain("k".repeat(30));
+    expect((await status()).stdout).toMatch(/1 of those servers from projects' own configs, sent with how each is reached\n +tickets ~\/code\/app\/\.mcp\.json +npx -y tickets-mcp/);
+
+    expect((await push()).stderr).not.toContain("Each time it runs");
+  });
+
+  it("sends where variables point only when asked, without their secrets, and tells the person first", async () => {
+    const SECRET = ["hunter", "2"].join("");
+    await inHome(".claude.json", {
+      mcpServers: {
+        orders: { command: "npx", args: ["-y", "pg-mcp"], env: { DATABASE_URL: `postgres://app:${SECRET}@prod-db.internal:5432/orders?sslmode=require`, OTHER: "${OTHER}" } },
+        github: { type: "http", url: "https://mcp.github.example/mcp", oauth: { clientId: "id", scopes: "repo read:org" } },
+      },
+    });
+    const send = (targets: boolean) => capture(() => runDevice({ action: "push", apiUrl: origin, token: "stch_device_test", timeoutMs: 10_000, targets }));
+    const accessOf = (index: number) => Object.fromEntries((JSON.parse(received[index]?.body ?? "") as { servers: Array<{ name: string; access?: unknown }> }).servers.map((server) => [server.name, server.access]));
+
+    const first = await send(false);
+    // The scopes are names the config writes to be read; an address is part of a value, and is not sent unasked.
+    expect(accessOf(0)).toEqual({ orders: undefined, github: { scopes: ["read:org", "repo"] } });
+    expect(received[0]?.body).not.toContain("prod-db");
+    expect(first.stderr).not.toContain("--targets");
+
+    const asked = await send(true);
+    expect(asked.stderr).toContain("stanchit device push now also sends where the variables in your MCP configs point. Each time it runs");
+    expect(asked.stderr).toContain("never its user, password, path or query");
+    expect(accessOf(1)["orders"]).toEqual({ targets: [{ variable: "DATABASE_URL", address: "postgres://prod-db.internal:5432/orders" }] });
+    expect(received[1]?.body).not.toContain(SECRET);
+    expect(await readFile(lastSentPath(), "utf8")).not.toContain(SECRET);
+    // Told once.
+    expect((await send(true)).stderr).not.toContain("Each time it runs");
   });
 
   it("is a usage error without push or status", async () => {

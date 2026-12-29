@@ -1,5 +1,22 @@
 import type { SandboxSetting } from "../plugins/measure";
 
+/** The commands `--container` is for: those that start the servers a config names, to read them. */
+export const CONTAINER_COMMANDS: readonly string[] = ["init", "check", "review", "push"];
+
+/**
+ * Whether servers are started in containers: `--container`, or `STANCHIT_CONTAINER=on` (or `1`,
+ * `true`, `yes`); `off`, `0`, `false`, `no` and an empty value leave it to the flag. Any other value
+ * is refused rather than guessed at: read as off, a misspelt one would start the servers on the
+ * machine for somebody who asked for the opposite.
+ */
+export function containerSetting(flag: boolean, env: NodeJS.ProcessEnv = process.env): { container: boolean } | { problem: string } {
+  const written = env["STANCHIT_CONTAINER"];
+  const value = (written ?? "").trim().toLowerCase();
+  if (["on", "1", "true", "yes"].includes(value)) return { container: true };
+  if (["", "off", "0", "false", "no"].includes(value)) return { container: flag };
+  return { problem: `STANCHIT_CONTAINER must be on or off, got "${written}". Nothing was started.` };
+}
+
 /** Flags shared by the commands that talk to servers. */
 export interface CommonOptions {
   projectRoot: string;
@@ -40,6 +57,8 @@ export interface CommonOptions {
    * `policy.advisories.lookup: false` in mcp.lock.
    */
   advisories?: boolean;
+  /** `--targets`, or `STANCHIT_TARGETS=on`: `push` also says where the servers' variables point, credentials left out (`lib/targets.ts`). */
+  targets?: boolean;
   /** For tests, which must never reach osv.dev: what the advisory lookup fetches with. */
   advisoryFetch?: typeof fetch;
   /** Read user-level client configs too (`--user-configs`). Their servers then go into the lock. */
@@ -51,6 +70,11 @@ export interface CommonOptions {
   noSandbox?: boolean;
   /** For tests: the sandbox `init` and `review` use, or why there is none, in place of deciding. */
   sandbox?: SandboxSetting;
+  /**
+   * `--container`, or `STANCHIT_CONTAINER=on`: start each stdio server a config names in a Docker
+   * container, never on this machine. One that cannot be is not audited.
+   */
+  container?: boolean;
   /**
    * `--start-servers`: `init` and `review` start the servers `mcp.lock` does not pin as they start
    * now without asking, which is how they run with no terminal. The commands are shown either way.

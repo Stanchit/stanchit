@@ -194,24 +194,24 @@ export function launcherConfigFiles(transport: ConfiguredStdio, projectRoot: str
 /**
  * The launcher's own options: everything before the package, which is where a launcher reads its
  * flags. After it they belong to the server, and a server taking `--registry` is not a launcher
- * being told where to look.
+ * being told where to look. Each is its flag in lower case, its value, and the flag as written.
  */
-function launcherOptions(args: string[], valueFlags: Set<string>, explicitFlags: string[]): Array<[string, string | undefined]> {
-  const out: Array<[string, string | undefined]> = [];
+export function launcherOptions(args: string[], valueFlags: Set<string>, explicitFlags: string[]): Array<[flag: string, value: string | undefined, written: string]> {
+  const out: Array<[string, string | undefined, string]> = [];
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg === "--" || !arg.startsWith("-") || arg.length === 1) break;
     const equals = arg.indexOf("=");
     if (arg.startsWith("--") && equals > 0) {
-      out.push([arg.slice(0, equals).toLowerCase(), arg.slice(equals + 1)]);
+      out.push([arg.slice(0, equals).toLowerCase(), arg.slice(equals + 1), arg.slice(0, equals)]);
       continue;
     }
     if (valueFlags.has(arg) || explicitFlags.includes(arg)) {
-      out.push([arg.toLowerCase(), args[index + 1]]);
+      out.push([arg.toLowerCase(), args[index + 1], arg]);
       index += 1;
       continue;
     }
-    out.push([arg.toLowerCase(), undefined]);
+    out.push([arg.toLowerCase(), undefined, arg]);
   }
   return out;
 }
@@ -249,10 +249,15 @@ function npmPrefix(start: string): string {
  * registry, and telling somebody it runs the latest release would be wrong.
  */
 export function installedCopy(transport: ConfiguredStdio, reference: ArtifactReference, context: SourceContext): boolean {
+  return installedCopyIn(transport, reference, context) !== undefined;
+}
+
+/** The folder whose `node_modules` holds that copy, which can be one above the project. */
+export function installedCopyIn(transport: ConfiguredStdio, reference: ArtifactReference, context: SourceContext): string | undefined {
   const name = commandName(transport.command);
-  if (name === "pnpm" || name === "yarn" || name === "pnpx") return false;
+  if (name === "pnpm" || name === "yarn" || name === "pnpx") return undefined;
   const bin = reference.name.split("/").pop()!;
-  return ancestors(transport.cwd ?? context.projectRoot).some(
+  return ancestors(transport.cwd ?? context.projectRoot).find(
     (dir) => existsSync(join(dir, "node_modules", ...reference.name.split("/"), "package.json")) || existsSync(join(dir, "node_modules", ".bin", bin)),
   );
 }
@@ -506,6 +511,43 @@ function pypiElsewhere(transport: ConfiguredStdio, reference: ArtifactReference,
 function indexIsPublic(text: string): boolean {
   const urls = [...text.matchAll(/^\s*(?:index-url|extra-index-url|default-index|url)\s*=\s*["']?([^"'\s#]+)/gm)].map((match) => match[1]!);
   return urls.length > 0 && urls.every((url) => canonicalRegistry(url) === PYPI_PUBLIC) && !/^\s*(?:find-links|no-index)/m.test(text);
+}
+
+/**
+ * Where this machine's own configuration sends a launcher for its packages, when that is not the
+ * public registry: the person's or the job's npm or uv settings, not the project's and not the
+ * server's. In words, for a reason.
+ *
+ * For a server started in a container, which is given none of it. A package that exists only on a
+ * company's registry would be asked for by name on the public one there, where anybody could have
+ * taken the name, and would be handed the server's own credentials. Any other registry counts,
+ * one for a single scope included: which packages a start ends up asking for is not on its command
+ * line.
+ */
+export function machineRegistry(ecosystem: "npm" | "pypi", context: Pick<SourceContext, "env" | "home"> = {}): string | undefined {
+  const env = context.env ?? process.env;
+  const home = context.home ?? homedir();
+  const named = (path: string) => {
+    const fromHome = relative(home, path);
+    return !fromHome.startsWith("..") && !isAbsolute(fromHome) ? `~/${fromHome.split(/[\\/]/).join("/")}` : path;
+  };
+  if (ecosystem === "npm") {
+    const other = (settings: Iterable<[string, string]>) => [...settings].some(([key, value]) => /(?:^|:)registry$/i.test(key) && value !== "" && canonicalRegistry(value) !== NPM_PUBLIC);
+    const variable = Object.entries(env).find(([key, value]) => /^npm_config_/i.test(key) && value !== undefined && other([[key.slice("npm_config_".length), value]]));
+    if (variable !== undefined) return `${variable[0]} names another npm registry`;
+    const userRc = envValue(env, "npm_config_userconfig") ?? join(home, ".npmrc");
+    if (other(readIni(userRc, env))) return `${named(userRc)} names another npm registry`;
+    const bunfig = [join(home, ".bunfig.toml"), join(home, "bunfig.toml")].find((file) => /^\s*(?:registry\s*=|\[install\.scopes\])/m.test(readSmall(file) ?? ""));
+    return bunfig !== undefined ? `${named(bunfig)} names another npm registry` : undefined;
+  }
+  const variable = PYPI_SOURCE_ENV.find((name) => env[name] && canonicalRegistry(env[name]) !== PYPI_PUBLIC);
+  if (variable !== undefined) return `${variable} names another package index`;
+  const config = isAbsolute(env["XDG_CONFIG_HOME"] ?? "") ? env["XDG_CONFIG_HOME"]! : join(home, ".config");
+  const file = [join(config, "uv", "uv.toml"), "/etc/uv/uv.toml"].find((path) => {
+    const text = readSmall(path);
+    return text !== undefined && PYPI_INDEX_KEY.test(text) && !indexIsPublic(text);
+  });
+  return file !== undefined ? `${named(file)} names another package index` : undefined;
 }
 
 /**

@@ -295,6 +295,23 @@ describe("each client's reading", () => {
 
 describe("a definition changed upstream", () => {
   it(
+    "is said to have started on this machine when --container is set, by every command that starts it",
+    async () => {
+      // No config names a server of its own, so nothing needs Docker, and what is said does not depend on it.
+      await marketplace({ local: local() });
+      const said = `--container does not cover the servers a plugin brings: ${LOCAL} started on this machine`;
+      for (const run of [() => runInit(options("human", { container: true })), () => runCheck(options("human", { container: true })), () => runReview({ ...options("human", { container: true }), acceptAll: true })]) {
+        const { result, output } = await captured(run);
+        expect(result).toBe(EXIT_CLEAN);
+        expect(output).toContain(said);
+      }
+      // Without the flag nobody was promised a container, and nothing is said.
+      expect((await captured(() => runCheck(options()))).output).not.toContain("--container");
+    },
+    TIMEOUT,
+  );
+
+  it(
     "is not started by check, with no process spawned and no connection made, and is started by review",
     async () => {
       await marketplace({ linear: remote(), local: local() });
