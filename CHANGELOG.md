@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.38.0] - 2026-12-29
+
 ### Added
 
 - **`--container` starts the servers your configs name in Docker, not on the machine.** `check`,
@@ -63,7 +67,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
   one string, and only a list was accepted, so every such server was reported as "not a server
   definition" and not audited. It is now read as any other: `check` reports it as new until
   `stanchit review` pins it.
-
 ## [0.37.0] - 2026-12-26
 
 ### Added
