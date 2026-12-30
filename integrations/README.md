@@ -85,17 +85,17 @@ for it. It refuses when the files do not all name one release. For each: publish
 development version, run the pipeline once, look at where the findings land, then publish the release.
 
 - **GitLab:** make a project named `stanchit`, push `gitlab/` to it and let its pipeline pass. Turn on
-  Settings, General, CI/CD Catalog project, then tag `0.37.0`, which releases it.
+  Settings, General, CI/CD Catalog project, then tag `0.38.0`, which releases it.
 - **CircleCI:** `circleci namespace create stanchit`, `circleci orb create stanchit/stanchit`, then
   `circleci orb publish orb.yml stanchit/stanchit@dev:first`. Push `circleci/` to a project CircleCI
   builds: `clean passes` has to pass, and `drifted fails` to fail with the new tool in its Tests tab.
-  Then `circleci orb publish orb.yml stanchit/stanchit@0.37.0`.
-- **Bitbucket:** `docker build --build-arg VERSION=0.37.0 -t stanchit/stanchit-pipe:0.37.0 .` in
+  Then `circleci orb publish orb.yml stanchit/stanchit@0.38.0`.
+- **Bitbucket:** `docker build --build-arg VERSION=0.38.0 -t stanchit/stanchit-pipe:0.38.0 .` in
   `bitbucket/`, then push it to Docker Hub and push the folder to a repository with Pipelines on.
-  Pipelines use it as `pipe: docker://stanchit/stanchit-pipe:0.37.0`. The base image is pinned by
+  Pipelines use it as `pipe: docker://stanchit/stanchit-pipe:0.38.0`. The base image is pinned by
   digest, and Dependabot proposes new ones.
 - **Azure Pipelines:** make a Marketplace publisher `stanchit`, then in `azure/`, `npx tfx-cli extension
   publish --manifest-globs vss-extension.json --share-with <organization>`, which only that organization
   sees. Install it there, run the pipeline, then make it public in the Marketplace.
 - **Buildkite:** push `buildkite/` as the root of a repository named `stanchit-buildkite-plugin`, run
-  its pipeline, then tag `v0.37.0`. Pipelines use it as `Stanchit/stanchit#v0.37.0`.
+  its pipeline, then tag `v0.38.0`. Pipelines use it as `Stanchit/stanchit#v0.38.0`.

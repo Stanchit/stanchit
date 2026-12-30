@@ -5,7 +5,7 @@ changed appears in the merge request's Code Quality widget, on every tier.
 
 ```yaml
 include:
-  - component: $CI_SERVER_FQDN/<group>/stanchit/check@0.37.0
+  - component: $CI_SERVER_FQDN/<group>/stanchit/check@0.38.0
     inputs:
       junit: true
 ```
@@ -14,7 +14,7 @@ Commit an `mcp.lock` first: `npx stanchit init` in your project.
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `version` | `0.37.0` | The stanchit release to run, exact |
+| `version` | `0.38.0` | The stanchit release to run, exact |
 | `args` | | More arguments for `check`, such as `--allow-unreachable` or `--comment`, split on spaces |
 | `junit` | `false` | Also writes a JUnit report for the merge request's test summary |
 | `stage` | `test` | The stage the job runs in |
