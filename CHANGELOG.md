@@ -12,6 +12,61 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 Nothing yet.
 
+## [0.38.0] - 2026-12-29
+
+### Added
+
+- **`--container` starts the servers your configs name in Docker, not on the machine.** `check`,
+  `push`, `init` and `review` take it, as do `STANCHIT_CONTAINER=on` and the Action's `container`
+  input. A stdio server run by the job could read the step's whole environment, `STANCHIT_TOKEN`
+  included, write to the files the runner reads between steps, and leave a process behind. In a
+  container it gets the variables its own config entry names, the network, and the project read-only
+  and without `.git` when it uses it. A release from npm or PyPI is installed first and held to the
+  pinned hash before any of its code runs. A server that cannot run there (a `docker` command, a
+  program on the machine, no Docker) is not started and not audited, exit code 2. `mcp.lock` is the
+  same either way. Servers that plugins bring still start on the machine, and the network is open: the
+  README's "Start servers in containers" and SECURITY.md say what that leaves.
+- **`device push` puts a tool call to a project's own server.** The servers `mcp.lock` pins are the
+  ones a project's committed config defines, and the device job read no project folder, so calls to
+  exactly those were counted as unmatched. It now reads one file for a folder an MCP tool was called
+  in: `.mcp.json` for Claude Code, there and in the folders above it, and `.codex/config.toml` for
+  Codex, up to the folder that holds `.git`, the nearest winning. Each such server that was called
+  goes in `usage.servers` with how it is reached, credentials left out, so the control plane can
+  compare its calls with its lock. A control plane from before the field drops it. The person is told
+  on the machine, once, before the first send that reads more than they were told of, and
+  `--no-usage` leaves those files unread with the logs. On macOS, repositories under `~/Documents` or
+  `~/Desktop` need Node.js allowed there by the profile that installs the job.
+- **`device push` counts Codex's MCP tool calls.** From the sessions under `CODEX_HOME` (`~/.codex`),
+  archived ones included, in both shapes Codex 0.180.0 writes a finished call.
+- **`push` and `device push` send the OAuth scopes a config asks for**, in each remote server's
+  `access.scopes`, where its client reads them: Claude Code, Codex, Cursor and Gemini CLI. Asked for,
+  not granted. For a control plane's access map; `mcp.lock` is unchanged.
+- **`--targets` says which database a variable points to.** With it, or `STANCHIT_TARGETS=on`, `push`
+  and `device push` send in `access.targets` the scheme, hosts, ports and database name of an address
+  a config writes as a variable's value (`postgres://prod-db.internal:5432/orders`), and `PGHOST` with
+  its port and database. Never the user, password, query or a web address's path, and a value in which
+  part of a password could be read as a host is left out whole. Off unless you turn it on.
+- **The CI integrations can be packed and tried.** `node integrations/pack.mjs` lays each out as its
+  platform publishes it, with a listing page and a pipeline for its first run there, and
+  `node integrations/smoke/run.mjs` runs all five on a clean project and a drifted one, which CI now
+  does. None is published yet.
+
+### Changed
+
+- **The `docker` client is started outside the project's folder,** for the plugin sandbox too, so on
+  Windows a `docker.exe` committed to a repository is not found in place of Docker.
+- **`review` prints the notes `init` and `check` print** about plugins: ones their client does not
+  install, and with `--container`, that a plugin's own servers started on the machine.
+
+### Fixed
+
+- **The sandbox leaves no volume behind on a busy Docker.** A container that had just ended was still
+  being removed by Docker, which refused to be asked again, and the volume it had was left until the
+  next run. A run now asks until nothing of its own is left, for ten seconds at most.
+- **A Claude Code server that names its OAuth scopes is read.** Claude Code writes `oauth.scopes` as
+  one string, and only a list was accepted, so every such server was reported as "not a server
+  definition" and not audited. It is now read as any other: `check` reports it as new until
+  `stanchit review` pins it.
 ## [0.37.0] - 2026-12-26
 
 ### Added

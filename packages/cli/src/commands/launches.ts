@@ -11,6 +11,7 @@ import { createInterface } from "node:readline/promises";
 import type { UnpinnedLaunch } from "../audit";
 import { describeLaunch } from "../audit";
 import { bold, dim, red, visibleControls, yellow } from "../lib/ui";
+import { isPluginServerKey } from "../lock/types";
 
 /** One launch, as a person checks it: the command as written (credentials left out), where it starts, what else it loads. */
 export function launchLines(launch: UnpinnedLaunch): string[] {
@@ -30,6 +31,18 @@ export interface LaunchConsent {
   interactive: boolean;
   /** `--start-servers`: start them without asking. */
   startServers: boolean;
+  /** `--container`: those a config names start in a container; those a plugin brings, still here. */
+  container?: boolean;
+}
+
+/** What starting these gives them, for whoever is asked. */
+function whereTheyRun(launches: readonly UnpinnedLaunch[], container: boolean): string {
+  const here = "runs here as you, with your files and credentials";
+  if (!container) return `Each ${here}:`;
+  const brought = launches.filter((launch) => isPluginServerKey(launch.server)).length;
+  const there = "starts in a Docker container (--container), with the network, the variables its config names, and the project read-only when it uses it";
+  if (brought === 0) return `Each ${there}:`;
+  return brought === launches.length ? `Each is brought by a plugin, which --container does not cover, and ${here}:` : `Each one a config names ${there}. Each one a plugin brings ${here}:`;
 }
 
 /** `captureAll`'s `confirmLaunches.confirm`: shows the launches, and says whether they may start. */
@@ -38,7 +51,7 @@ export function askToStart(consent: LaunchConsent): (launches: readonly Unpinned
     const count = launches.length === 1 ? "1 server" : `${launches.length} servers`;
     const list = [
       bold(`${consent.command} ${consent.startServers ? "is starting" : "would start"} ${count} that mcp.lock does not pin as ${launches.length === 1 ? "it starts" : "they start"} now.`),
-      dim("Each runs here as you, with your files and credentials:"),
+      dim(whereTheyRun(launches, consent.container === true)),
       "",
       ...launches.flatMap(launchLines),
       "",

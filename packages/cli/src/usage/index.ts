@@ -5,9 +5,10 @@
  * time of a call. A record is parsed only for the name, id and day of each MCP tool call in it, and
  * dropped; neither what was sent nor the record `device status` prints can hold more than the counts.
  *
- * Claude Code only. Codex writes its sessions to `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl`, but
- * the rollouts this was checked against (Codex 0.148) held no MCP tool call, so how one is recorded
- * there could not be confirmed, and Codex is not read rather than read by a guess.
+ * Two clients' logs are read, each where its format could be confirmed: Claude Code's, below, and
+ * Codex's (`codex.ts`). A call is put to a server by the person's own configs and, for a server a
+ * project defines, by that project's own config (`projects.ts`), whose definition then goes with the
+ * counts, since the control plane knows a server by how it is reached and not by its name.
  *
  * Claude Code (2.1.325, checked on real logs) keeps one JSONL file per session in
  * `~/.claude/projects/<folder>/<session>.jsonl`, and one per subagent in
@@ -24,13 +25,22 @@ import { isAbsolute, join, resolve } from "node:path";
 import type { DeviceServer } from "../commands/device";
 import { homePath } from "../config/discover";
 import { hasControl } from "../lib/controls";
+import type { LockedTransport } from "../lock/types";
+import { codexCalls, codexFolder, codexHome, codexLogFolders, mayHoldCodexCall, mayHoldCodexFolder } from "./codex";
+import { projectServersReader, type ProjectServer } from "./projects";
+
+/** The clients whose session logs are read. */
+export type UsageClient = "claude-code" | "codex";
 
 /** One day's calls to one tool, as the contract's `usage.rows` carries it. */
 export interface UsageRow {
   /** The UTC day the calls happened, `YYYY-MM-DD`. */
   day: string;
-  client: "claude-code";
-  /** The folder the session ran in, home written as `~`; for a server kept for one project, that project. Null when the log does not say. */
+  client: UsageClient;
+  /**
+   * The folder the session ran in, home written as `~`; for a server kept for or defined by one
+   * project, that project. Null when the log does not say.
+   */
   project: string | null;
   /** The server's name as the client's config names it. */
   server: string;
@@ -45,12 +55,27 @@ export interface UsageProblem {
   reason: string;
 }
 
+/** A server a project's own config defines that an agent on this machine called a tool of. */
+export interface UsageServer {
+  name: string;
+  client: UsageClient;
+  file: string;
+  project: string;
+  transport: LockedTransport;
+}
+
 /** The contract's `usage` object. */
 export interface DeviceUsage {
   /** UTC days, inclusive. The control plane replaces what it holds for these days with `rows`. */
   window: { from: string; to: string };
   rows: UsageRow[];
-  /** Calls seen in the window that no server in this machine's configs accounts for: counted, never listed. */
+  /**
+   * The project servers `rows` name, each once, by client, project and name: how the control plane
+   * tells which server a row is for. Only ones that were called. A control plane from before this
+   * field drops it, and lists their rows as calls to a server no config it was sent defines.
+   */
+  servers: UsageServer[];
+  /** Calls seen in the window that no config read here accounts for: counted, never listed. */
   unmatched: number;
   problems: UsageProblem[];
 }
@@ -73,6 +98,8 @@ export interface UsageLimits {
   maxRows: number;
   /** Problems in one reading; the control plane takes at most 50. */
   maxProblems: number;
+  /** Project servers in one reading; the control plane takes at most 500. */
+  maxServers: number;
 }
 
 export const USAGE_LIMITS: UsageLimits = {
@@ -83,6 +110,7 @@ export const USAGE_LIMITS: UsageLimits = {
   maxLine: 8 * 1024 ** 2,
   maxRows: 5_000,
   maxProblems: 50,
+  maxServers: 500,
 };
 
 /** Entries in one listed folder beyond which it is a problem rather than a read. */
@@ -93,6 +121,8 @@ const MAX_FIRST_CWD_BYTES = 4 * 1024 ** 2;
 const MAX_SERVER = 200;
 const MAX_TOOL = 200;
 const MAX_PROJECT = 1_024;
+/** A project server's folder and file (the contract's rules for a server, which are tighter than a row's). */
+const MAX_SERVER_PATH = 1_000;
 
 const DAY_MS = 86_400_000;
 const CHUNK = 1024 * 1024;
@@ -138,7 +168,7 @@ export function claudeCodeLogFolders(env: Record<string, string | undefined> = p
   return folders;
 }
 
-/** What a device reading knows of Claude Code's servers, which is what a call is attributed by. */
+/** What a device reading knows of the person's own servers, which with their projects' is what a call is attributed by. */
 export interface UsageConfigs {
   servers: Array<Pick<DeviceServer, "name" | "client" | "scope" | "project">>;
   /** Every project folder `~/.claude.json` keys, home written as `~`, with servers of its own or not. */
@@ -152,6 +182,8 @@ export interface UsageOptions {
 }
 
 interface LogFile {
+  /** Whose log it is. */
+  logs: ClientLogs;
   path: string;
   size: number;
   mtimeMs: number;
@@ -159,10 +191,53 @@ interface LogFile {
   session?: string;
 }
 
-interface Call {
-  id: string | undefined;
-  name: string;
-  day: string;
+/** One call as a client's log names it: Claude Code joins the server's name and the tool's, Codex keeps them apart. */
+export type ToolCall = { id: string | undefined } & ({ name: string } | { server: string; tool: string });
+
+type Call = ToolCall & { day: string };
+
+/** How one client's session logs are found and read. */
+interface ClientLogs {
+  client: UsageClient;
+  /** What a person calls it. */
+  label: string;
+  folders: string[];
+  files: (folder: string, start: number, problems: UsageProblem[]) => Promise<Array<Omit<LogFile, "logs">>>;
+  /** Whether a line can hold a call, or say the session's folder: every other line is passed over undecoded. */
+  mayHoldCall: (line: Buffer) => boolean;
+  mayHoldFolder: (line: Buffer) => boolean;
+  folder: (record: Record<string, unknown>) => string | undefined;
+  calls: (record: Record<string, unknown>) => ToolCall[];
+}
+
+function clientLogs(env: Record<string, string | undefined>): ClientLogs[] {
+  return [
+    {
+      client: "claude-code",
+      label: "Claude Code",
+      folders: claudeCodeLogFolders(env),
+      files: claudeCodeLogs,
+      mayHoldCall: (line) => line.includes(MCP_NAME) && line.includes(TOOL_USE),
+      mayHoldFolder: (line) => line.includes(CWD),
+      folder: (record) => (typeof record["cwd"] === "string" ? record["cwd"] : undefined),
+      calls: claudeCodeCalls,
+    },
+    {
+      client: "codex",
+      label: "Codex",
+      folders: codexLogFolders(env),
+      files: codexLogs,
+      mayHoldCall: mayHoldCodexCall,
+      mayHoldFolder: mayHoldCodexFolder,
+      folder: codexFolder,
+      calls: codexCalls,
+    },
+  ];
+}
+
+/** Every folder of session logs a run looks in, for what the person is told. */
+export function sessionLogFolders(env: Record<string, string | undefined> = process.env): string[] {
+  return clientLogs(env).flatMap((logs) => logs.folders);
 }
 
 /**
@@ -177,14 +252,18 @@ export async function readDeviceUsage(configs: UsageConfigs, options: UsageOptio
   const end = Date.parse(`${to}T00:00:00Z`) + DAY_MS;
 
   const problems: UsageProblem[] = [];
-  const folders = claudeCodeLogFolders(options.env ?? process.env);
+  const env = options.env ?? process.env;
   const files: LogFile[] = [];
-  for (const folder of folders) for (const file of await sessionLogs(folder, start, problems)) files.push(file);
-  // Newest first: when the bytes run out, what is left unread is the oldest, and only whole days are sent.
+  for (const logs of clientLogs(env)) {
+    for (const folder of logs.folders) for (const file of await logs.files(folder, start, problems)) files.push({ ...file, logs });
+  }
+  // Newest first, whichever client's: when the bytes run out, what is left unread is the oldest, and only whole days are sent.
   files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
-  const attribute = attributor(configs);
+  const attribute = attributor(configs, projectServersReader(problems, codexHome(env)));
   const counts = new Map<string, UsageRow>();
+  const projectServers = new Map<string, UsageServer>();
+  let serversLeftOut = false;
   const unmatched = new Map<string, number>();
   const seen = new Set<string>();
   const sessionFolders = new Map<string, Promise<string | undefined>>();
@@ -200,7 +279,7 @@ export async function readDeviceUsage(configs: UsageConfigs, options: UsageOptio
       complete = addDays(utcDay(file.mtimeMs), 1);
       if (complete <= to) {
         problems.push({
-          file: homePath(folders[0] as string),
+          file: homePath(file.logs.folders[0] as string),
           reason: `the session logs changed since ${from} are larger than the ${bytes(limits.maxBytes)} one run reads, so only ${complete} to ${to} was counted`,
         });
       }
@@ -214,37 +293,58 @@ export async function readDeviceUsage(configs: UsageConfigs, options: UsageOptio
     }
     if (read.calls.length === 0) continue;
     /*
-     * The servers a session has are those of the folder it was started in, which is the first `cwd`
-     * its log records; a later record's is wherever its shell has since moved. A subagent has its
-     * session's servers, wherever it runs (often a worktree), so its session's folder is the one.
+     * The servers a session has are those of the folder it was started in, which is the first its
+     * log records; for Claude Code, a later record's is wherever its shell has since moved. A
+     * subagent has its session's servers, wherever it runs (often a worktree), so its session's
+     * folder is the one.
      */
-    let folder = read.cwd;
+    let folder = read.folder;
     if (file.session !== undefined) {
       const session = file.session;
-      if (!sessionFolders.has(session)) sessionFolders.set(session, firstCwd(session, limits.maxLine));
+      if (!sessionFolders.has(session)) sessionFolders.set(session, firstFolder(file.logs, session, limits.maxLine));
       folder = (await sessionFolders.get(session)) ?? folder;
     }
-    const at = folder !== undefined && isAbsolute(folder) ? homePath(folder) : undefined;
+    if (folder !== undefined && !isAbsolute(folder)) folder = undefined;
+    const client = file.logs.client;
+    const place = await attribute(client, folder);
     for (const call of read.calls) {
       // The same call in two logs (a session forked or resumed into a new file) is one call.
       if (call.id !== undefined) {
-        if (seen.has(call.id)) continue;
-        seen.add(call.id);
+        const id = `${client} ${call.id}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
       }
-      const found = attribute(call.name, at);
-      if (found === undefined || !fits(found.server, MAX_SERVER) || !fits(found.tool, MAX_TOOL) || (found.project !== null && !fits(found.project, MAX_PROJECT))) {
+      const found = place(call);
+      let sendable = found !== undefined && fits(found.server, MAX_SERVER) && fits(found.tool, MAX_TOOL) && (found.project === null || fits(found.project, MAX_PROJECT));
+      if (found?.defined !== undefined && sendable) {
+        const { name, file: at, project, transport } = found.defined;
+        const key = JSON.stringify([client, project, name]);
+        if (!projectServers.has(key)) {
+          sendable = fits(at, MAX_SERVER_PATH) && fits(project, MAX_SERVER_PATH);
+          if (sendable && projectServers.size >= limits.maxServers) {
+            sendable = false;
+            serversLeftOut = true;
+          }
+          if (sendable) projectServers.set(key, { name, client, file: at, project, transport });
+        }
+      }
+      if (found === undefined || !sendable) {
         unmatched.set(call.day, (unmatched.get(call.day) ?? 0) + 1);
         continue;
       }
-      const key = JSON.stringify([call.day, found.project, found.server, found.tool]);
+      const key = JSON.stringify([call.day, client, found.project, found.server, found.tool]);
       const row = counts.get(key);
       if (row) row.calls += 1;
-      else counts.set(key, { day: call.day, client: "claude-code", project: found.project, server: found.server, tool: found.tool, calls: 1 });
+      else counts.set(key, { day: call.day, client, project: found.project, server: found.server, tool: found.tool, calls: 1 });
     }
+  }
+  const logFolder = homePath((files[0]?.logs.folders[0] ?? claudeCodeLogFolders(env)[0]) as string);
+  if (serversLeftOut) {
+    problems.push({ file: logFolder, reason: `agents called more than ${limits.maxServers} servers that projects' own configs define, as many as one reading carries, so calls to the rest were counted as unmatched` });
   }
 
   if (complete > to) {
-    return { omitted: `Claude Code's session logs changed on ${to} are larger than the ${bytes(limits.maxBytes)} one run reads, so no day could be counted in full` };
+    return { omitted: `the session logs changed on ${to} are larger than the ${bytes(limits.maxBytes)} one run reads, so no day could be counted in full` };
   }
 
   // Whole days only, newest first, within the rows a reading may carry.
@@ -257,7 +357,7 @@ export async function readDeviceUsage(configs: UsageConfigs, options: UsageOptio
       if (day === to) return { omitted: `the tool calls on ${to} alone make more than ${limits.maxRows.toLocaleString("en-US")} rows, as many as one reading carries` };
       complete = addDays(day, 1);
       problems.push({
-        file: homePath(folders[0] as string),
+        file: logFolder,
         reason: `the tool calls since ${from} make more than ${limits.maxRows.toLocaleString("en-US")} rows, as many as one reading carries, so only ${complete} to ${to} was sent`,
       });
       break;
@@ -268,19 +368,28 @@ export async function readDeviceUsage(configs: UsageConfigs, options: UsageOptio
   const rows = [...counts.values()].filter((row) => row.day >= complete).sort(byRow);
   let left = 0;
   for (const [day, calls] of unmatched) if (day >= complete) left += calls;
-  return { usage: { window: { from: complete, to }, rows, unmatched: left, problems: bounded(problems, limits.maxProblems, folders[0] as string) } };
+  // Only the servers the rows sent are for: one called only on a day left out goes with it.
+  const called = new Set(rows.map((row) => JSON.stringify([row.client, row.project, row.server])));
+  const servers = [...projectServers].filter(([key]) => called.has(key)).map(([, server]) => server).sort(byServer);
+  return { usage: { window: { from: complete, to }, rows, servers, unmatched: left, problems: bounded(problems, limits.maxProblems, logFolder) } };
 }
 
 /** Within the problems a reading carries: the first ones, and a count of the rest. */
 function bounded(problems: UsageProblem[], max: number, folder: string): UsageProblem[] {
   if (problems.length <= max) return problems;
   const shown = problems.slice(0, max - 1);
-  return [...shown, { file: homePath(folder), reason: `${problems.length - shown.length} more problems reading session logs are not listed` }];
+  return [...shown, { file: folder, reason: `${problems.length - shown.length} more problems reading session logs are not listed` }];
 }
 
 function byRow(a: UsageRow, b: UsageRow): number {
-  const left = [a.day, a.client, a.project ?? "", a.server, a.tool];
-  const right = [b.day, b.client, b.project ?? "", b.server, b.tool];
+  return inOrder([a.day, a.client, a.project ?? "", a.server, a.tool], [b.day, b.client, b.project ?? "", b.server, b.tool]);
+}
+
+function byServer(a: UsageServer, b: UsageServer): number {
+  return inOrder([a.client, a.project, a.name], [b.client, b.project, b.name]);
+}
+
+function inOrder(left: string[], right: string[]): number {
   for (let index = 0; index < left.length; index++) {
     const x = left[index] as string;
     const y = right[index] as string;
@@ -294,57 +403,93 @@ function fits(value: string, max: number): boolean {
   return value.length > 0 && value.length <= max && !hasControl(value);
 }
 
+/** What a call is put to: the server's name in its config, the tool, and for a server one project's config defines, that server. */
+interface Found {
+  server: string;
+  tool: string;
+  project: string | null;
+  defined?: ProjectServer;
+}
+
+type Place = (call: ToolCall) => Found | undefined;
+
 /**
- * Attributes a call by the servers Claude Code had for the session: those in `~/.claude.json` of the
- * person's own, and those it keeps for the session's project, the project being the folder it keys
- * that the session ran in or under (Claude Code keys a project by its repository's root). A project's
- * server takes the place of the person's own of the same name, as it does in Claude Code.
+ * Attributes a session's calls by the servers its client had for the folder it started in.
  *
- * A name is matched by its whole server prefix, the longest first, never split at its first `__`: a
- * tool's own name can hold `__` (a gateway's `stripe__charge` is `mcp__gateway__stripe__charge`). A
- * prefix two servers' names are written as is neither's, and a call that matches no server named in
- * these configs (a plugin's, a claude.ai connector, one in a project's `.mcp.json`, which the device
- * job does not read) is counted as unmatched.
+ * Claude Code's are those in `~/.claude.json` of the person's own, those the project's `.mcp.json`
+ * defines, and those `~/.claude.json` keeps for the project, the project being the folder it keys
+ * that the session ran in or under (Claude Code keys a project by its repository's root). Of one
+ * name in two of them the later in that list is the one it starts, so the one a call is put to.
+ * Codex's are the project's `.codex/config.toml`'s over the person's own.
+ *
+ * Claude Code's joined name is matched by its whole server prefix, the longest first, never split at
+ * its first `__`: a tool's own name can hold `__` (a gateway's `stripe__charge` is
+ * `mcp__gateway__stripe__charge`). A prefix two servers' names are written as is neither's, and a
+ * call that matches no server these configs name (a plugin's, a claude.ai connector's) is counted as
+ * unmatched.
  */
-function attributor(configs: UsageConfigs): (name: string, folder: string | undefined) => { server: string; tool: string; project: string | null } | undefined {
-  const own: string[] = [];
+function attributor(
+  configs: UsageConfigs,
+  projectServers: (client: UsageClient, folder: string) => Promise<Map<string, ProjectServer>>,
+): (client: UsageClient, folder: string | undefined) => Promise<Place> {
+  const own = new Map<UsageClient, string[]>();
   const local = new Map<string, string[]>();
   for (const server of configs.servers) {
-    if (server.client !== "claude-code") continue;
-    if (server.scope === "user") own.push(server.name);
+    if (server.client !== "claude-code" && server.client !== "codex") continue;
+    if (server.scope === "user") own.set(server.client, [...(own.get(server.client) ?? []), server.name]);
     else if (server.project !== undefined) local.set(server.project, [...(local.get(server.project) ?? []), server.name]);
   }
   const projects = [...new Set([...configs.claudeProjects, ...local.keys()])].sort((a, b) => b.length - a.length);
-  const prefixes = new Map<string, Array<{ prefix: string; server: string | null; project: string | undefined }>>();
+  const places = new Map<string, Promise<Place>>();
 
-  const forProject = (project: string | undefined) => {
-    const key = project ?? "";
-    const cached = prefixes.get(key);
-    if (cached) return cached;
-    const written = new Map<string, { server: string; project: string | undefined } | null>();
-    const add = (name: string, of: string | undefined) => {
-      const at = claudeCodeName(name);
-      const had = written.get(at);
-      if (had === undefined || (had !== null && had.server === name)) written.set(at, { server: name, project: of });
-      else written.set(at, null);
-    };
-    for (const name of own) add(name, undefined);
-    for (const name of project === undefined ? [] : (local.get(project) ?? [])) add(name, project);
-    const list = [...written].map(([at, target]) => ({ prefix: `mcp__${at}__`, server: target?.server ?? null, project: target?.project })).sort((a, b) => b.prefix.length - a.prefix.length);
-    prefixes.set(key, list);
-    return list;
-  };
-
-  return (name, folder) => {
-    const project = folder === undefined ? undefined : projects.find((key) => folder === key || folder.startsWith(key.endsWith("/") ? key : `${key}/`));
-    for (const candidate of forProject(project)) {
-      if (name.length <= candidate.prefix.length || !name.startsWith(candidate.prefix)) continue;
-      if (candidate.server === null) return undefined;
-      // A project's server goes under its project, as the reading names it; one's own, under the folder the session ran in.
-      return { server: candidate.server, tool: name.slice(candidate.prefix.length), project: candidate.project ?? folder ?? null };
+  const placeFor = async (client: UsageClient, folder: string | undefined): Promise<Place> => {
+    const at = folder === undefined ? null : homePath(folder);
+    // By name, in the order one stands for another: the person's own, the project's config's, the project's in ~/.claude.json.
+    const servers = new Map<string, Omit<Found, "tool">>();
+    for (const name of own.get(client) ?? []) servers.set(name, { server: name, project: at });
+    if (folder !== undefined) for (const [name, defined] of await projectServers(client, folder)) servers.set(name, { server: name, project: defined.project, defined });
+    if (client === "codex") {
+      return (call) => {
+        const found = "server" in call ? servers.get(call.server) : undefined;
+        return found && "tool" in call ? { ...found, tool: call.tool } : undefined;
+      };
     }
-    return undefined;
+    const project = at === null ? undefined : projects.find((key) => at === key || at.startsWith(key.endsWith("/") ? key : `${key}/`));
+    for (const name of project === undefined ? [] : (local.get(project) ?? [])) servers.set(name, { server: name, project: project ?? null });
+
+    const written = new Map<string, Omit<Found, "tool"> | null>();
+    for (const [name, found] of servers) written.set(claudeCodeName(name), written.has(claudeCodeName(name)) ? null : found);
+    const prefixes = [...written].map(([name, found]) => ({ prefix: `mcp__${name}__`, found })).sort((a, b) => b.prefix.length - a.prefix.length);
+    return (call) => {
+      if (!("name" in call)) return undefined;
+      const match = prefixes.find(({ prefix }) => call.name.length > prefix.length && call.name.startsWith(prefix));
+      return match?.found ? { ...match.found, tool: call.name.slice(match.prefix.length) } : undefined;
+    };
   };
+
+  return (client, folder) => {
+    const key = `${client}\u0000${folder ?? ""}`;
+    const known = places.get(key);
+    if (known) return known;
+    const place = placeFor(client, folder);
+    places.set(key, place);
+    return place;
+  };
+}
+
+type FoundLog = Omit<LogFile, "logs">;
+
+/** A log's size and last change, or nothing: one last changed before the window holds nothing in it, and is not opened. */
+async function consider(path: string, start: number, problems: UsageProblem[]): Promise<FoundLog | undefined> {
+  let stats;
+  try {
+    stats = await lstat(path);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") problems.push({ file: homePath(path), reason: `could not be read (${code ?? (error as Error).message})` });
+    return undefined;
+  }
+  return stats.isFile() && stats.mtimeMs >= start ? { path, size: stats.size, mtimeMs: stats.mtimeMs } : undefined;
 }
 
 /**
@@ -352,35 +497,45 @@ function attributor(configs: UsageConfigs): (name: string, folder: string | unde
  * log in each project's folder, and its subagents' in `<session>/subagents`. Nothing else is opened,
  * and no symbolic link is followed.
  */
-async function sessionLogs(root: string, start: number, problems: UsageProblem[]): Promise<LogFile[]> {
-  const found: LogFile[] = [];
-  const consider = async (path: string, session?: string) => {
-    let stats;
-    try {
-      stats = await lstat(path);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") problems.push({ file: homePath(path), reason: `could not be read (${code ?? (error as Error).message})` });
-      return;
-    }
-    // A log last changed before the window holds nothing in it, and is not opened.
-    if (!stats.isFile() || stats.mtimeMs < start) return;
-    found.push({ path, size: stats.size, mtimeMs: stats.mtimeMs, ...(session === undefined ? {} : { session }) });
-  };
+async function claudeCodeLogs(root: string, start: number, problems: UsageProblem[]): Promise<FoundLog[]> {
+  const found: FoundLog[] = [];
   for (const project of await listed(root, problems)) {
     if (!project.isDirectory()) continue;
     const folder = join(root, project.name);
     for (const entry of await listed(folder, problems)) {
-      if (entry.isFile() && entry.name.endsWith(".jsonl")) await consider(join(folder, entry.name));
-      else if (entry.isDirectory()) {
+      if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+        const log = await consider(join(folder, entry.name), start, problems);
+        if (log) found.push(log);
+      } else if (entry.isDirectory()) {
         const session = join(folder, `${entry.name}.jsonl`);
         const subagents = join(folder, entry.name, "subagents");
         for (const agent of await listed(subagents, problems)) {
-          if (agent.isFile() && agent.name.endsWith(".jsonl")) await consider(join(subagents, agent.name), session);
+          if (!agent.isFile() || !agent.name.endsWith(".jsonl")) continue;
+          const log = await consider(join(subagents, agent.name), start, problems);
+          if (log) found.push({ ...log, session });
         }
       }
     }
   }
+  return found;
+}
+
+/** The deepest a Codex session is below its folder: `sessions/YYYY/MM/DD`. An archived one is directly in its. */
+const CODEX_DEPTH = 3;
+
+/** Codex's session logs under one folder changed since `start`. No symbolic link is followed. */
+async function codexLogs(root: string, start: number, problems: UsageProblem[]): Promise<FoundLog[]> {
+  const found: FoundLog[] = [];
+  const walk = async (folder: string, depth: number): Promise<void> => {
+    for (const entry of await listed(folder, problems)) {
+      if (entry.isDirectory() && depth < CODEX_DEPTH) await walk(join(folder, entry.name), depth + 1);
+      else if (entry.isFile() && entry.name.startsWith("rollout-") && entry.name.endsWith(".jsonl")) {
+        const log = await consider(join(folder, entry.name), start, problems);
+        if (log) found.push(log);
+      }
+    }
+  };
+  await walk(root, 0);
   return found;
 }
 
@@ -400,64 +555,65 @@ async function listed(folder: string, problems: UsageProblem[]): Promise<Dirent[
   return entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-/** One log's MCP tool calls in the window, and the folder its session ran in. */
-async function scanLog(file: LogFile, start: number, end: number, maxLine: number): Promise<{ calls: Call[]; cwd: string | undefined; longLines: number; problem?: string }> {
+/** One log's MCP tool calls in the window, and the folder its session started in. */
+async function scanLog(file: LogFile, start: number, end: number, maxLine: number): Promise<{ calls: Call[]; folder: string | undefined; longLines: number; problem?: string }> {
+  const { logs } = file;
   const calls: Call[] = [];
-  let cwd: string | undefined;
+  let folder: string | undefined;
   const read = await eachLine(file.path, file.size, maxLine, (line) => {
-    const named = line.includes(MCP_NAME) && line.includes(TOOL_USE);
-    const placed = cwd === undefined && line.includes(CWD);
+    const named = logs.mayHoldCall(line);
+    const placed = folder === undefined && logs.mayHoldFolder(line);
     if (!named && !placed) return true;
-    let record: unknown;
-    try {
-      record = JSON.parse(line.toString("utf8"));
-    } catch {
-      // A line cut short (the session was still writing it) or otherwise not JSON: skipped.
-      return true;
-    }
-    if (typeof record !== "object" || record === null) return true;
-    const fields = record as Record<string, unknown>;
-    if (cwd === undefined && typeof fields["cwd"] === "string") cwd = fields["cwd"];
-    if (named) calls.push(...callsIn(fields, start, end));
+    const record = parsed(line);
+    // A line cut short (the session was still writing it) or otherwise not a record: skipped.
+    if (record === undefined) return true;
+    if (folder === undefined) folder = logs.folder(record);
+    if (!named) return true;
+    const found = logs.calls(record);
+    if (found.length === 0) return true;
+    // Both clients stamp the record itself, in ISO 8601.
+    const at = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : Number.NaN;
+    if (Number.isFinite(at) && at >= start && at < end) for (const call of found) calls.push({ ...call, day: utcDay(at) });
     return true;
   });
-  return { calls, cwd, longLines: read.longLines, ...(read.problem === undefined ? {} : { problem: read.problem }) };
+  return { calls, folder, longLines: read.longLines, ...(read.problem === undefined ? {} : { problem: read.problem }) };
 }
 
-/** The MCP tool calls an assistant record makes, by name, id and UTC day: nothing else of it is kept. */
-function callsIn(record: Record<string, unknown>, start: number, end: number): Call[] {
+function parsed(line: Buffer): Record<string, unknown> | undefined {
+  try {
+    const record: unknown = JSON.parse(line.toString("utf8"));
+    return typeof record === "object" && record !== null ? (record as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The MCP tool calls an assistant record of Claude Code's makes, by name and id: nothing else of it is kept. */
+function claudeCodeCalls(record: Record<string, unknown>): ToolCall[] {
   if (record["type"] !== "assistant") return [];
   const message = record["message"];
   const content = typeof message === "object" && message !== null ? (message as Record<string, unknown>)["content"] : undefined;
   if (!Array.isArray(content)) return [];
-  const at = typeof record["timestamp"] === "string" ? Date.parse(record["timestamp"]) : Number.NaN;
-  if (!Number.isFinite(at) || at < start || at >= end) return [];
-  const day = utcDay(at);
-  const calls: Call[] = [];
+  const calls: ToolCall[] = [];
   for (const item of content) {
     if (typeof item !== "object" || item === null) continue;
     const use = item as Record<string, unknown>;
     if (use["type"] !== "tool_use" || typeof use["name"] !== "string" || !use["name"].startsWith("mcp__")) continue;
-    calls.push({ id: typeof use["id"] === "string" ? use["id"] : undefined, name: use["name"], day });
+    calls.push({ id: typeof use["id"] === "string" ? use["id"] : undefined, name: use["name"] });
   }
   return calls;
 }
 
-/** The first `cwd` a session's log records: the folder the session was started in. */
-async function firstCwd(path: string, maxLine: number): Promise<string | undefined> {
-  let cwd: string | undefined;
+/** The first folder a session's log records: the one the session was started in. */
+async function firstFolder(logs: ClientLogs, path: string, maxLine: number): Promise<string | undefined> {
+  let folder: string | undefined;
   await eachLine(path, MAX_FIRST_CWD_BYTES, maxLine, (line) => {
-    if (!line.includes(CWD)) return true;
-    try {
-      const record = JSON.parse(line.toString("utf8")) as unknown;
-      const value = typeof record === "object" && record !== null ? (record as Record<string, unknown>)["cwd"] : undefined;
-      if (typeof value === "string") cwd = value;
-    } catch {
-      // Not JSON: the next line may say.
-    }
-    return cwd === undefined;
+    if (!logs.mayHoldFolder(line)) return true;
+    const record = parsed(line);
+    if (record !== undefined) folder = logs.folder(record);
+    return folder === undefined;
   });
-  return cwd;
+  return folder;
 }
 
 /**

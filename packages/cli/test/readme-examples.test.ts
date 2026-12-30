@@ -79,6 +79,14 @@ describe("what SECURITY.md and the README say", () => {
     expect(README).toContain("(`GITHUB_PATH`, `GITHUB_ENV`)");
   });
 
+  it("say what --container leaves open, and which servers it does not cover", () => {
+    for (const text of [README, SECURITY]) {
+      expect(text).toContain("169.254.169.254");
+      expect(text).toContain("host.docker.internal");
+      expect(text).toMatch(/servers (?:your plugins bring|a plugin brings)/);
+    }
+  });
+
   it("say plainly that run --enforce filters what passes through it and contains nothing", () => {
     expect(README).toContain("`--enforce` filters what passes through `run`: the server's stdin and stdout. It is not a boundary\nagainst the server's own code.");
     expect(SECURITY).toContain("It is not a boundary against the server's\n  code.");

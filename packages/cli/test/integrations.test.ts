@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse, parseAllDocuments } from "yaml";
 
@@ -187,5 +187,52 @@ describe("the Bitbucket pipe's image", () => {
     expect(users).toEqual(["node"]);
     expect(DOCKERFILE.lastIndexOf("\nRUN ")).toBeLessThan(DOCKERFILE.indexOf("\nUSER "));
     expect(DOCKERFILE).toMatch(/^FROM node:[\w.-]+@sha256:[0-9a-f]{64}$/m);
+  });
+});
+
+describe("publishing them", () => {
+  const INTEGRATIONS = join(ROOT, "integrations");
+  const load = () => import(pathToFileURL(join(INTEGRATIONS, "pack.mjs")).href) as Promise<{
+    pack: (out: string, platforms?: string[]) => Promise<Array<{ platform: string; folder: string }>>;
+    versionsNamed: () => Promise<Array<{ file: string; version: string }>>;
+  }>;
+
+  it("name one release between them, the Azure task's three numbers included", async () => {
+    const named = await (await load()).versionsNamed();
+    const files = new Set(named.map(({ file }) => file.replaceAll("\\", "/")));
+    for (const file of ["azure/task/task.json", "azure/vss-extension.json", "bitbucket/Dockerfile", "buildkite/hooks/command", "circleci/orb.yml", "gitlab/templates/check.yml", "gitlab/README.md"]) expect(files).toContain(file);
+    // The README says which release was the first with the reports these read, which is not the one they run.
+    expect(new Set(named.map(({ version }) => version).filter((version) => version !== "0.19.0")).size).toBe(1);
+  });
+
+  it("are packed whole, each with its licence, its first run where the platform looks, and both projects", async () => {
+    const out = await realpath(await mkdtemp(join(tmpdir(), "stanchit-pack-")));
+    dirs.push(out);
+    const { pack } = await load();
+    const written = await pack(out);
+    const pipeline: Record<string, string> = { gitlab: ".gitlab-ci.yml", circleci: ".circleci/config.yml", bitbucket: "bitbucket-pipelines.yml", azure: "azure-pipelines.yml", buildkite: ".buildkite/pipeline.yml" };
+    expect(written.map(({ platform }) => platform)).toEqual(Object.keys(pipeline));
+    for (const { platform, folder } of written) {
+      for (const file of ["LICENSE", "NOTICE", pipeline[platform] as string, "smoke/clean/mcp.lock", "smoke/drifted/mcp.lock", platform === "azure" ? "overview.md" : "README.md"]) expect((await stat(join(folder, file))).isFile(), `${platform} ${file}`).toBe(true);
+      const text = await readFile(join(folder, pipeline[platform] as string), "utf8");
+      expect(() => parse(text)).not.toThrow();
+      expect(text).toContain("smoke/drifted");
+    }
+    // What the Azure manifest names has to be there for the Marketplace to take it.
+    const manifest = JSON.parse(await readFile(join(out, "azure", "vss-extension.json"), "utf8")) as { icons: { default: string }; content: Record<string, { path: string }> };
+    for (const path of [manifest.icons.default, ...Object.values(manifest.content).map((entry) => entry.path)]) expect((await stat(join(out, "azure", path))).isFile(), path).toBe(true);
+    await expect(pack(out, ["gitlab"])).rejects.toThrow("is there already");
+  });
+
+  it("are tried on two projects that differ only in whether the server drifted", async () => {
+    const read = (project: string, file: string) => readFile(join(INTEGRATIONS, "smoke", "fixtures", project, file), "utf8");
+    for (const file of ["mcp.lock", "server.mjs"]) expect(await read("drifted", file)).toBe(await read("clean", file));
+    expect((await read("drifted", ".mcp.json")).replace('"SMOKE_DRIFT": "1"', '"SMOKE_DRIFT": "0"')).toBe(await read("clean", ".mcp.json"));
+    const check = (project: string) =>
+      spawnSync(process.execPath, ["--import", "tsx", join(ROOT, "packages", "cli", "src", "index.ts"), "check", "--no-advisories", "--cwd", join(INTEGRATIONS, "smoke", "fixtures", project)], { cwd: join(ROOT, "packages", "cli"), encoding: "utf8" });
+    expect(check("clean").status).toBe(0);
+    const drifted = check("drifted");
+    expect(drifted.status).toBe(1);
+    expect(drifted.stdout + drifted.stderr).toContain("delete_notes");
   });
 });

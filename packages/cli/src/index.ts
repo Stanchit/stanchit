@@ -15,10 +15,11 @@ import { runIssue } from "./commands/issue";
 import { runRun } from "./commands/run";
 import { runScan } from "./commands/scan";
 import { runTelemetry } from "./commands/telemetry";
-import type { CommonOptions } from "./commands/options";
+import { CONTAINER_COMMANDS, containerSetting, type CommonOptions } from "./commands/options";
 import { DEFAULT_LOCK_FILENAME, LockfileError } from "./lock/io";
 import { EXIT_CLEAN, EXIT_INCOMPLETE, type ExitCode } from "./lib/exit";
 import { DEFAULT_TIMEOUT_MS } from "./mcp/connect";
+import { targetsOnByEnv } from "./lib/targets";
 import { bold, dim, red, visibleControls } from "./lib/ui";
 import { VERSION } from "./lib/version";
 
@@ -67,9 +68,16 @@ ${bold("Options")}
                          PyPI releases on osv.dev (or STANCHIT_ADVISORIES=off, or policy.advisories.lookup;
                          push looks them up only when the control plane's policy does)
   --user-configs         also pin servers from your own configs (~/.claude.json, Claude Desktop, ...)
+  --targets              push, device push: also send where the variables a config sets point, as host, port
+                         and database name, never a user, password or token (or STANCHIT_TARGETS=on)
   --no-usage             device push: read no session log, and send no counts of the MCP tools agents called
                          (or STANCHIT_USAGE=off)
   --no-sandbox           init, review: start no plugin's own server in a Docker sandbox to read its tools
+  --container            check, push, init, review: start each stdio server your configs name in a Docker container
+                         (or STANCHIT_CONTAINER=on), with the variables its config entry names, the network, and
+                         the project read-only when it uses it; never on this machine, so one that cannot run
+                         there (a docker command, a program on this machine, no Docker) is not audited.
+                         Servers a plugin brings and remote servers are reached as without it
   --start-servers        init, review: start the servers mcp.lock does not pin as they start now without asking,
                          which is how they run with no terminal (the commands are shown either way)
   --json                 machine-readable output (check, scan, policy, device status)
@@ -109,8 +117,9 @@ ${bold("Exit codes")}
   0  everything matches the lock
   1  drift detected, or mcp.lock's policy fails the check (a denied capability, or a known
      advisory at or above policy.advisories.failOn)
-  2  the audit could not be completed: a server or plugin was not audited and mcp.lock does not
-     agree to leave it unaudited, a plugin's server was not started, or config/lockfile unreadable;
+  2  the audit could not be completed: a server or plugin was not audited (with --container, one
+     that cannot run in a container too) and mcp.lock does not agree to leave it unaudited, a
+     plugin's server was not started, or config/lockfile unreadable;
      or init or review started nothing, because a server mcp.lock does not pin was not agreed to
      If both happen at once the code is 2: an incomplete audit cannot claim the drift it
      found is the only drift there is.
@@ -147,7 +156,9 @@ async function main(): Promise<ExitCode> {
       "no-advisories": { type: "boolean", default: false },
       "user-configs": { type: "boolean", default: false },
       "no-usage": { type: "boolean", default: false },
+      targets: { type: "boolean", default: false },
       "no-sandbox": { type: "boolean", default: false },
+      container: { type: "boolean", default: false },
       "start-servers": { type: "boolean", default: false },
       json: { type: "boolean", default: false },
       sarif: { type: "boolean", default: false },
@@ -200,6 +211,17 @@ async function main(): Promise<ExitCode> {
     return EXIT_INCOMPLETE;
   }
 
+  // Refused, not ignored: whoever gives it to `run` believes the server is contained.
+  if (values.container && !CONTAINER_COMMANDS.includes(command)) {
+    process.stderr.write(`${red(`--container is for ${CONTAINER_COMMANDS.join(", ")}; ${command} does not start servers in containers.`)}\n`);
+    return EXIT_INCOMPLETE;
+  }
+  const containers = CONTAINER_COMMANDS.includes(command) ? containerSetting(values.container) : { container: false };
+  if ("problem" in containers) {
+    process.stderr.write(`${red(visibleControls(containers.problem))}\n`);
+    return EXIT_INCOMPLETE;
+  }
+
   const projectRoot = resolve(values.cwd ?? process.cwd());
   const options: CommonOptions = {
     projectRoot,
@@ -213,9 +235,11 @@ async function main(): Promise<ExitCode> {
     comment: values.comment,
     provenance: values["no-provenance"] !== true,
     advisories: values["no-advisories"] !== true,
+    targets: values.targets === true || targetsOnByEnv(),
     userConfigs: values["user-configs"] === true,
     noSandbox: values["no-sandbox"] === true,
     startServers: values["start-servers"] === true,
+    container: containers.container,
   };
 
   switch (command) {
@@ -226,7 +250,7 @@ async function main(): Promise<ExitCode> {
     case "push":
       return runPush({ ...options, apiUrl: values.api, token: values.token, project: values.project, ref: values.ref, commit: values.commit, watch: values.watch });
     case "device":
-      return runDevice({ action: positionals[1], apiUrl: values.api, token: values.token, json: values.json, usage: values["no-usage"] !== true, timeoutMs });
+      return runDevice({ action: positionals[1], apiUrl: values.api, token: values.token, json: values.json, usage: values["no-usage"] !== true, targets: values.targets === true || targetsOnByEnv(), timeoutMs });
     case "review":
       return runReview({ ...options, acceptAll: values["accept-all"] });
     case "login":

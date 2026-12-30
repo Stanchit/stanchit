@@ -10,13 +10,14 @@ import { launchOf } from "./lock/launch";
 import { carriedForward, fileArtifact, floatingRequest, launchedTransport, launchPinned, referenceOf, resolveArtifact, resolverRegistry } from "./lock/provenance";
 import { fetchedElsewhere, installedCopy, machineSettings, shadowedLauncher } from "./lock/source";
 import type { Lockfile, LockedLaunch, LockedMcpServer, LockedPlugin, LockedProvenance, LockedStdioTransport, LockedSubject, LockedUnaudited, LockPolicy } from "./lock/types";
-import type { ConfiguredServer } from "./config/types";
+import type { ConfiguredServer, ConfiguredStdio, ConfiguredTransport } from "./config/types";
 import { withCodeSignals, type PluginCodeServer } from "./plugins/code";
 import { isMcpServer, isPlugin, isPluginServerKey, LOCKFILE_VERSION, lockfileVersionFor, PLUGIN_KEY_PREFIX, pluginOfServerKey, profileKey } from "./lock/types";
 import { capturePlugins, type PluginCaptureOptions } from "./plugins/capture";
 import { planPluginServers, pluginsWithServers, sameAgreedTransport } from "./plugins/servers";
 import { measureInPlugin, type SandboxSetting } from "./plugins/measure";
 import type { PluginDiscovery } from "./plugins/settings";
+import { ServerContainers } from "./containers/servers";
 import { captureSurface } from "./mcp/capture";
 import { DEFAULT_TIMEOUT_MS } from "./mcp/connect";
 import { tokensUsedFor } from "./mcp/oauth";
@@ -85,6 +86,12 @@ export interface CaptureOptions {
    * carried, and any others held.
    */
   sandbox?: SandboxSetting;
+  /**
+   * `--container`: start each stdio server a config names in a container, and none of them on this
+   * machine; one that cannot be is not audited. Not the servers a plugin brings, nor remote ones. See
+   * `containers/servers.ts`. A `ServerContainers` of their own, for tests.
+   */
+  container?: boolean | ServerContainers;
   onServerDone?: (name: string, outcome: "captured" | "failed") => void;
   /**
    * For `init` and `review`, which a person runs on a checkout that may not be theirs: asked once,
@@ -197,7 +204,8 @@ export interface CaptureResult {
   pluginGaps: Record<string, string[]>;
   /**
    * Plugins a file names that their client does not install, so nothing was pinned: a Codex
-   * marketplace entry with a `github` source. Said beside the verdict and never part of it.
+   * marketplace entry with a `github` source; and the servers a plugin brings that `--container` did
+   * not cover. Said beside the verdict and never part of it.
    */
   pluginNotes: string[];
   /** The settings files read for plugins, and what they enable; `filesRead` and `problems` cover Devin's and Codex's files too. */
@@ -223,7 +231,7 @@ interface Established {
 }
 
 /** A server pinned under this name in the previous lock, or nothing: a plugin there is not one. */
-function previousServer(options: CaptureOptions, name: string): LockedMcpServer | undefined {
+function previousServer(options: RunOptions, name: string): LockedMcpServer | undefined {
   const subject = own(options.previous?.subjects, name);
   return isMcpServer(subject) ? subject : undefined;
 }
@@ -235,7 +243,7 @@ function previousServer(options: CaptureOptions, name: string): LockedMcpServer 
  * confidence has none either; both are simply absent, not unverified. Unverified is reserved for
  * the case where there was something to check and the check did not happen.
  */
-async function provenanceOf(server: ConfiguredServer, options: CaptureOptions): Promise<Omit<Established, "launch">> {
+async function provenanceOf(server: ConfiguredServer, options: RunOptions): Promise<Omit<Established, "launch">> {
   if (server.transport.type !== "stdio") return { unverified: false, reasons: [] };
   // Through any `cmd /c`, as every reader of the launcher below takes it.
   const launched = launchedTransport(server.transport);
@@ -291,7 +299,7 @@ async function provenanceOf(server: ConfiguredServer, options: CaptureOptions): 
  * what else decides the code it loads (see `lock/launch.ts`). Read before, so a server that refuses
  * to answer is still compared on both.
  */
-async function establish(server: ConfiguredServer, options: CaptureOptions): Promise<Established> {
+async function establish(server: ConfiguredServer, options: RunOptions): Promise<Established> {
   const artifact = await provenanceOf(server, options);
   if (server.transport.type !== "stdio") return artifact;
   const launched = launchedTransport(server.transport);
@@ -428,8 +436,26 @@ type Captured =
 /** What `establish` found for a server, or why it could not: read before any server starts, when launches are asked about. */
 type Read = { ok: true; established: Established } | { ok: false; error: unknown };
 
+/** What one run captures with: the options it was given, and the containers it starts servers in, when it does. */
+type RunOptions = Omit<CaptureOptions, "container"> & { containers?: ServerContainers };
+
+/** Whether this server is one `--container` covers: a stdio server a config names, not one a plugin brings. */
+function contained(server: ConfiguredServer): server is ConfiguredServer & { transport: ConfiguredStdio } {
+  return server.transport.type === "stdio" && server.source.plugin === undefined;
+}
+
+/**
+ * How a server is started for the audit, which the lock never records: it keeps the config as
+ * written. In a container under `--container`, or not at all, since `transport` throws when it cannot
+ * be; otherwise as written, with an image named by the digest it was pinned at (see `launchPinned`).
+ */
+async function startedAs(server: ConfiguredServer, established: Established, options: RunOptions): Promise<ConfiguredTransport> {
+  if (options.containers !== undefined && contained(server)) return options.containers.transport(server, established);
+  return (server.transport.type === "stdio" ? launchPinned(server.transport, established.provenance) : undefined) ?? server.transport;
+}
+
 /** One server: what it runs, read before it starts, then its surface. The same for a plugin's server as for a configured one. */
-async function captureOne(server: ConfiguredServer, options: CaptureOptions, read?: Read): Promise<Captured> {
+async function captureOne(server: ConfiguredServer, options: RunOptions, read?: Read): Promise<Captured> {
   let established: Established | undefined;
   let floating: FloatingServer | undefined;
   let floatingDependencies: FloatingDependencies | undefined;
@@ -443,9 +469,7 @@ async function captureOne(server: ConfiguredServer, options: CaptureOptions, rea
     floating = floatingOf(server, established.provenance, options.projectRoot);
     floatingDependencies = floatingDependenciesOf(server, established, options.projectRoot);
     const { provenance, launch, unverified, reasons, displaced } = established;
-    // An image runs by the digest it was pinned at; see launchPinned. The lock keeps the config as written.
-    const byDigest = server.transport.type === "stdio" ? launchPinned(server.transport, provenance) : undefined;
-    const surface = await captureSurface(byDigest ? { ...server, transport: byDigest } : server, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const surface = await captureSurface({ ...server, transport: await startedAs(server, established, options) }, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     const entry = buildLockedServer(server, surface, options.policy);
     options.onServerDone?.(server.name, "captured");
     const pinned = { ...entry, ...(provenance ? { provenance } : {}), ...(launch ? { launch } : {}) };
@@ -475,7 +499,7 @@ async function captureOne(server: ConfiguredServer, options: CaptureOptions, rea
  * groups, OAuth and refusals. Which are started is `pluginServers`' to say. Starts nothing.
  */
 async function planPlugins(
-  options: CaptureOptions,
+  options: RunOptions,
   pluginsRead: ReturnType<typeof capturePlugins> | undefined,
   pluginCredentials: ReadonlyArray<[string, Record<string, Record<string, string>>]>,
 ): Promise<{ plugins: Awaited<ReturnType<typeof capturePlugins>> | undefined; pluginServers: Awaited<ReturnType<typeof planPluginServers>> | undefined; pluginProfiles: ReturnType<typeof profileServers> }> {
@@ -537,7 +561,17 @@ async function planPlugins(
   return { plugins, pluginServers, pluginProfiles };
 }
 
-export async function captureAll(options: CaptureOptions): Promise<CaptureResult> {
+export async function captureAll({ container, ...options }: CaptureOptions): Promise<CaptureResult> {
+  const containers = container === true ? new ServerContainers({ projectRoot: options.projectRoot, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS }) : container === false ? undefined : container;
+  try {
+    return await captureWith({ ...options, ...(containers !== undefined ? { containers } : {}) });
+  } finally {
+    // Whatever stopped the run, nothing it started is left.
+    await containers?.dispose();
+  }
+}
+
+async function captureWith(options: RunOptions): Promise<CaptureResult> {
   const discovery = await discoverServers(options.projectRoot, options.configFiles, { userConfigs: options.userConfigs === true });
   // Each credential profile the committed policy names is one more reading of a configured server.
   const taken = new Set([...discovery.servers.map((server) => server.name), ...discovery.skipped.map((skipped) => skipped.serverName), ...discovery.conflicts.map((conflict) => conflict.name)]);
@@ -588,6 +622,11 @@ export async function captureAll(options: CaptureOptions): Promise<CaptureResult
     if (unpinned.length > 0 && !(await options.confirmLaunches.confirm(unpinned))) throw new LaunchesNotStarted(unpinned);
     captured = await mapWithLimit(servers, limit, (server) => captureOne(server, options, reads?.get(server)));
   }
+  /*
+   * Said on every run, since it is the part of `--container` that is easiest to take for granted: a
+   * plugin's own servers are still started here, as this user.
+   */
+  const outsideContainers = options.containers === undefined ? [] : pluginStarts.filter((server) => server.transport.type === "stdio").map((server) => server.name);
   const pluginCaptured = await mapWithLimit(pluginStarts, limit, (server) => captureOne(server, options, reads?.get(server)));
 
   /*
@@ -730,7 +769,11 @@ export async function captureAll(options: CaptureOptions): Promise<CaptureResult
     // The code a plugin's own servers run is read for passages as its skills are, and listed with them.
     pluginSignals: withCodeSignals(plugins?.signals ?? {}, pluginServers?.codeSignals ?? {}),
     pluginGaps: plugins?.gaps ?? {},
-    pluginNotes: [...(plugins?.notes ?? []), ...(pluginServers?.notes ?? [])],
+    pluginNotes: [
+      ...(plugins?.notes ?? []),
+      ...(pluginServers?.notes ?? []),
+      ...(outsideContainers.length > 0 ? [`--container does not cover the servers a plugin brings: ${outsideContainers.join(", ")} started on this machine, as you, with what this process can read`] : []),
+    ],
     ...(plugins ? { plugins: plugins.discovery } : {}),
     pluginCodeServers: (pluginServers?.inPlugin ?? []).map((entry) => {
       const sandbox = own(measured?.states, entry.server);

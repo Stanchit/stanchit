@@ -158,6 +158,7 @@ fs.writeFileSync(path.join(root, "dist", "index.js"), ${JSON.stringify(STAND_IN)
         INPUT_ARGS: "",
         INPUT_SARIF: "",
         INPUT_REPORT: "",
+        INPUT_CONTAINER: "false",
         INPUT_VERSION: "",
         INPUT_TOKEN: "",
         INPUT_API_URL: "",
@@ -282,6 +283,23 @@ fs.writeFileSync(path.join(root, "dist", "index.js"), ${JSON.stringify(STAND_IN)
     expect(lines).toContain(`argv=${JSON.stringify(["check", "--allow-unreachable", "--config", "extra/.mcp.json"])}`);
   });
 
+  /*
+   * As a flag, not a variable: a `version` from before it refuses a flag it does not know, where it
+   * would ignore a variable and start the servers on the runner for somebody who asked it not to.
+   */
+  it("with container, passes --container to check and push, whichever form the report takes", async () => {
+    for (const inputs of [{}, { command: "push" }, { sarif: "a.sarif" }, { report: "a.json" }] as Array<Record<string, string>>) {
+      const { lines, status } = await run({ container: "true", args: "--timeout 60000", ...inputs }, { STAND_IN_EXIT: "0" });
+      expect(status).toBe(0);
+      const argv = JSON.parse(lines.find((line) => line.startsWith("argv="))!.slice("argv=".length)) as string[];
+      expect(argv.slice(-3)).toEqual(["--timeout", "60000", "--container"]);
+    }
+    for (const container of ["false", ""]) {
+      const { lines } = await run({ container }, { STAND_IN_EXIT: "0" });
+      expect(lines).toContain('argv=["check"]');
+    }
+  });
+
   it("splits one line of args as it always has: on spaces, reading no quotes, expanding nothing", async () => {
     const { lines } = await run({ args: '--timeout  60000\t--reason "a b" c\\d *' }, { STAND_IN_EXIT: "0" });
     expect(lines).toContain(`argv=${JSON.stringify(["check", "--timeout", "60000", "--reason", '"a', 'b"', "c\\d", "*"])}`);
@@ -291,6 +309,8 @@ fs.writeFileSync(path.join(root, "dist", "index.js"), ${JSON.stringify(STAND_IN)
     ["sarif and report together", { sarif: "a.sarif", report: "a.json" }, "give one"],
     ["report with a command that writes none", { command: "issue", report: "a.json" }, "issue writes no report"],
     ["a command it does not run", { command: "review" }, "command must be check, push, comment or issue"],
+    ["a container that is neither true nor false", { container: "yes" }, 'container must be true or false, not "yes"'],
+    ["container with a command that starts no server", { command: "issue", container: "true" }, "issue starts no server"],
   ])("refuses %s, and runs nothing", async (_, inputs, message) => {
     const { status, lines } = await run(inputs);
     expect(status).toBe(2);

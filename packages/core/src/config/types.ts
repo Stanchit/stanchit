@@ -48,6 +48,11 @@ export interface ConfiguredHttp {
   url: string;
   headers: Record<string, string>;
   oauth?: ConfiguredOAuth;
+  /**
+   * The scopes the config has its client ask for when it signs in (`configuredScopes`). For an access
+   * map only: `oauth.scope` is what this tool asks for itself, and never comes from here.
+   */
+  askedScopes?: string[];
   /** The URL as the config writes it, before `${VAR}` expansion. See ConfiguredStdio.asWritten. */
   asWritten?: { url: string };
   /** What `${VAR}` placeholders were filled with, to be kept out of anything printed. See `Expanded.filled`. */

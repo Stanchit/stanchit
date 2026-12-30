@@ -201,7 +201,7 @@ function guardedFetch(guard: SurfaceGuard, base: typeof fetch = fetch): typeof f
  */
 const UNSENDABLE = /[\r\n\0]/;
 
-function refuseUnsendable(server: ConfiguredServer): void {
+export function refuseUnsendable(server: ConfiguredServer): void {
   const { transport } = server;
   if (transport.type === "stdio") {
     for (const [name, value] of Object.entries(transport.env)) {
