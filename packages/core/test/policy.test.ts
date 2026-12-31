@@ -5,7 +5,7 @@
  * client trusts, so a change to any byte of it should be a deliberate change to a test.
  */
 import { describe, expect, it } from "vitest";
-import { compareCodexRequirements, comparePolicy, generatePolicies, hasDrift, POLICY_CLIENTS, policyDigest, policyInput, policyInputFromLock, type PolicyFile } from "../src/index";
+import { compareCodexRequirements, comparePolicy, DEFAULT_HOOK_COMMAND, generatePolicies, hasDrift, POLICY_CLIENTS, policyDigest, policyInput, policyInputFromLock, type PolicyFile } from "../src/index";
 import type { Lockfile } from "../src/lock/types";
 import { lock, server } from "./builders";
 
@@ -145,6 +145,65 @@ mcp_servers = {}
   it("writes the same bytes every time", () => {
     const again = generatePolicies(policyInputFromLock(approved()), POLICY_CLIENTS);
     expect(again.files).toEqual(files);
+  });
+});
+
+describe("the runtime hook in Claude Code's drop-in", () => {
+  const input = policyInputFromLock(approved());
+  const plain = generatePolicies(input, POLICY_CLIENTS).files;
+  const hooked = generatePolicies(input, POLICY_CLIENTS, { hook: { command: DEFAULT_HOOK_COMMAND } }).files;
+  const path = "claude-code/managed-settings.d/50-stanchit.json";
+
+  it("adds one PreToolUse entry for every MCP tool, after the keys the file already had", () => {
+    expect(file(hooked, path)).toBe(
+      `${file(plain, path).slice(0, -"\n}\n".length)},
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "stanchit hook claude-code",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+`,
+    );
+  });
+
+  it("changes no other file, and nothing at all without it", () => {
+    expect(hooked.filter((entry) => entry.path !== path)).toEqual(plain.filter((entry) => entry.path !== path));
+    expect(generatePolicies(input, POLICY_CLIENTS, {}).files).toEqual(plain);
+    const { hooks, ...rest } = JSON.parse(file(hooked, path)) as Record<string, unknown>;
+    expect(hooks).toBeDefined();
+    expect(`${JSON.stringify(rest, null, 2)}\n`).toBe(file(plain, path));
+  });
+
+  it("runs the command it is given, with the timeout it is given", () => {
+    const custom = generatePolicies(input, ["claude-code"], { hook: { command: "/usr/local/bin/stanchit hook claude-code", timeout: 5 } }).files;
+    const settings = JSON.parse(file(custom, path)) as { hooks: { PreToolUse: Array<{ hooks: unknown[] }> } };
+    expect(settings.hooks.PreToolUse[0]?.hooks).toEqual([{ type: "command", command: "/usr/local/bin/stanchit hook claude-code", timeout: 5 }]);
+  });
+
+  it("is looked for in a deployed file only when the expected one has it", () => {
+    const expected = file(hooked, path);
+    expect(hasDrift(comparePolicy("claude-code", expected, expected))).toBe(false);
+    // Hooks of the organization's own beside it, and another timeout, are still the hook.
+    const deployed = JSON.parse(expected) as { hooks: { PreToolUse: Array<{ matcher: string; hooks: Array<Record<string, unknown>> }> } };
+    deployed.hooks.PreToolUse[0]!.hooks[0]!["timeout"] = 30;
+    deployed.hooks.PreToolUse.push({ matcher: "Bash", hooks: [{ type: "command", command: "audit-bash" }] });
+    expect(hasDrift(comparePolicy("claude-code", expected, JSON.stringify(deployed)))).toBe(false);
+
+    expect(comparePolicy("claude-code", expected, file(plain, path)).problems).toEqual([
+      "the `PreToolUse` hook `stanchit hook claude-code` for `mcp__.*` is not set, so MCP tool calls are not checked on the machine",
+    ]);
+    // A file exported without the hook asks nothing of a deployed one about hooks.
+    expect(hasDrift(comparePolicy("claude-code", file(plain, path), expected))).toBe(false);
   });
 });
 

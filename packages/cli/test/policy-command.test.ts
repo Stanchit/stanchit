@@ -600,3 +600,77 @@ describe("Codex with nothing approved", () => {
     expect(old.stdout).toMatch(/Weakens the policy:\s+`mcp_servers` is not set, so Codex allows every MCP server/);
   });
 });
+
+describe("policy export --hook", () => {
+  const claudePath = () => join(root, "stanchit-policy", "claude-code", "managed-settings.d", "50-stanchit.json");
+  const hook = { command: "stanchit hook claude-code" };
+
+  it("adds the PreToolUse hook to Claude Code's file, for every MCP tool, with a 10 second timeout", async () => {
+    await writeLock({ memory: stdio("npx", ["-y", "@modelcontextprotocol/server-memory@2.2.2"]) });
+    const run = await captured(() => runPolicy(options({ hook })));
+    expect(run.result).toBe(EXIT_CLEAN);
+    const settings = JSON.parse(await readFile(claudePath(), "utf8")) as Record<string, unknown>;
+    expect(settings["hooks"]).toEqual({ PreToolUse: [{ matcher: "mcp__.*", hooks: [{ type: "command", command: "stanchit hook claude-code", timeout: 10 }] }] });
+    expect(run.stdout).toContain("Claude Code's file runs stanchit hook claude-code before every MCP tool call");
+    // Only Claude Code's file runs it.
+    expect(await readFile(join(root, "stanchit-policy", "copilot", "managed-settings.json"), "utf8")).not.toContain("hooks");
+    const readme = await readFile(join(root, "stanchit-policy", "README.md"), "utf8");
+    expect(readme).toContain("## The runtime hook (Claude Code)");
+    expect(readme).toContain("The control plane is never in a call's path");
+    expect(readme).not.toContain("Stanchit is not involved at runtime");
+  });
+
+  it("runs the command it is given, as device management installs stanchit", async () => {
+    await writeLock({ memory: stdio("npx", ["-y", "@modelcontextprotocol/server-memory@2.2.2"]) });
+    const run = await captured(() => runPolicy(options({ client: "claude-code", hook: { command: "/usr/local/bin/stanchit hook claude-code" }, json: true })));
+    expect(run.result).toBe(EXIT_CLEAN);
+    expect((JSON.parse(run.stdout) as { hook: string }).hook).toBe("/usr/local/bin/stanchit hook claude-code");
+    const settings = JSON.parse(await readFile(claudePath(), "utf8")) as { hooks: { PreToolUse: Array<{ hooks: Array<{ command: string }> }> } };
+    expect(settings.hooks.PreToolUse[0]?.hooks[0]?.command).toBe("/usr/local/bin/stanchit hook claude-code");
+  });
+
+  it("writes every file and the README byte for byte as without it, but for the hook", async () => {
+    await writeLock({ memory: stdio("npx", ["-y", "@modelcontextprotocol/server-memory@2.2.2"]), remote: http("https://mcp.example.com/mcp") });
+    await captured(() => runPolicy(options({ out: "plain" })));
+    await captured(() => runPolicy(options({ out: "hooked", hook })));
+    const files = await filesUnder(join(root, "plain"));
+    expect(await filesUnder(join(root, "hooked"))).toEqual(files);
+    for (const file of files) {
+      const plain = await readFile(join(root, "plain", file), "utf8");
+      const hooked = await readFile(join(root, "hooked", file), "utf8");
+      if (file === "README.md" || file.startsWith("claude-code/")) continue;
+      expect(hooked).toBe(plain);
+    }
+    const { hooks: _hooks, ...rest } = JSON.parse(await readFile(join(root, "hooked", "claude-code/managed-settings.d/50-stanchit.json"), "utf8")) as Record<string, unknown>;
+    expect(`${JSON.stringify(rest, null, 2)}\n`).toBe(await readFile(join(root, "plain", "claude-code/managed-settings.d/50-stanchit.json"), "utf8"));
+    const plainReadme = await readFile(join(root, "plain", "README.md"), "utf8");
+    expect(plainReadme).toContain("The client enforces it;\nStanchit is not involved at runtime.");
+    expect(plainReadme).not.toContain("hook");
+  });
+
+  it("refuses --hook when no Claude Code file is written", async () => {
+    await writeLock({ memory: stdio("npx", ["-y", "@modelcontextprotocol/server-memory@2.2.2"]) });
+    const run = await captured(() => runPolicy(options({ client: "cursor", hook })));
+    expect(run.result).toBe(EXIT_INCOMPLETE);
+    expect(run.stderr).toContain("--hook goes into Claude Code's managed settings");
+  });
+
+  it("checks that a deployed Claude Code file runs the hook, with --hook", async () => {
+    await writeLock({ memory: stdio("npx", ["-y", "@modelcontextprotocol/server-memory@2.2.2"]) });
+    await captured(() => runPolicy(options({ client: "claude-code" })));
+    const plain = await readFile(claudePath(), "utf8");
+    await captured(() => runPolicy(options({ client: "claude-code", hook })));
+    const hooked = await readFile(claudePath(), "utf8");
+    const check = (file: string, withHook: boolean) => captured(() => runPolicy(options({ action: "check", client: "claude-code", deployed: file, ...(withHook ? { hook } : {}) })));
+    await writeFile(join(root, "plain.json"), plain);
+    await writeFile(join(root, "hooked.json"), hooked);
+    expect((await check("hooked.json", true)).result).toBe(EXIT_CLEAN);
+    // Without --hook, a deployed file is compared as it always was, hook or not.
+    expect((await check("hooked.json", false)).result).toBe(EXIT_CLEAN);
+    expect((await check("plain.json", false)).result).toBe(EXIT_CLEAN);
+    const missing = await check("plain.json", true);
+    expect(missing.result).toBe(EXIT_DRIFT);
+    expect(missing.stdout).toMatch(/Weakens the policy:\s+the `PreToolUse` hook `stanchit hook claude-code` for `mcp__\.\*` is not set/);
+    expect((await captured(() => runPolicy(options({ action: "check", client: "copilot", deployed: "plain.json", hook })))).result).toBe(EXIT_INCOMPLETE);
+  });
+});

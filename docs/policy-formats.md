@@ -13,7 +13,9 @@ No client compares a tool's definition, so a server that changes a tool under th
 starts. `stanchit check` in CI is what catches that. On a developer's machine, a stdio server
 started through `stanchit run --enforce`, which `policy export --wrap --enforce` requires, is
 refused when it differs from `mcp.lock`, and a tool it changes is withheld from the client; a
-remote server is not filtered (see the README).
+remote server is not filtered (see the README). With the control plane, Claude Code's file can also
+carry the runtime hook (`policy export --hook`, below), which denies an MCP tool call the
+organization's policy does not allow, by server and tool, from a list kept on the machine.
 
 ## Rules that apply to every format
 
@@ -84,6 +86,49 @@ Source: <https://code.claude.com/docs/en/managed-mcp>, <https://code.claude.com/
 - **Server-managed settings win:** "If server-managed settings deliver even one unrelated policy
   key, Claude Code ignores the plugin keys in an MDM policy or managed settings file". An
   organization on server-managed settings pastes the keys there.
+
+**The runtime hook** (`policy export --hook`; source: <https://code.claude.com/docs/en/hooks>, and
+`McpServerProvenance` in <https://code.claude.com/docs/en/agent-sdk/typescript>, read 31 December
+2026):
+
+- **What is written:** `hooks.PreToolUse`, a list of matcher groups, each `{ "matcher", "hooks": [
+  { "type": "command", "command", "timeout" } ] }`. Stanchit adds one group, after every other key
+  of the file: matcher `mcp__.*`, command `stanchit hook claude-code` (`--hook-command` changes it),
+  timeout `10`. Without `--hook` the file is byte for byte what it was.
+- **Matcher:** a value of only letters, digits, `_`, `-`, spaces, `,` and `|` is an exact string;
+  anything else is "a JavaScript regular expression, unanchored". MCP tools are named
+  `mcp__<server>__<tool>`, and a plugin's server's `mcp__plugin_<plugin>_<server>__<tool>`, so
+  `mcp__.*` matches every MCP tool and nothing else.
+- **`timeout`:** "Seconds before canceling". The default for a command hook is 600 seconds. "On
+  `PreToolUse`, a timed-out `command` ... hook doesn't block the tool call"; the hook decides within
+  3 seconds of its own, so a slow disk ends in its "can't decide" setting, not in Claude Code's.
+- **Input**, JSON on stdin: `tool_name`, `tool_input`, `tool_use_id`, and the common fields, `cwd`
+  among them. For an MCP tool, from v2.1.274, `mcp_server`: the server's `name` and the `source` of
+  its definition, `user`, `project` (a `.mcp.json`), `local`, `plugin`, `claudeai`, `managed`,
+  `enterprise`, `dynamic`, `agent` or `sdk`, an open set. The hook uses `tool_name`, `cwd` and
+  `mcp_server`, and keeps nothing of `tool_input`. `CLAUDE_PROJECT_DIR` in its environment is "the directory the
+  session started in", which it prefers to `cwd`.
+- **Output:** exit 0 with `{"hookSpecificOutput": {"hookEventName": "PreToolUse",
+  "permissionDecision": "deny", "permissionDecisionReason": "..."}}` prevents the call, and the
+  reason is "shown to Claude". Exit 0 with nothing on stdout: "the tool call continues through the
+  normal permission flow ... staying silent doesn't approve it". `"allow"` "skips the permission
+  prompt", so Stanchit never writes it. Stdout is read as a decision only when it is one JSON object
+  and nothing else.
+- **Exit codes:** 2 blocks, with stderr as the reason. Any other code, a hook that cannot start and
+  invalid JSON are non-blocking errors: the call proceeds, unless the hook sets `onFailure:
+  "block"` (v2.1.295). The hook exits 0 on every decision, and 1 when it is started for a client it
+  does not know. "On Windows without Git Bash, a shell-form `PreToolUse` ... command hook that fails
+  with `onFailure` unset can instead block the action": add `"onFailure": "continue"` to the entry
+  there by hand. Stanchit does not write it, since how a version before 2.1.295 reads a field it
+  does not know is not documented.
+- **Managed hooks stay:** "user, project, and local settings add their own hooks without removing
+  managed ones, and the `disableAllHooks` setting can't disable managed hooks from outside managed
+  settings". `allowManagedHooksOnly`, which blocks every hook but managed ones, is not written.
+- **Server-managed settings:** as for the plugin keys, a managed settings file is one of the managed
+  sources Claude Code applies only when server-managed settings and an MDM policy supply none; an
+  organization on server-managed settings pastes `hooks` there.
+- **`policy check --hook`** fails a deployed file with no `PreToolUse` handler of the same matcher,
+  type and command. A different `timeout`, and hooks of the organization's own beside it, pass.
 
 ## GitHub Copilot (Copilot app, Copilot CLI, VS Code)
 
