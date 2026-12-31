@@ -92,6 +92,12 @@ together, and you are credited unless you ask otherwise.
   its URI as sent or in the canonical form the README describes). Remote servers,
   tool-call arguments and the servers a plugin starts itself are outside what it covers, as the
   README says, and so is a server's own code (below).
+- **The runtime hook allowing what its list and mode deny.** A Claude Code MCP tool call that
+  `stanchit hook claude-code` lets through when the list on the machine, read as the README says,
+  denies it in the mode the list names (another spelling of a server's name or a tool's, a server
+  keyed differently from the control plane's key for what `device push` sent), or a crash or hang
+  that ends in Claude Code's own failure handling rather than in the hook's "can't decide" setting,
+  is in scope. So is the hook printing a tool call's arguments, or writing them to its record.
 - **A checkout choosing what stanchit runs or where it writes.** The project under audit must
   not be able to substitute the stanchit that audits it or the command `run` starts (a
   committed `node_modules/stanchit`, a project `.npmrc`, a program first on `PATH`, or on Windows
@@ -180,6 +186,13 @@ together, and you are credited unless you ask otherwise.
   client that way is not a vulnerability in `run`. To keep a server's code from its client, run it
   in a sandbox (a container or a virtual machine with none of the user's files or credentials), or
   as a user of its own; `--enforce` then checks what it declares.
+- **The person whose machine it is getting round the runtime hook.** The hook holds Claude Code's
+  agent to the organization's policy on a machine whose owner cooperates. The list
+  (`policy.json`), the record and the `stanchit` on `PATH` are that person's to write, and Claude Code
+  runs a hook as them, so they can approve anything, record nothing, or leave the hook unable to
+  start (which Claude Code lets a call through on, as documented). Only the parts the README says
+  the hook does not cover are outside it otherwise: a server it cannot find in the files
+  `device push` reads, and every client but Claude Code.
 - **A server changing a tool under an approved command.** A client policy names servers by how
   they start and where they are reached; no client compares tool definitions. That is the
   documented limit of `policy export`, and `check` in CI is what reports the change. For a stdio
