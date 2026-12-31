@@ -101,13 +101,17 @@ jobs:
     # A cancelled crawl records nothing: the day is a gap in every server's record, and the commit
     # job never runs. At 60 minutes, 6 of the 13 scheduled runs from 13 to 25 December 2026 were
     # cancelled, and the ones that finished took 57 to 60. The crawl now stops starting servers at
-    # its own deadline (--deadline-minutes, below) and records what it read, so this limit is only
-    # a backstop for a run that hangs: 30 minutes past the deadline, for the servers still being
-    # read, the state written and the artifact uploaded. Minutes on a public repository's hosted
-    # runners cost nothing, and the next scheduled run waits in the concurrency group.
+    # its own deadline (--deadline-minutes, below) and records what it read, and the crawl step has
+    # a limit of its own 15 minutes past that, after which what it had read is recorded without it.
+    # So this limit is only a backstop: the crawl step's, and 15 minutes to restore the state,
+    # record a run that died and upload. Minutes on a public repository's hosted runners cost
+    # nothing, and the next scheduled run waits in the concurrency group.
     timeout-minutes: 150
     permissions:
       contents: read
+    outputs:
+      # `success`, or anything else when the crawl died and was recorded from what it had read.
+      ended: ${{ steps.crawl.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -115,7 +119,9 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          # 24, where the rest of the workflows are on 22: the fetch in Node 22 keeps about 23 KB for
+          # every host it has ever connected to, and this job connects to tens of thousands.
+          node-version: 24
           # Off by name: setup-node turned caching on by itself in v5 and back to npm-only in v6,
           # and this job must not read a cache other runs write.
           package-manager-cache: false
@@ -172,18 +178,34 @@ jobs:
       # Replaying the 23 December run's log, 8 at a time would take about 140 minutes for that and 16
       # about 75; past that, the 50 ms gap between starts sets the pace. Each host still gets one
       # start a second, however many run at once.
+      # A crawl that dies does not end the job: the step after this one records what it had read. On
+      # 29, 30 and 31 December 2026 it ran out of memory with nearly every server read, and each of
+      # those days is missing from every server's record. The commit job fails the run at its end,
+      # once what there is has been saved.
       - name: Crawl
+        id: crawl
+        continue-on-error: true
+        timeout-minutes: 135
         env:
           CRAWL_LIMIT: ${{ inputs.limit }}
-          # The run keeps every server's capture until it ends, then diffs and writes them: about
-          # 50 KB a server measured locally over 1,500, and it died at Node's default heap of about
-          # 4 GB after 34,995 of the whole registry's 76,468 on 26 December 2026 (about 115 KB a
-          # server there, with the corpus, history and records loaded too). A hosted runner for a
-          # public repository has 16 GB; 12 of them leave room for the rest of the job.
+          # Far more than the crawl should need: 1.2 GB at its peak, replaying a run of 80,398 servers
+          # on 1 January 2027, and its last lines print what a run took ("Peak memory"). It used to
+          # hold every server's snapshot until the end, and passed this limit at about 80,000. What
+          # it holds now is the servers being read, 16 at a time and each up to 32 MB as sent. A
+          # hosted runner for a public repository has 16 GB.
           NODE_OPTIONS: --max-old-space-size=12288
         run: |
           state_commit=$(git -C crawl-state rev-parse --verify --quiet HEAD || true)
           pnpm crawl --state "$GITHUB_WORKSPACE/crawl-state" --state-commit "$state_commit" --timeout 20000 --concurrency 16 --deadline-minutes 120 ${CRAWL_LIMIT:+--limit "$CRAWL_LIMIT"}
+
+      # From what the crawl saved beside the state as it went (packages/cli/src/crawl/progress.ts).
+      # The servers it had not got to keep their previous reading. When it died before reading
+      # anything there is nothing to record, and this fails the job.
+      - name: Record what a crawl that died had read
+        if: steps.crawl.outcome != 'success'
+        run: |
+          echo "::warning::the crawl stopped before it ended; recording the servers it had read"
+          pnpm crawl --finish --state "$GITHUB_WORKSPACE/crawl-state"
 
       # The new state, handed to the commit job: the only thing that crosses over. Hidden files
       # (the worktree's .git) are left out by default. Kept a day: the branch is the record, and
@@ -323,3 +345,11 @@ jobs:
           GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_2="http.$GITHUB_SERVER_URL/.extraheader" \
             GIT_CONFIG_VALUE_2="AUTHORIZATION: basic $auth" \
             git push origin HEAD:crawl-state
+
+      # The reading is saved by now either way. Red all the same: a crawl that dies every day and is
+      # recorded short every day should be noticed on the first.
+      - name: The crawl ran to its end
+        if: needs.crawl.outputs.ended != 'success'
+        run: |
+          echo "::error::the crawl stopped before it ended. What it had read is on the crawl-state branch; the servers it had not got to keep their previous reading. See the Crawl step for why it stopped."
+          exit 1
