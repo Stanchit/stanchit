@@ -2315,7 +2315,9 @@ captures every server's capability surface, and diffs it against the previous re
 [.github/workflows/crawl.yml](.github/workflows/crawl.yml) runs it daily and keeps the state on a
 `crawl-state` branch. It needs no consent from anyone, has no self-selection, and reports in
 changes per server-year, withholding the figure entirely until enough observation has
-accumulated to support it. The branch also holds `records.json`, a change record of every server
+accumulated to support it. It saves each server as it reads it, so a run that dies part-way is
+recorded from what it had read (`pnpm crawl --finish`), and the servers it had not got to keep
+their previous reading. The branch also holds `records.json`, a change record of every server
 the crawl has read: each run in which it changed what it declares, by severity and kind, from
 11 November 2026 on. `--include-stdio` additionally runs registry packages inside a
 container with no host mounts, no host environment, no privileges, a read-only root and no

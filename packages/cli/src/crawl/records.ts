@@ -187,17 +187,6 @@ export function eventFrom(at: string, changes: readonly Change[]): RecordEvent {
   return { at, ...counts, kinds: byKey(kinds), members: [...members].sort().slice(0, MAX_EVENT_MEMBERS) };
 }
 
-/** Changes by the server they belong to. */
-export function changesByServer(changes: readonly Change[]): Map<string, Change[]> {
-  const grouped = new Map<string, Change[]>();
-  for (const change of changes) {
-    const list = grouped.get(change.server);
-    if (list) list.push(change);
-    else grouped.set(change.server, [change]);
-  }
-  return grouped;
-}
-
 export function failingOf(streak: FailureStreak | undefined): RecordFailing | null {
   return streak === undefined ? null : { kind: streak.kind, since: streak.firstFailedAt, consecutive: streak.consecutive };
 }
@@ -213,14 +202,12 @@ export function emptyRecords(now: Date): Records {
 
 export interface RecordRunInput {
   history: History;
-  /** This run's changes, as diffed. Only like-for-like comparisons reach here: see run.ts. */
-  changes: readonly Change[];
-  /** The run they belong to. */
-  at: string;
+  /** What each server that changed this run changed, by name. Only like-for-like comparisons reach here: see run.ts. */
+  events: ReadonlyMap<string, RecordEvent>;
   /** What the registry said this run about each server it listed. */
   meta: ReadonlyMap<string, ServerMeta>;
-  /** The corpus lock of each server, for the address of one the registry no longer lists. */
-  locked: (name: string) => LockedSubject | undefined;
+  /** The addresses in each server's corpus lock, for one the registry no longer lists. */
+  lockedRemotes: (name: string) => string[];
   /** The run whose state this run started from, and the commit that held it, when known. */
   started?: { at: string; commit: string };
   now: Date;
@@ -243,16 +230,15 @@ export function recordRun(previous: Records | undefined, input: RecordRunInput):
   const servers: Record<string, ServerRecord> = Object.create(null) as Record<string, ServerRecord>;
   for (const [name, record] of Object.entries(previous?.servers ?? {})) setOwn(servers, name, record);
 
-  const grouped = changesByServer(input.changes);
   for (const [name, observation] of Object.entries(history.servers)) {
     if (!recordableName(name)) continue;
     const prior = own(servers, name);
     const meta = input.meta.get(name);
-    const changes = grouped.get(name);
+    const event = input.events.get(name);
     const events = prior?.events ?? [];
     setOwn(servers, name, {
       namespace: namespaceOf(name),
-      remotes: meta?.remotes ?? prior?.remotes ?? lockedRemotes(input.locked(name)),
+      remotes: meta?.remotes ?? prior?.remotes ?? input.lockedRemotes(name),
       packages: meta?.packages ?? prior?.packages ?? [],
       repository: meta !== undefined ? meta.repository : (prior?.repository ?? null),
       websiteUrl: meta !== undefined ? meta.websiteUrl : (prior?.websiteUrl ?? null),
@@ -261,7 +247,7 @@ export function recordRun(previous: Records | undefined, input: RecordRunInput):
       comparisons: observation.comparisons,
       driftEvents: observation.driftEvents,
       failing: failingOf(own(history.failures, name)),
-      events: changes === undefined ? events : addEvent(events, eventFrom(input.at, changes)),
+      events: event === undefined ? events : addEvent(events, event),
     });
   }
 
