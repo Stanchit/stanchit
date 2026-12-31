@@ -10,6 +10,10 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.39.0] - 2026-12-31
+
 ### Added
 
 - **`stanchit hook claude-code` checks each MCP tool call on a developer's machine.** It is a Claude
@@ -55,7 +59,6 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 - **Every command but `hook` loads a little later.** The entry point dispatches `stanchit hook` before
   loading the rest of the CLI, so the hook starts without evaluating the code of every other command.
   The others start about 6 ms slower for it.
-
 ## [0.38.0] - 2026-12-29
 
 ### Added
