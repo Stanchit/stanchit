@@ -1,21 +1,23 @@
 /** One pass over the corpus: capture every server, compare against the pinned snapshot. */
-import { mkdir } from "node:fs/promises";
+import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { diffLockfiles } from "../diff";
-import type { Change } from "../diff/types";
 import { buildLockedServer } from "../lock/build";
 import type { Lockfile, LockedMcpServer } from "../lock/types";
-import { LOCKFILE_VERSION, mcpServers } from "../lock/types";
+import { LOCKFILE_VERSION } from "../lock/types";
 import { captureSurface } from "../mcp/capture";
 import { isAuthFailure } from "../mcp/types";
 import { own, setOwn } from "../lib/own";
 import { discardFetch, runFetch } from "./sandbox";
 import type { Corpus, CrawlTarget } from "./registry";
 import type { FailureStreak, History, Outcome, RunRecord, ServerObservation } from "./state";
-import { CAPTURE_REVISION, emptyHistory, PRUNE_AFTER_ABSENT_RUNS, readHistory, writeHistory } from "./state";
-import { readCorpus, writeCorpus } from "./corpus";
-import type { Records, ServerMeta } from "./records";
-import { readRecords, recordRun, RECORDS_FILE, writeRecords } from "./records";
+import { CAPTURE_REVISION, PRUNE_AFTER_ABSENT_RUNS, readHistory, sortKeys, writeHistory } from "./state";
+import type { CorpusIndex } from "./corpus";
+import { corpusFile, indexCorpus, readPinned, splitLegacyCorpus } from "./corpus";
+import type { Reading } from "./progress";
+import { adoptSnapshot, discardProgress, progressDir, ProgressError, readProgress, startProgress } from "./progress";
+import type { RecordEvent, Records, ServerMeta } from "./records";
+import { eventFrom, lockedRemotes, readRecords, recordRun, RECORDS_FILE, writeRecords } from "./records";
 
 export interface CrawlOptions {
   stateDir: string;
@@ -46,8 +48,8 @@ export interface CrawlOptions {
 export interface CrawlResult {
   run: RunRecord;
   history: History;
-  /** Every change seen this pass, for the detailed section of the report. */
-  changes: Change[];
+  /** What each server that changed since its previous reading changed, by name. */
+  events: Map<string, RecordEvent>;
   /** Servers this run had a baseline for, read from the state directory before it started. */
   baselines: number;
   /** Corpus files that could not be read, so those servers started over. Should be empty. */
@@ -223,6 +225,35 @@ async function captureCandidates(target: CrawlTarget, timeoutMs: number): Promis
   return { target, failure: "unreachable" };
 }
 
+/** What came of one server, compared with what was pinned for it. Nothing of either snapshot is kept in what this returns. */
+async function readingOf(captured: Captured, at: string, pinned: CorpusIndex["pinned"], history: History, stateDir: string): Promise<Reading> {
+  const { name } = captured.target;
+  if (captured.entry === undefined) return { name, failure: captured.failure ?? "unreachable" };
+
+  const { entry } = captured;
+  const read = { name, protocol: `${entry.protocol.era}/${entry.protocol.version}`, remotes: lockedRemotes(entry) };
+  if (!pinned.has(name)) return { ...read, against: "nothing" };
+  // A baseline the current collector would not have recorded the same way is replaced, not compared.
+  if ((own(history.servers, name)?.revision ?? 1) !== CAPTURE_REVISION) return { ...read, against: "older-collector" };
+
+  const lockOf = (subject: LockedMcpServer): Lockfile => ({ lockfileVersion: LOCKFILE_VERSION, subjects: { [name]: subject } });
+  const changes = diffLockfiles(lockOf(await readPinned(stateDir, name)), lockOf(entry));
+  return { ...read, against: "previous", ...(changes.length > 0 ? { event: eventFrom(at, changes) } : {}) };
+}
+
+function outcomeOf(reading: Reading): Outcome {
+  if ("failure" in reading) return reading.failure;
+  if (reading.against === "nothing") return "baseline";
+  if (reading.against === "older-collector") return "rebaselined";
+  return reading.event === undefined ? "stable" : "drifted";
+}
+
+/**
+ * Reads every server in the corpus, then records the run.
+ *
+ * Nothing about a server is kept in memory past its own reading but a line of it: see progress.ts
+ * for what that costs when it is not so. Until `finishCrawl`, the state directory is as it was.
+ */
 export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
   const { stateDir, corpus } = options;
   const now = options.now ?? new Date();
@@ -235,74 +266,85 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
    * a week while the state could not be saved. A file that cannot be read now costs that one
    * server its baseline, and the count is reported.
    */
-  const stored = await readCorpus(stateDir);
-  const previous: Lockfile = { lockfileVersion: LOCKFILE_VERSION, subjects: stored.subjects };
-  const history = await readHistory(stateDir).catch(() => emptyHistory());
-  // Before the capture, which takes most of an hour: a record that cannot be read stops the run here.
-  const storedRecords = await readRecords(stateDir);
-  const startedFrom = history.runs.at(-1)?.at;
+  const lost = await splitLegacyCorpus(stateDir);
+  const { pinned, unreadable } = await indexCorpus(stateDir);
+  // Before the capture, which takes two hours: a history or a record that cannot be read stops the run here.
+  const history = await readHistory(stateDir);
+  await readRecords(stateDir);
+
+  const progress = await startProgress(stateDir, {
+    version: 1,
+    at,
+    ...(options.stateCommit === undefined ? {} : { stateCommit: options.stateCommit }),
+    stats: corpus.stats,
+    targets: corpus.targets.map(({ name, registry }) => ({ name, ...(registry === undefined ? {} : { registry }) })),
+    pinned: [...pinned],
+    unreadable: [...lost, ...unreadable],
+  });
 
   let done = 0;
   const timeoutMs = options.timeoutMs ?? 20_000;
-  const captured = await mapWithLimit(
-    corpus.targets,
-    options.concurrency ?? 8,
-    options.delayMs ?? 50,
-    options.hostDelayMs ?? 1_000,
-    hostOf,
-    async (target): Promise<Captured> => {
-      const result = await captureAny(target, timeoutMs);
-      const outcome: Outcome = result.failure ?? (own(previous.subjects, target.name) ? "stable" : "baseline");
-      options.onProgress?.(++done, corpus.targets.length, target.name, outcome);
-      return result;
-    },
-    {
-      until: options.deadline,
-      /*
-       * A different point each day, a golden-ratio step round the order, so a run its deadline cuts
-       * short leaves out a different stretch of the corpus each time rather than the same servers.
-       */
-      startAt: (Math.floor(now.getTime() / 86_400_000) * 0.6180339887498949) % 1,
-    },
-  );
-  const notReached = captured.filter((result) => result === undefined).length;
+  try {
+    await mapWithLimit(
+      corpus.targets,
+      options.concurrency ?? 8,
+      options.delayMs ?? 50,
+      options.hostDelayMs ?? 1_000,
+      hostOf,
+      async (target): Promise<void> => {
+        const captured = await captureAny(target, timeoutMs);
+        const reading = await readingOf(captured, at, pinned, history, stateDir);
+        await progress.record(reading, captured.entry);
+        options.onProgress?.(++done, corpus.targets.length, target.name, outcomeOf(reading));
+      },
+      {
+        until: options.deadline,
+        /*
+         * A different point each day, a golden-ratio step round the order, so a run its deadline cuts
+         * short leaves out a different stretch of the corpus each time rather than the same servers.
+         */
+        startAt: (Math.floor(now.getTime() / 86_400_000) * 0.6180339887498949) % 1,
+      },
+    );
+  } finally {
+    progress.close();
+  }
+  return finishCrawl(stateDir, options.now === undefined ? {} : { now: options.now });
+}
+
+/**
+ * Records a run from the progress it left: the snapshots into the corpus, then the change record,
+ * then the history, which is what says the run happened. Every run ends here, and one that died
+ * before it got here is ended by calling this on its own.
+ */
+export async function finishCrawl(stateDir: string, options: { now?: Date } = {}): Promise<CrawlResult> {
+  const progress = await readProgress(stateDir);
+  if (progress === undefined) throw new ProgressError(`no run left anything to finish: ${progressDir(stateDir)} is not there.`);
+  const { plan, readings } = progress;
+  const { at, stats } = plan;
+
+  const history = await readHistory(stateDir);
+  const storedRecords = await readRecords(stateDir);
+  const startedFrom = history.runs.at(-1)?.at;
+  // Applied twice, a run would count every comparison and every change it made twice.
+  if (startedFrom === at) throw new ProgressError(`the run of ${at} is already recorded.`);
 
   /*
-   * Only servers captured on this pass are diffed. A server we could not reach is absent from
-   * the fresh snapshot, and diffing the whole corpus would report it as removed -- drift that
-   * says nothing about the server and everything about the network.
+   * Only servers captured on this pass were compared. A server we could not reach has no new
+   * snapshot, and comparing it with nothing would report it as removed -- drift that says nothing
+   * about the server and everything about the network.
    */
-  const fresh: Record<string, LockedMcpServer> = {};
-  const comparable: Record<string, LockedMcpServer> = {};
-  /** Captured, with a baseline the current collector would not have recorded the same way. */
-  const rebaselined = new Set<string>();
-  for (const result of captured) {
-    if (result?.entry === undefined) continue;
-    // Own members only: a registry can list a server called `constructor` as well as anybody.
-    setOwn(fresh, result.target.name, result.entry);
-    const prior = own(previous.subjects, result.target.name);
-    if (!prior) continue;
-    if ((own(history.servers, result.target.name)?.revision ?? 1) !== CAPTURE_REVISION) rebaselined.add(result.target.name);
-    else setOwn(comparable, result.target.name, prior);
-  }
-
-  const changes = diffLockfiles(
-    { lockfileVersion: LOCKFILE_VERSION, subjects: comparable },
-    { lockfileVersion: LOCKFILE_VERSION, subjects: Object.fromEntries(Object.keys(comparable).map((name) => [name, fresh[name] as LockedMcpServer])) },
-  );
-  const driftedServers = [...new Set(changes.map((change) => change.server))].sort();
-
   const outcomes: Record<Outcome, number> = { baseline: 0, stable: 0, drifted: 0, rebaselined: 0, "auth-required": 0, unreachable: 0 };
   const protocols: Record<string, number> = {};
   const changeKinds: Record<string, number> = {};
-  for (const change of changes) changeKinds[change.kind] = (changeKinds[change.kind] ?? 0) + 1;
+  const events = new Map<string, RecordEvent>();
+  const captured = new Map<string, string[]>();
 
-  for (const result of captured) {
-    // Not started before the deadline: no reading and no failure, so nothing about it changes.
-    if (result === undefined) continue;
-    const name = result.target.name;
-    if (result.failure) {
-      outcomes[result.failure] += 1;
+  // A server the run did not get to has no reading: no snapshot and no failure, so nothing about it changes.
+  for (const reading of readings) {
+    const { name } = reading;
+    outcomes[outcomeOf(reading)] += 1;
+    if ("failure" in reading) {
       /*
        * A streak, not a tally. Without the run of consecutive failures a server that retired
        * months ago is indistinguishable from one that blinked once, and both quietly depress
@@ -310,25 +352,18 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
        */
       const prior = own(history.failures, name);
       const streak: FailureStreak =
-        prior === undefined || prior.kind !== result.failure
-          ? { consecutive: 1, kind: result.failure, firstFailedAt: at, lastFailedAt: at }
+        prior === undefined || prior.kind !== reading.failure
+          ? { consecutive: 1, kind: reading.failure, firstFailedAt: at, lastFailedAt: at }
           : { ...prior, consecutive: prior.consecutive + 1, lastFailedAt: at };
       setOwn(history.failures, name, streak);
       continue;
     }
     delete history.failures[name];
-
-    const entry = result.entry as LockedMcpServer;
-    const revision = `${entry.protocol.era}/${entry.protocol.version}`;
-    protocols[revision] = (protocols[revision] ?? 0) + 1;
-
-    const isBaseline = own(previous.subjects, name) === undefined;
-    const isRebaseline = rebaselined.has(name);
-    const drifted = driftedServers.includes(name);
-    outcomes[isBaseline ? "baseline" : isRebaseline ? "rebaselined" : drifted ? "drifted" : "stable"] += 1;
+    captured.set(name, reading.remotes);
+    setOwn(protocols, reading.protocol, (own(protocols, reading.protocol) ?? 0) + 1);
 
     const observation: ServerObservation = own(history.servers, name) ?? { firstSeenAt: at, lastCheckedAt: at, comparisons: 0, driftEvents: 0 };
-    if (isRebaseline) {
+    if (reading.against === "older-collector") {
       // The window being closed was real observation and still counts; the gap to this reading is not.
       const start = Date.parse(observation.windowStart ?? observation.firstSeenAt);
       const end = Date.parse(observation.lastCheckedAt);
@@ -337,23 +372,28 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
     }
     observation.revision = CAPTURE_REVISION;
     observation.lastCheckedAt = at;
-    observation.protocol = revision;
-    if (!isBaseline && !isRebaseline) observation.comparisons += 1;
-    if (drifted) {
+    observation.protocol = reading.protocol;
+    if (reading.against === "previous") observation.comparisons += 1;
+    if (reading.event !== undefined) {
+      events.set(name, reading.event);
+      for (const [kind, count] of Object.entries(reading.event.kinds)) changeKinds[kind] = (changeKinds[kind] ?? 0) + count;
       observation.driftEvents += 1;
       observation.lastChangedAt = at;
     }
     setOwn(history.servers, name, observation);
   }
 
+  const read = new Set(readings.map((reading) => reading.name));
+  const notReached = plan.targets.filter((target) => !read.has(target.name)).length;
   const run: RunRecord = {
     at,
-    targets: corpus.targets.length,
+    targets: plan.targets.length,
     outcomes,
-    changeKinds,
-    protocols,
-    corpus: corpus.stats,
-    driftedServers,
+    // In the order servers happened to answer until sorted.
+    changeKinds: sortKeys(changeKinds),
+    protocols: sortKeys(protocols),
+    corpus: stats,
+    driftedServers: [...events.keys()].sort(),
     ...(notReached > 0 ? { notReached } : {}),
   };
   history.runs.push(run);
@@ -366,17 +406,15 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
    * not evidence of a delisting -- and on a truncated walk, which is missing targets for reasons
    * that have nothing to do with the registry's contents, nothing is pruned at all.
    */
-  const inCorpus = new Set(corpus.targets.map((target) => target.name));
-  // The crawl pins MCP servers and nothing else; a corpus file holding anything else is not carried.
-  const subjects: Record<string, LockedMcpServer> = { ...Object.fromEntries(mcpServers(previous)), ...fresh };
+  const inCorpus = new Set(plan.targets.map((target) => target.name));
+  const pinned = new Map(plan.pinned);
   const pruned: string[] = [];
-
-  for (const name of Object.keys(subjects)) {
+  for (const name of new Set([...pinned.keys(), ...captured.keys()])) {
     if (inCorpus.has(name)) {
       delete history.absent[name];
       continue;
     }
-    if (corpus.stats.truncated) continue;
+    if (stats.truncated) continue;
 
     const absences = (own(history.absent, name) ?? 0) + 1;
     if (absences < PRUNE_AFTER_ABSENT_RUNS) {
@@ -387,26 +425,28 @@ export async function crawl(options: CrawlOptions): Promise<CrawlResult> {
     // the server existed, and the all-time rate is computed from it.
     delete history.absent[name];
     delete history.failures[name];
-    delete subjects[name];
     pruned.push(name);
   }
 
   const meta = new Map<string, ServerMeta>();
-  for (const target of corpus.targets) if (target.registry !== undefined) meta.set(target.name, target.registry);
+  for (const target of plan.targets) if (target.registry !== undefined) meta.set(target.name, target.registry);
   const records = recordRun(storedRecords, {
     history,
-    changes,
-    at,
+    events,
     meta,
-    // A pruned server's address is read from the snapshot it had before this run dropped it.
-    locked: (name) => own(subjects, name) ?? own(previous.subjects, name),
-    started: options.stateCommit !== undefined && startedFrom !== undefined ? { at: startedFrom, commit: options.stateCommit } : undefined,
+    lockedRemotes: (name) => captured.get(name) ?? pinned.get(name) ?? [],
+    started: plan.stateCommit !== undefined && startedFrom !== undefined ? { at: startedFrom, commit: plan.stateCommit } : undefined,
     now: options.now ?? new Date(),
   });
 
-  await writeCorpus(stateDir, subjects);
-  await writeHistory(stateDir, history);
+  // Each step can be done again: one cut short leaves the progress there, and the run is finished once more.
+  const adopted = new Set([...captured.keys()].map(corpusFile));
+  for (const name of captured.keys()) await adoptSnapshot(stateDir, name);
+  for (const file of plan.unreadable) if (!adopted.has(file)) await rm(join(stateDir, file), { force: true });
+  for (const name of pruned) await rm(join(stateDir, corpusFile(name)), { force: true });
   await writeRecords(join(stateDir, RECORDS_FILE), records);
+  await writeHistory(stateDir, history);
+  await discardProgress(stateDir);
 
-  return { run, history, changes, pruned: pruned.sort(), baselines: Object.keys(stored.subjects).length, unreadable: stored.unreadable, records };
+  return { run, history, events, pruned: pruned.sort(), baselines: pinned.size, unreadable: plan.unreadable, records };
 }

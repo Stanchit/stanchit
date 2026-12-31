@@ -4,11 +4,16 @@
  * Deliberately not a `stanchit` subcommand. The shipped CLI is init / check / review, and this
  * is research infrastructure for answering whether the category is real, not a feature anyone
  * installs.
+ *
+ * `--finish` reads nothing: it records the run whose process died before it could, from what that
+ * run had saved. See ../crawl/progress.ts.
  */
 import { writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { crawl } from "../crawl/run";
+import type { CrawlResult } from "../crawl/run";
+import { crawl, finishCrawl } from "../crawl/run";
+import { ProgressError } from "../crawl/progress";
 import { fetchCorpus } from "../crawl/registry";
 import { renderMarkdown, summarize } from "../crawl/report";
 import { bold, dim, green, red, yellow } from "../lib/ui";
@@ -26,6 +31,7 @@ const { values } = parseArgs({
     report: { type: "string" },
     "state-commit": { type: "string" },
     "deadline-minutes": { type: "string" },
+    finish: { type: "boolean", default: false },
     json: { type: "boolean", default: false },
     quiet: { type: "boolean", default: false },
   },
@@ -47,49 +53,59 @@ if (stateCommit !== undefined && !/^[0-9a-f]{40}$/.test(stateCommit)) {
   process.exit(2);
 }
 
-if (!values.quiet) process.stderr.write(`${dim("fetching the registry (100k+ current entries; this takes a few minutes unless --limit is set)…")}\n`);
-const corpus = await fetchCorpus({
-  limit,
-  onPage: values.quiet
-    ? undefined
-    : ({ pages, entries, targets }) => process.stderr.write(`\r${dim(`  page ${pages} · ${entries} entries scanned · ${targets} target(s)`)}   `),
-  // Always printed, quiet or not: a run that needed retries should say so in its log.
-  onRetry: ({ page, attempt, of, reason }) => process.stderr.write(`\n  page ${page}: ${reason}; asking again (try ${attempt} of ${of})\n`),
-  includeStdio: values["include-stdio"],
-  ...(values["sandbox-image"] === undefined ? {} : { sandbox: { image: values["sandbox-image"] } }),
-});
-if (!values.quiet) {
-  process.stderr.write("\r".padEnd(78) + "\r");
-  if (corpus.stats.truncated) {
-    process.stderr.write(`${yellow("registry paging stopped early; this is a partial corpus, not the whole registry.")}\n`);
+/** Reads the registry and every server in it, and records the run. */
+async function run(): Promise<CrawlResult> {
+  if (!values.quiet) process.stderr.write(`${dim("fetching the registry (100k+ current entries; this takes a few minutes unless --limit is set)…")}\n`);
+  const corpus = await fetchCorpus({
+    limit,
+    onPage: values.quiet
+      ? undefined
+      : ({ pages, entries, targets }) => process.stderr.write(`\r${dim(`  page ${pages} · ${entries} entries scanned · ${targets} target(s)`)}   `),
+    // Always printed, quiet or not: a run that needed retries should say so in its log.
+    onRetry: ({ page, attempt, of, reason }) => process.stderr.write(`\n  page ${page}: ${reason}; asking again (try ${attempt} of ${of})\n`),
+    includeStdio: values["include-stdio"],
+    ...(values["sandbox-image"] === undefined ? {} : { sandbox: { image: values["sandbox-image"] } }),
+  });
+  if (!values.quiet) {
+    process.stderr.write("\r".padEnd(78) + "\r");
+    if (corpus.stats.truncated) {
+      process.stderr.write(`${yellow("registry paging stopped early; this is a partial corpus, not the whole registry.")}\n`);
+    }
+    process.stderr.write(
+      `${dim(
+        `${corpus.targets.length} target(s) from ${corpus.stats.latest} current registry entries ` +
+          `(${corpus.stats.remote} remote, ${corpus.stats.stdioSandboxed} sandboxed stdio, ` +
+          `${corpus.stats.stdioOnly - corpus.stats.stdioSandboxed} stdio skipped)`,
+      )}\n`,
+    );
   }
-  process.stderr.write(
-    `${dim(
-      `${corpus.targets.length} target(s) from ${corpus.stats.latest} current registry entries ` +
-        `(${corpus.stats.remote} remote, ${corpus.stats.stdioSandboxed} sandboxed stdio, ` +
-        `${corpus.stats.stdioOnly - corpus.stats.stdioSandboxed} stdio skipped)`,
-    )}\n`,
-  );
+
+  const MARK = { baseline: dim("·"), stable: green("✓"), drifted: yellow("△"), rebaselined: dim("↺"), "auth-required": dim("🔒"), unreachable: red("✗") } as const;
+
+  const result = await crawl({
+    stateDir,
+    corpus,
+    timeoutMs: Number.parseInt(values.timeout, 10),
+    concurrency: Number.parseInt(values.concurrency, 10),
+    delayMs: Number.parseInt(values.delay, 10),
+    hostDelayMs: Number.parseInt(values["host-delay"], 10),
+    stateCommit,
+    ...(deadlineMinutes === undefined ? {} : { deadline: startedAt + deadlineMinutes * 60_000 }),
+    onProgress: values.quiet
+      ? undefined
+      : (done, total, name, outcome) => {
+          process.stderr.write(`\r${dim(`[${String(done).padStart(4)}/${total}]`)} ${MARK[outcome]} ${name.slice(0, 48).padEnd(48)}`);
+        },
+  });
+  if (!values.quiet) process.stderr.write("\r".padEnd(80) + "\r");
+  return result;
 }
 
-const MARK = { baseline: dim("·"), stable: green("✓"), drifted: yellow("△"), rebaselined: dim("↺"), "auth-required": dim("🔒"), unreachable: red("✗") } as const;
-
-const result = await crawl({
-  stateDir,
-  corpus,
-  timeoutMs: Number.parseInt(values.timeout, 10),
-  concurrency: Number.parseInt(values.concurrency, 10),
-  delayMs: Number.parseInt(values.delay, 10),
-  hostDelayMs: Number.parseInt(values["host-delay"], 10),
-  stateCommit,
-  ...(deadlineMinutes === undefined ? {} : { deadline: startedAt + deadlineMinutes * 60_000 }),
-  onProgress: values.quiet
-    ? undefined
-    : (done, total, name, outcome) => {
-        process.stderr.write(`\r${dim(`[${String(done).padStart(4)}/${total}]`)} ${MARK[outcome]} ${name.slice(0, 48).padEnd(48)}`);
-      },
+const result = await (values.finish ? finishCrawl(stateDir) : run()).catch((error: unknown) => {
+  if (!(error instanceof ProgressError)) throw error;
+  process.stderr.write(`${error.message}\n`);
+  process.exit(2);
 });
-if (!values.quiet) process.stderr.write("\r".padEnd(80) + "\r");
 
 const stats = summarize(result.history);
 
@@ -105,17 +121,19 @@ if (values.json) {
   process.stdout.write(
     [
       "",
-      bold(`Crawled ${result.run.targets} server(s)`),
+      bold(values.finish ? `Recorded the run of ${result.run.at}, which stopped before it ended` : `Crawled ${result.run.targets} server(s)`),
       // A run that started from nothing when it should not have is the failure that hid for a week.
       dim(`  compared against ${result.baselines} pinned server(s) from the previous run`),
       `  ${green(String(outcomes.stable))} unchanged · ${yellow(String(outcomes.drifted))} drifted · ${dim(String(outcomes.baseline))} new baseline` +
         ((outcomes.rebaselined ?? 0) > 0 ? dim(` · ${outcomes.rebaselined} re-baselined after a collector change, not compared`) : ""),
       `  ${dim(`${outcomes["auth-required"]} need credentials · ${outcomes.unreachable} unreachable`)}`,
-      ...(result.run.notReached === undefined ? [] : [yellow(`  ${result.run.notReached} not started before the deadline; they keep their previous reading`)]),
+      ...(result.run.notReached === undefined ? [] : [yellow(`  ${result.run.notReached} not read ${values.finish ? "before it stopped" : "before the deadline"}; they keep their previous reading`)]),
       ...(result.pruned.length > 0
         ? [dim(`  ${result.pruned.length} subject(s) dropped: no longer listed in the registry`), ""]
         : [""]),
-      dim(`Change record: ${Object.keys(result.records.servers).length} server(s), ${new Set(result.changes.map((change) => change.server)).size} with an event this run`),
+      dim(`Change record: ${Object.keys(result.records.servers).length} server(s), ${result.events.size} with an event this run`),
+      // The crawl died of this three days running before anything in its log said how close it was.
+      dim(`Peak memory: ${Math.round(process.resourceUsage().maxRSS / 1024)} MB`),
       "",
       stats.driftPerServerYear === null
         ? dim(

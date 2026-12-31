@@ -78,7 +78,7 @@ describe("a crawl over time", () => {
 
       const first = await crawl({ stateDir: state, corpus: corpusOf([target("alpha", "base")]), now: new Date(T0), timeoutMs: 20_000 });
       expect(first.run.outcomes).toMatchObject({ baseline: 1, stable: 0, drifted: 0 });
-      expect(first.changes).toEqual([]);
+      expect([...first.events]).toEqual([]);
 
       const second = await crawl({ stateDir: state, corpus: corpusOf([target("alpha", "base")]), now: new Date(T0 + 40 * DAY), timeoutMs: 20_000 });
       expect(second.run.outcomes).toMatchObject({ baseline: 0, stable: 1, drifted: 0 });
@@ -105,7 +105,7 @@ describe("a crawl over time", () => {
 
       // A server we could not reach is absent from the fresh snapshot. Diffing the whole corpus
       // would call that `server.removed` -- drift that says nothing about the server.
-      expect(second.changes).toEqual([]);
+      expect([...second.events]).toEqual([]);
       expect(second.run.outcomes.unreachable).toBe(1);
 
       // And its pinned entry survives, so a transient outage does not discard the baseline.
@@ -231,7 +231,7 @@ describe("a baseline captured by an older collector", () => {
       await fromOlderCollector(state, "alpha");
 
       const rebased = await crawl({ stateDir: state, corpus: corpusOf([target("alpha", "base")]), now: new Date(T0 + DAY), timeoutMs: 20_000 });
-      expect(rebased.changes).toEqual([]);
+      expect([...rebased.events]).toEqual([]);
       expect(rebased.run.outcomes).toMatchObject({ rebaselined: 1, drifted: 0, stable: 0 });
       expect(rebased.history.servers["alpha"]).toMatchObject({ revision: CAPTURE_REVISION, comparisons: 0, driftEvents: 0 });
 
@@ -474,11 +474,11 @@ describe("a crawl with a deadline", () => {
 
       expect(cut.run.notReached).toBe(1);
       expect(cut.run.outcomes).toMatchObject({ baseline: 0, stable: 0, drifted: 0, unreachable: 0, "auth-required": 0 });
-      expect(cut.changes).toEqual([]);
+      expect([...cut.events]).toEqual([]);
       expect(cut.history.servers["alpha"]).toEqual(before);
       expect(cut.history.failures["alpha"]).toBeUndefined();
       expect(Object.keys((await readCorpus(state)).subjects)).toEqual(["alpha"]);
-      expect(renderMarkdown(cut.history, summarize(cut.history))).toContain("1 server(s) not started");
+      expect(renderMarkdown(cut.history, summarize(cut.history))).toContain("1 server(s) not read");
     },
     120_000,
   );

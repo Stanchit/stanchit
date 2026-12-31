@@ -352,6 +352,17 @@ describe("the crawl's commit job, which holds the write token", () => {
     expect(commit.indexOf("The artifact holds crawl state and nothing else")).toBeLessThan(commit.indexOf("git add -A"));
   });
 
+  // Three days of readings were lost to a crawl that ran out of memory at its end.
+  it("saves what a crawl that died had read, and then fails the run", () => {
+    const job = jobBlock(crawl, "crawl");
+    expect(job).toMatch(/- name: Crawl\n\s+id: crawl\n\s+continue-on-error: true\n\s+timeout-minutes: \d+\n/);
+    expect(job).toMatch(/- name: Record what a crawl that died had read\n\s+if: steps\.crawl\.outcome != 'success'\n/);
+    expect(job.indexOf("--finish")).toBeLessThan(job.indexOf("actions/upload-artifact@"));
+    expect(job).toContain("ended: ${{ steps.crawl.outcome }}");
+    expect(commit).toMatch(/if: needs\.crawl\.outputs\.ended != 'success'\n\s+run: \|\n\s+echo "::error::[^\n]*\n\s+exit 1\n/);
+    expect(commit.indexOf("needs.crawl.outputs.ended")).toBeGreaterThan(commit.indexOf("git push origin HEAD:crawl-state"));
+  });
+
   it("runs git with hooks and the fsmonitor off", () => {
     expect(commit).toMatch(/GIT_CONFIG_KEY_0: core\.hooksPath\n\s+GIT_CONFIG_VALUE_0: \/dev\/null/);
     expect(commit).toMatch(/GIT_CONFIG_KEY_1: core\.fsmonitor\n\s+GIT_CONFIG_VALUE_1: "false"/);

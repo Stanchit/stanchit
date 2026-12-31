@@ -17,10 +17,11 @@
  */
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, rm } from "node:fs/promises";
-import { join, relative } from "node:path";
-import { LOCKFILE_VERSION } from "../lock/types";
-import type { LockedSubject } from "../lock/types";
+import { dirname, join, relative } from "node:path";
+import { isMcpServer, LOCKFILE_VERSION } from "../lock/types";
+import type { LockedMcpServer, LockedSubject } from "../lock/types";
 import { readLockfile, writeLockfile } from "../lock/io";
+import { lockedRemotes } from "./records";
 
 /** Where the per-server lockfiles live, under the state directory. */
 export const CORPUS_DIR = "corpus";
@@ -65,17 +66,32 @@ export interface CorpusRead {
   legacy: boolean;
 }
 
-/** Every pinned server, from the per-server files and, if it is still there, the old single file. */
+const hasLegacy = (stateDir: string): Promise<boolean> => lstat(join(stateDir, LEGACY_CORPUS_LOCK)).then((stat) => stat.isFile(), () => false);
+
+/** The one server in a corpus file, or an error when the file is not that server's. */
+async function readServerFile(stateDir: string, path: string): Promise<[name: string, subject: LockedSubject]> {
+  const lock = await readLockfile(path);
+  const entries = Object.entries(lock.subjects);
+  if (entries.length !== 1) throw new Error("not a lockfile of one server");
+  const [name, subject] = entries[0]!;
+  // A file whose name does not match where it lives was put there by something else.
+  if (corpusFile(name) !== relative(stateDir, path)) throw new Error("in the wrong place for the server it names");
+  return [name, subject];
+}
+
+/**
+ * Every pinned server, from the per-server files and, if it is still there, the old single file.
+ *
+ * All of them at once, so not for a crawl of the whole registry: see `indexCorpus`.
+ */
 export async function readCorpus(stateDir: string): Promise<CorpusRead> {
   const subjects: Record<string, LockedSubject> = {};
   const unreadable: string[] = [];
 
-  let legacy = false;
-  const legacyPath = join(stateDir, LEGACY_CORPUS_LOCK);
-  if (await lstat(legacyPath).then((stat) => stat.isFile(), () => false)) {
-    legacy = true;
+  const legacy = await hasLegacy(stateDir);
+  if (legacy) {
     try {
-      Object.assign(subjects, (await readLockfile(legacyPath)).subjects);
+      Object.assign(subjects, (await readLockfile(join(stateDir, LEGACY_CORPUS_LOCK))).subjects);
     } catch {
       unreadable.push(LEGACY_CORPUS_LOCK);
     }
@@ -84,18 +100,65 @@ export async function readCorpus(stateDir: string): Promise<CorpusRead> {
   // After the legacy file, so a per-server file -- the newer record -- wins where both exist.
   for (const path of await lockfilesUnder(join(stateDir, CORPUS_DIR))) {
     try {
-      const lock = await readLockfile(path);
-      const entries = Object.entries(lock.subjects);
-      if (entries.length !== 1) throw new Error("not a lockfile of one server");
-      const [name, subject] = entries[0]!;
-      // A file whose name does not match where it lives was put there by something else.
-      if (corpusFile(name) !== relative(stateDir, path)) throw new Error("in the wrong place for the server it names");
+      const [name, subject] = await readServerFile(stateDir, path);
       subjects[name] = subject;
     } catch {
       unreadable.push(relative(stateDir, path));
     }
   }
   return { subjects, unreadable, legacy };
+}
+
+export interface CorpusIndex {
+  /** Every pinned server's name, and the addresses its lock was read at. */
+  pinned: Map<string, string[]>;
+  /** As in `CorpusRead`. */
+  unreadable: string[];
+}
+
+/**
+ * What is pinned, without keeping it. Each file is read and checked, one at a time, and only its
+ * server's name and addresses are held: the snapshots themselves were about 3 GB of heap at 39,496
+ * servers, which is a crawl's memory gone before its first request.
+ */
+export async function indexCorpus(stateDir: string): Promise<CorpusIndex> {
+  const pinned = new Map<string, string[]>();
+  const unreadable: string[] = [];
+  for (const path of await lockfilesUnder(join(stateDir, CORPUS_DIR))) {
+    try {
+      const [name, subject] = await readServerFile(stateDir, path);
+      // The crawl pins MCP servers and nothing else; a corpus file holding anything else is not carried.
+      if (!isMcpServer(subject)) throw new Error("not a lockfile of an MCP server");
+      pinned.set(name, lockedRemotes(subject));
+    } catch {
+      unreadable.push(relative(stateDir, path));
+    }
+  }
+  return { pinned, unreadable };
+}
+
+/** One pinned server's snapshot, for a name `indexCorpus` listed. */
+export async function readPinned(stateDir: string, name: string): Promise<LockedMcpServer> {
+  const [, subject] = await readServerFile(stateDir, join(stateDir, corpusFile(name)));
+  if (!isMcpServer(subject)) throw new Error(`${corpusFile(name)} does not hold an MCP server`);
+  return subject;
+}
+
+/** Writes one server's file. Under `dir`, which is the state directory or a run's progress. */
+export async function writeServerFile(dir: string, name: string, subject: LockedSubject): Promise<void> {
+  const path = join(dir, corpusFile(name));
+  await mkdir(dirname(path), { recursive: true });
+  // No `generatedBy`: it would change every file on every release, and say nothing a run's own
+  // record in history.json does not.
+  await writeLockfile(path, { lockfileVersion: LOCKFILE_VERSION, subjects: { [name]: subject } });
+}
+
+/** Splits the old single file, on a state that still has one, into a file per server. What could not be read. */
+export async function splitLegacyCorpus(stateDir: string): Promise<string[]> {
+  if (!(await hasLegacy(stateDir))) return [];
+  const { subjects, unreadable } = await readCorpus(stateDir);
+  await writeCorpus(stateDir, subjects);
+  return unreadable;
 }
 
 /**
@@ -105,12 +168,8 @@ export async function readCorpus(stateDir: string): Promise<CorpusRead> {
 export async function writeCorpus(stateDir: string, subjects: Record<string, LockedSubject>): Promise<{ written: number; removed: number }> {
   const wanted = new Set<string>();
   for (const [name, subject] of Object.entries(subjects).sort(([a], [b]) => a.localeCompare(b))) {
-    const file = corpusFile(name);
-    wanted.add(file);
-    await mkdir(join(stateDir, file, ".."), { recursive: true });
-    // No `generatedBy`: it would change every file on every release, and say nothing a run's own
-    // record in history.json does not.
-    await writeLockfile(join(stateDir, file), { lockfileVersion: LOCKFILE_VERSION, subjects: { [name]: subject } });
+    wanted.add(corpusFile(name));
+    await writeServerFile(stateDir, name, subject);
   }
 
   let removed = 0;
