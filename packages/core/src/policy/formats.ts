@@ -66,14 +66,45 @@ function refusals(input: PolicyInput, family: PluginFormat): Record<string, fals
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 
 /**
+ * The Claude Code `PreToolUse` hook a managed-settings drop-in can carry: a command Claude Code runs
+ * before every MCP tool call, which denies one the organization's policy does not allow, from a list
+ * kept on the machine (`stanchit hook claude-code`). Nothing of a control plane is in the call's path.
+ */
+export interface ClaudeCodeHook {
+  /** What Claude Code runs, as a shell command. `DEFAULT_HOOK_COMMAND` unless device management installs stanchit elsewhere. */
+  command: string;
+  /** Seconds Claude Code waits for it. `DEFAULT_HOOK_TIMEOUT` when not given. */
+  timeout?: number;
+}
+
+/** Every MCP tool, as Claude Code names one (`mcp__<server>__<tool>`): a matcher with `.` or `*` is an unanchored regular expression. */
+export const HOOK_MATCHER = "mcp__.*";
+/** A global install, pinned by device management: `npx` on every tool call would be too slow. */
+export const DEFAULT_HOOK_COMMAND = "stanchit hook claude-code";
+/** Seconds. The hook decides well within it, and Claude Code lets the call through when a hook times out. */
+export const DEFAULT_HOOK_TIMEOUT = 10;
+
+export interface GenerateOptions {
+  /** Claude Code's file carries this `PreToolUse` hook. Without it, every file is as it was before hooks existed. */
+  hook?: ClaudeCodeHook;
+}
+
+/** Claude Code's `hooks` setting with one `PreToolUse` entry for every MCP tool, as the drop-in carries it. */
+export function claudeCodeHooks(hook: ClaudeCodeHook): Record<string, unknown> {
+  return { PreToolUse: [{ matcher: HOOK_MATCHER, hooks: [{ type: "command", command: hook.command, timeout: hook.timeout ?? DEFAULT_HOOK_TIMEOUT }] }] };
+}
+
+/**
  * Claude Code: a drop-in for `managed-settings.d/`, so an administrator's own managed settings are
  * merged with it rather than replaced. `allowManagedMcpServersOnly` stops user, project and local
  * settings from widening the server list; the denylist merges from every scope regardless.
  * `strictKnownMarketplaces` is the plugin allowlist, by marketplace source; `[]` refuses every
  * marketplace, the official one included. `disableCommandPluginSources` refuses a plugin whose
- * marketplace entry is a command, which runs again every session and cannot be pinned.
+ * marketplace entry is a command, which runs again every session and cannot be pinned. With a
+ * `hook`, `hooks` runs it before every MCP tool call; Claude Code keeps managed hooks whatever the
+ * user, project and local settings say, `disableAllHooks` included, and adds theirs beside it.
  */
-function claudeCode(input: PolicyInput, notes: PolicyNote[]): PolicyFile {
+function claudeCode(input: PolicyInput, notes: PolicyNote[], hook: ClaudeCodeHook | undefined): PolicyFile {
   return {
     client: "claude-code",
     path: "claude-code/managed-settings.d/50-stanchit.json",
@@ -84,6 +115,8 @@ function claudeCode(input: PolicyInput, notes: PolicyNote[]): PolicyFile {
       strictKnownMarketplaces: marketplaces(input, "claude"),
       enabledPlugins: refusals(input, "claude"),
       disableCommandPluginSources: true,
+      // Last, so a file without it is byte for byte the one written before it existed.
+      ...(hook === undefined ? {} : { hooks: claudeCodeHooks(hook) }),
     }),
   };
 }
@@ -310,11 +343,11 @@ function codex(input: PolicyInput, notes: PolicyNote[]): PolicyFile {
 }
 
 /** The files for the given clients, and what each could not name. */
-export function generatePolicies(input: PolicyInput, clients: readonly PolicyClient[]): PolicyOutput {
+export function generatePolicies(input: PolicyInput, clients: readonly PolicyClient[], options: GenerateOptions = {}): PolicyOutput {
   const notes: PolicyNote[] = [];
   const files: PolicyFile[] = [];
   for (const client of clients) {
-    if (client === "claude-code") files.push(claudeCode(input, notes));
+    if (client === "claude-code") files.push(claudeCode(input, notes, options.hook));
     if (client === "copilot") files.push(copilot(input, notes));
     if (client === "cursor") files.push(...cursor(input, notes));
     if (client === "codex") files.push(codex(input, notes));
@@ -571,5 +604,23 @@ export function comparePolicy(client: PolicyClient, expectedContent: string, dep
   if (client === "claude-code" && expected["disableCommandPluginSources"] === true && actual["disableCommandPluginSources"] !== true) {
     drift.problems.push("`disableCommandPluginSources` is not `true`, so a plugin whose marketplace entry is a command, which nothing can pin, still installs");
   }
+  if (client === "claude-code") drift.problems.push(...missingHooks(expected["hooks"], actual["hooks"]));
   return drift;
+}
+
+/**
+ * Each `PreToolUse` command the expected file runs that the deployed one does not, under the same
+ * matcher. Only what the expected file has is looked for, so a file exported without a hook compares
+ * as it did, and a deployed file may run hooks of its own beside it. A different `timeout` is still
+ * the hook.
+ */
+function missingHooks(expected: unknown, deployed: unknown): string[] {
+  const handlers = (hooks: unknown): Array<{ matcher: unknown; type: unknown; command: unknown }> =>
+    listOf(isTable(hooks) ? hooks["PreToolUse"] : undefined).flatMap((group) =>
+      isTable(group) ? listOf(group["hooks"]).flatMap((handler) => (isTable(handler) ? [{ matcher: group["matcher"], type: handler["type"], command: handler["command"] }] : [])) : [],
+    );
+  const have = new Set(handlers(deployed).map((handler) => stableKey(handler)));
+  return handlers(expected)
+    .filter((handler) => !have.has(stableKey(handler)))
+    .map((handler) => `the \`PreToolUse\` hook \`${String(handler.command)}\` for \`${String(handler.matcher)}\` is not set, so MCP tool calls are not checked on the machine`);
 }
