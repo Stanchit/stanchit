@@ -12,6 +12,8 @@ import { randomBytes } from "node:crypto";
 import { lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
+  claudeCodeHooks,
+  type ClaudeCodeHook,
   compareCodexRequirements,
   comparePolicy,
   generatePolicies,
@@ -65,6 +67,8 @@ export interface PolicyOptions {
   timeoutMs?: number;
   /** Allow each stdio server only when started through `stanchit run`. */
   wrap?: Wrapper;
+  /** Claude Code's file runs the runtime hook before every MCP tool call (`--hook`). */
+  hook?: ClaudeCodeHook;
 }
 
 function clientsFrom(value: string | undefined, action: "export" | "check"): PolicyClient[] | string {
@@ -128,7 +132,20 @@ the policy does that. Deploy the lock to \`${wrapper.lock}\` on every machine, b
 
 `;
 
-const README = (digest: string, clients: PolicyClient[], wrapper?: Wrapper) => {
+const HOOKED = (hook: ClaudeCodeHook) => `## The runtime hook (Claude Code)
+
+Claude Code's file also runs \`${hook.command}\` before every MCP tool call (\`hooks.PreToolUse\`,
+matcher \`mcp__.*\`). It denies a call the organization's policy in Stanchit does not allow, from the
+list \`stanchit device push\` keeps on the machine, so deploy the device job beside this file and run
+it hourly. The control plane is never in a call's path: with no list on the machine the hook allows
+every call, and with one older than its limit it does what the Policy page says to do with a call it
+cannot decide. Install stanchit globally on every machine, at a pinned version, so that
+\`${hook.command}\` starts without a download. Claude Code keeps managed hooks whatever a user's
+or a project's settings say.
+
+`;
+
+const README = (digest: string, clients: PolicyClient[], wrapper?: Wrapper, hook?: ClaudeCodeHook) => {
   const sections: Record<PolicyClient, string> = {
     "claude-code": `## Claude Code
 
@@ -211,15 +228,21 @@ Claude Code's, Copilot's and Codex's also every plugin marketplace. ${
 tools it lists that the lock does not approve. A policy names servers by how they start or where
 they are reached, so for a remote server, which nothing filters, \`stanchit check\` in CI is what
 catches a tool changed under the same name.`
-      : `The client enforces it;
+      : hook !== undefined
+        ? `The client enforces it,
+and the runtime hook (below) checks each MCP tool call on the machine against the list kept there.
+A policy names servers by how they start or where they are reached. It cannot see a tool's
+definition, so a server that changes a tool under the same name still starts. \`stanchit check\` in
+CI is what catches that.`
+        : `The client enforces it;
 Stanchit is not involved at runtime. A policy names servers by how they start or where they are
 reached. It cannot see a tool's definition, so a server that changes a tool under the same name
 still starts. \`stanchit check\` in CI is what catches that.`
   }
 
-Check a deployed copy against the lock with \`stanchit policy check --client <client> --deployed <file>\`${wrapper ? ` --wrap --wrap-lock ${wrapper.lock}${wrapper.enforce === true ? " --enforce" : ""}` : ""}.
+Check a deployed copy against the lock with \`stanchit policy check --client <client> --deployed <file>\`${wrapper ? ` --wrap --wrap-lock ${wrapper.lock}${wrapper.enforce === true ? " --enforce" : ""}` : ""}${hook ? " (--hook for Claude Code's)" : ""}.
 
-${wrapper ? WRAPPED(wrapper) : ""}${clients.map((client) => sections[client]).join("\n")}`;
+${wrapper ? WRAPPED(wrapper) : ""}${hook ? HOOKED(hook) : ""}${clients.map((client) => sections[client]).join("\n")}`;
 };
 
 function printNotes(title: string, notes: PolicyNote[]): void {
@@ -276,13 +299,17 @@ async function runExport(options: PolicyOptions): Promise<ExitCode> {
     process.stderr.write(`${red(`--wrap: ${wrapProblem}.`)}\n`);
     return EXIT_INCOMPLETE;
   }
+  if (options.hook !== undefined && !clients.includes("claude-code")) {
+    process.stderr.write(`${red("--hook goes into Claude Code's managed settings, and this export writes none: add --client claude-code, or leave --client out.")}\n`);
+    return EXIT_INCOMPLETE;
+  }
   const unwrapped = policyInputFromLock(lock);
   const input = options.wrap === undefined ? unwrapped : wrapPolicyInput(unwrapped, options.wrap);
   // Read before wrapping: wrapped, every command starts with stanchit's own, which is not the server's.
   // Only for what the policy still allows: wrapping leaves out a plugin's stdio server, which is said once, as left out.
   const allowed = new Set(input.allow.map((entry) => entry.name));
   const floating = floatingServers(lock, unwrapped, options.projectRoot).filter((note) => allowed.has(note.subject));
-  const output = generatePolicies(input, clients);
+  const output = generatePolicies(input, clients, options.hook === undefined ? {} : { hook: options.hook });
   const digest = policyDigest(input);
 
   const outDir = resolve(options.projectRoot, options.out ?? DEFAULT_POLICY_DIR);
@@ -298,7 +325,7 @@ async function runExport(options: PolicyOptions): Promise<ExitCode> {
   const written: string[] = [];
   try {
     // Every path is a fixed one per client (see PolicyFile), so nothing here is named by the lock.
-    for (const file of [...output.files, { client: clients[0]!, path: "README.md", content: README(digest, clients, options.wrap) }]) {
+    for (const file of [...output.files, { client: clients[0]!, path: "README.md", content: README(digest, clients, options.wrap, options.hook) }]) {
       const target = join(outDir, file.path);
       await writeUnlinked(base, target, file.content);
       written.push(target);
@@ -332,6 +359,7 @@ async function runExport(options: PolicyOptions): Promise<ExitCode> {
       notes: output.notes,
       floating: floats,
       ...(options.wrap?.enforce === true ? { refusedAtLaunch } : {}),
+      ...(options.hook === undefined ? {} : { hook: options.hook.command }),
     };
     process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     return failing ? EXIT_DRIFT : EXIT_CLEAN;
@@ -342,6 +370,9 @@ async function runExport(options: PolicyOptions): Promise<ExitCode> {
     process.stdout.write(`${yellow("Nothing is approved, so every file here refuses every MCP server, and every plugin marketplace where the client has a list for them.")}\n`);
   }
   for (const path of written) process.stdout.write(`  ${green("wrote")} ${relative(options.projectRoot, path) || path}\n`);
+  if (options.hook !== undefined) {
+    process.stdout.write(`${dim(`Claude Code's file runs ${visibleControls(options.hook.command)} before every MCP tool call; it decides from the list stanchit device push keeps on each machine.`)}\n`);
+  }
   printNotes("Left out of every policy (fix these to have them allowed):", input.skipped);
   printNotes("Left out of one client's policy:", output.notes.filter((note) => note.partial !== true));
   printNotes("Allowed in only one of a client's files:", output.notes.filter((note) => note.partial === true));
@@ -417,6 +448,10 @@ async function runCheck(options: PolicyOptions): Promise<ExitCode> {
     return EXIT_INCOMPLETE;
   }
   const client = clients[0]!;
+  if (options.hook !== undefined && client !== "claude-code") {
+    process.stderr.write(`${red("--hook is for Claude Code's managed settings: --client claude-code.")}\n`);
+    return EXIT_INCOMPLETE;
+  }
   if (options.deployed === undefined) {
     process.stderr.write(`${red("--deployed <file> is required: the policy file as deployed.")}\n`);
     return EXIT_INCOMPLETE;
@@ -435,7 +470,8 @@ async function runCheck(options: PolicyOptions): Promise<ExitCode> {
   if (options.apiUrl === undefined) {
     const lock = await readLockfile(options.lockPath, { projectRoot: options.projectRoot });
     const input = policyInputFromLock(lock);
-    const generate = (wrapper: Wrapper | undefined) => generatePolicies(wrapper === undefined ? input : wrapPolicyInput(input, wrapper), [client]).files.find((file) => compared(client, file.path))!.content;
+    const generate = (wrapper: Wrapper | undefined) =>
+      generatePolicies(wrapper === undefined ? input : wrapPolicyInput(input, wrapper), [client], options.hook === undefined ? {} : { hook: options.hook }).files.find((file) => compared(client, file.path))!.content;
     expectedContent = generate(options.wrap);
     if (options.wrap?.enforce === true) expectedPlain = generate({ ...options.wrap, enforce: false });
   } else {
@@ -445,6 +481,14 @@ async function runCheck(options: PolicyOptions): Promise<ExitCode> {
       return EXIT_INCOMPLETE;
     }
     expectedContent = fetched.content;
+    // The control plane's file carries no hook of its own; the one asked for is looked for beside what it approves.
+    if (options.hook !== undefined) {
+      try {
+        expectedContent = JSON.stringify({ ...(JSON.parse(expectedContent) as Record<string, unknown>), hooks: claudeCodeHooks(options.hook) });
+      } catch {
+        // Not JSON: compared as sent, which reports it.
+      }
+    }
   }
   let deployed: string;
   try {
