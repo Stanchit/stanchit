@@ -29,6 +29,8 @@ export {
   stripIgnoredMeta,
 } from "./lock/normalize";
 export { countRedacted, isCredentialName, REDACTED, redactArgs, redactCommand, redactCwd, redactIssuerFormats, redactPath } from "./lock/credentials";
+export { serverIdentity, stripVersion } from "./lock/identity";
+export type { ServerIdentity } from "./lock/identity";
 export { diffLockfiles } from "./diff/index";
 export { classifySchemaChange } from "./diff/schema";
 export { CHANGE_KINDS, SEVERITY, SEVERITY_RANK, isPluginChange, sortChanges, serversThatShippedNothing, type Change, type ChangeKind, type Severity } from "./diff/types";
