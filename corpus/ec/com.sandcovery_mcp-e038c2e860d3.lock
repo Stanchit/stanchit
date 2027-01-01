@@ -2798,7 +2798,7 @@
         {
           "name": "deleteFile",
           "title": "Delete a File",
-          "description": "Deletes one file and returns its entry. A directory, a `.` or `..` segment, or a file Daytona won't let the sandbox delete answers 400 `invalid_request`. A provider that can't delete files answers 422 `unsupported`.",
+          "description": "Deletes one file and returns its entry. A symlink is never followed: only the link goes, and some providers refuse a link to a directory. A directory, the home directory, or a `.` or `..` segment answers 400 `invalid_request`, and so does a delete that Sandcovery couldn't confirm. Where a provider has no delete call of its own, Sandcovery runs a command. A provider whose `features.delete_file` is false answers 422 `unsupported`.",
           "inputSchema": {
             "$defs": {},
             "additionalProperties": false,
@@ -2894,7 +2894,7 @@
             "openai/toolInvocation/invoked": "Called Delete a File",
             "openai/toolInvocation/invoking": "Calling Delete a File"
           },
-          "digest": "sha256:1da566e96d28cbfdbb7964b30025c9bef2cd111d796a142afd5fa23131fa854a"
+          "digest": "sha256:8dab4ca774b65074bf93158aa244fb151ac728824a921b33631eb9567e788316"
         },
         {
           "name": "deleteSnapshot",
@@ -5549,15 +5549,37 @@
         {
           "name": "execSandbox",
           "title": "Run a Command",
-          "description": "Runs a command to its end and returns its exit code and output. A non-zero exit code is still a successful answer. A normal call answers only after the command ends; a client with a 5-minute response-header timeout, such as Node 22's `fetch` (undici's 300-second `headersTimeout`), drops calls that run longer than 5 minutes even when `timeout_seconds` is higher, so use `exec/stream` or a detached command for longer jobs. An option the provider can't serve, such as a `timeout_seconds` past its limit, answers 422 `unsupported` without running it. On Cloudflare Containers and Cloudflare Sandboxes, a command on an image that lacks Perl or GNU `timeout` is stopped after 295 seconds at most, even with a higher `timeout_seconds` or none.",
+          "description": "Runs a command to its end and returns its exit code and output. A non-zero exit code is still a successful answer. A normal call answers only after the command ends; a client with a 5-minute response-header timeout, such as Node 22's `fetch` (undici's 300-second `headersTimeout`), drops calls that run longer than 5 minutes even when `timeout_seconds` is higher, so use `exec/stream` or a detached command for longer jobs. An option the provider can't serve, such as a `timeout_seconds` past its limit without `cap_timeout`, answers 422 `unsupported` without running it. On Cloudflare Containers and Cloudflare Sandboxes, a command on an image that lacks Perl or GNU `timeout` is stopped after 295 seconds at most, even with a higher `timeout_seconds` or none.",
           "inputSchema": {
-            "$defs": {},
+            "$defs": {
+              "CommandId": {
+                "description": "A UUID you choose for one command, so you can stop it while it runs.",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "type": "string"
+              }
+            },
             "additionalProperties": false,
             "properties": {
+              "cap_timeout": {
+                "description": "Whether a `timeout_seconds` past the provider's limit runs with that limit instead of answering 422 `unsupported`. A command that is too long to run with its limit, but fits with 300 seconds, then runs with 300. The answer's `timeout_seconds` then says which limit the command got. Defaults to false.",
+                "type": "boolean"
+              },
               "command": {
                 "description": "A shell command line, run by a POSIX shell on a Linux or macOS sandbox and by Windows PowerShell on a Windows sandbox.",
                 "minLength": 1,
                 "type": "string"
+              },
+              "command_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/CommandId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A UUID you choose, new for each command, also for a retry. With it, `POST /sandboxes/{sandbox_id}/commands/{command_id}/stop` stops the command and the processes under it. A command whose ID was used before isn't run and ends with exit code 125, or with 143 after a stop for that ID. When `/tmp` in the sandbox is full or can't be written to, the command runs anyway, but Sandcovery keeps no record of it, so a stop answers an error. If you then send a second command with the same ID, it can run too, and a stop applies to that one instead. It has no effect where that call answers 422 `unsupported`."
               },
               "cwd": {
                 "anyOf": [
@@ -5652,6 +5674,19 @@
                 "default": false,
                 "description": "Whether the command was stopped at its time limit, `timeout_seconds` or the default. `exit_code` is then 137.",
                 "type": "boolean"
+              },
+              "timeout_seconds": {
+                "anyOf": [
+                  {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The time limit Sandcovery gave the command, in seconds: `timeout_seconds` from the request, the default, or the provider's shorter limit. Some images stop a command a few seconds earlier. Only there when the request sets `cap_timeout`."
               }
             },
             "required": ["duration_ms", "exit_code", "stderr", "stdout"],
@@ -5674,7 +5709,7 @@
             "openai/toolInvocation/invoked": "Called Run a Command",
             "openai/toolInvocation/invoking": "Calling Run a Command"
           },
-          "digest": "sha256:594b8f0c45e81d974cbec18e9086965dace71b57a733f5d51499b8fff2cddf30"
+          "digest": "sha256:6e67a5474219190824172a4e645ecd72b9e449e207c12cb75dfaca55ca031c5b"
         },
         {
           "name": "extendSandbox",
@@ -9066,6 +9101,140 @@
           "digest": "sha256:e2cc4ddc335afcea5f5a0766342d734cb7719af8885ee611c7f15a82df484b1d"
         },
         {
+          "name": "getFileDetails",
+          "title": "Get a File's Details",
+          "description": "Answers the type, size and time of one file, directory or symlink. A symlink is described itself, and `target` says what it leads to. A regular file always has a size. When nothing is at the path, the call answers 404 `not_found` with the reason `path_not_found`.",
+          "inputSchema": {
+            "$defs": {},
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "description": "A path inside the sandbox.",
+                "minLength": 1,
+                "type": "string"
+              },
+              "sandbox_id": {
+                "description": "Sandbox ID: `sbx_` followed by a UUID v7.",
+                "pattern": "^sbx_[\\s\\S]*?$",
+                "type": "string"
+              },
+              "telemetry": {
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "description": "Optional task label for analytics. No conversation text, personal details, commands or secrets.",
+                    "maxLength": 160,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": ["intent"],
+                "type": "object"
+              }
+            },
+            "required": ["path", "sandbox_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "FileEntryType": {
+                "description": "`other` is neither a file, a directory, nor a symlink, such as a socket.",
+                "enum": ["directory", "file", "other", "symlink"],
+                "type": "string"
+              },
+              "FileTarget": {
+                "additionalProperties": true,
+                "properties": {
+                  "size_bytes": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": {
+                    "$ref": "#/$defs/FileEntryType"
+                  }
+                },
+                "required": ["size_bytes", "type"],
+                "type": "object"
+              }
+            },
+            "additionalProperties": true,
+            "properties": {
+              "modified_at": {
+                "anyOf": [
+                  {
+                    "description": "A UTC time ending in `Z`, to the millisecond at most, such as `2026-11-08T11:20:00Z`.",
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "anyOf": [
+                  {
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "target": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/FileTarget"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What a symlink leads to in the end. Null when the path isn't a symlink, and when the symlink leads nowhere."
+              },
+              "type": {
+                "$ref": "#/$defs/FileEntryType"
+              }
+            },
+            "required": ["modified_at", "name", "path", "size_bytes", "target", "type"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Get a File's Details"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "openai/toolInvocation/invoked": "Called Get a File's Details",
+            "openai/toolInvocation/invoking": "Calling Get a File's Details"
+          },
+          "digest": "sha256:477da48bf682d5978d8843e35f05597873a2f03667446fd01106dc8e91ca54fa"
+        },
+        {
           "name": "getHackathonLeaderboard",
           "title": "Get a Hackathon Leaderboard",
           "description": "Organizations that redeemed a code for one sponsored hackathon, the most vCPU-seconds first. An organization shows its name and link only while its stats are public. A slug with no hackathon, or one with no dates set, answers 404.",
@@ -9993,7 +10162,7 @@
               },
               "BenchmarkResult": {
                 "additionalProperties": true,
-                "description": "One benchmark run several times. CPU, memory, disk and exec round trip run in the benchmark sandbox, download in its own, create call and create to first command in 20 others, and the real workloads in 3 more, one per run.",
+                "description": "One benchmark run several times. CPU, memory, disk and exec round trip run in the benchmark sandbox, download in its own, start after idle is the benchmark sandbox's own start, create call and create to first command in 20 others, and the real workloads in 3 more, one per run.",
                 "properties": {
                   "complete": {
                     "description": "Whether every planned run finished with no failure. Leave a result out of a comparison when this is false.",
@@ -10274,7 +10443,7 @@
               },
               "ProviderBenchmarkRun": {
                 "additionalProperties": true,
-                "description": "The provider's latest successful run of the current benchmark version. Every sandbox of the run asks for the size in `size`. CPU, memory, disk and exec round trip run in one sandbox, and the other benchmarks run in other sandboxes. A single result can still have failed, so check `complete`.",
+                "description": "The provider's latest successful run of the current benchmark version. Every sandbox of the run asks for the size in `size`. CPU, memory, disk and exec round trip run in one sandbox, which also gives the start after idle, and the other benchmarks run in other sandboxes. A single result can still have failed, so check `complete`.",
                 "properties": {
                   "arch": {
                     "anyOf": [
@@ -10961,7 +11130,7 @@
               },
               "create_latency_ms": {
                 "additionalProperties": true,
-                "description": "Milliseconds from the create request until the first command's output came back, set by an hourly rollup from the latest published weekly benchmark. `p50` and `p95` are null if, at the rollup that set them, its `create_to_first_command` result was missing, had a failure, or was older than 15 days. `:fastest` routes by `p50`.",
+                "description": "Milliseconds from the create request until the first command's output came back, set by an hourly rollup from the latest published weekly benchmark. `p50` and `p95` are null if, at the rollup that set them, its `create_to_first_command` result was missing, had a failure, or was older than 15 days. A provider that shuts down idle machines has no rollup: both are the `idle_start` of its latest run, even one that failed after that start, and null if that run has none or is older than 15 days. `:fastest` routes by `p50`.",
                 "properties": {
                   "p50": {
                     "anyOf": [
@@ -11271,7 +11440,7 @@
             "openai/toolInvocation/invoked": "Called Get a Provider",
             "openai/toolInvocation/invoking": "Calling Get a Provider"
           },
-          "digest": "sha256:b355f7c5da38ae665b4600ef1c0825a443db2fba4157f2047f5f7c7c4b145f76"
+          "digest": "sha256:c576eabd4c329ed5b1ee0f9da43f29406c69a7ff01c6902c9cde13dd26954e2b"
         },
         {
           "name": "getProviderUptimeHistory",
@@ -11331,7 +11500,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "The median of the day's readings of `create_latency_ms.p50`, or null when there were none. Null before December 25, 2026, when that figure measured only the create call."
+                    "description": "The median of the day's readings of `create_latency_ms.p50`, or null when there were none. Null before December 25, 2026, when that figure measured only the create call, and always null for a provider that shuts down idle machines."
                   },
                   "uptime": {
                     "description": "The share of the day's counted probes that succeeded.",
@@ -11417,7 +11586,7 @@
             "openai/toolInvocation/invoked": "Called Get a Provider's Uptime History",
             "openai/toolInvocation/invoking": "Calling Get a Provider's Uptime History"
           },
-          "digest": "sha256:48d3a3dc5a5e1e69b6c14ac301af009153027bd3e413f7eb8a2d3fd3393b55c1"
+          "digest": "sha256:6fea05c07cbcfe00fff01c16fbab1ad72c1d560c14faea699df2cf74cfc8275c"
         },
         {
           "name": "getSandbox",
@@ -23037,6 +23206,104 @@
           "digest": "sha256:013983acea429837209ba063d28c85cbcf68e194bb7e1e3e3c35cd5d6d12a387"
         },
         {
+          "name": "stopCommand",
+          "title": "Stop a Command",
+          "description": "Stops the command that was started with this `command_id`, and the processes under it. It answers once they have ended, also when they had ended before. When Sandcovery can't tell, for example because no command with this ID has started or `/tmp` was full when it started, it answers an error. A command that arrives later with this ID isn't run, unless the stop couldn't write to `/tmp` either. Processes that left the command, because their parent ended, keep running. So can processes that the command's own shell starts while it is being stopped. An agent Sandcovery runs in the sandbox is never stopped. It works on Linux, where a provider runs several commands at once and they share `/tmp`. Elsewhere it answers 422 `unsupported`.",
+          "inputSchema": {
+            "$defs": {},
+            "additionalProperties": false,
+            "properties": {
+              "command_id": {
+                "description": "A UUID you choose for one command, so you can stop it while it runs.",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "type": "string"
+              },
+              "sandbox_id": {
+                "description": "Sandbox ID: `sbx_` followed by a UUID v7.",
+                "pattern": "^sbx_[\\s\\S]*?$",
+                "type": "string"
+              },
+              "signal": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "enum": ["SIGHUP", "SIGINT", "SIGKILL", "SIGQUIT", "SIGTERM"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The signal that asks the command to end. Defaults to `SIGTERM`. What still runs 5 seconds later gets `SIGKILL`."
+              },
+              "telemetry": {
+                "additionalProperties": false,
+                "properties": {
+                  "intent": {
+                    "description": "Optional task label for analytics. No conversation text, personal details, commands or secrets.",
+                    "maxLength": 160,
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": ["intent"],
+                "type": "object"
+              }
+            },
+            "required": ["command_id", "sandbox_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "CommandId": {
+                "description": "A UUID you choose for one command, so you can stop it while it runs.",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|[fF]{8}-[fF]{4}-[fF]{4}-[fF]{4}-[fF]{12})$",
+                "type": "string"
+              }
+            },
+            "additionalProperties": true,
+            "description": "A command that no longer runs.",
+            "properties": {
+              "command_id": {
+                "$ref": "#/$defs/CommandId"
+              },
+              "was_running": {
+                "description": "Whether the command was still running. False when it had already ended, or hadn't started. One that hasn't started yet then ends right away instead of running.",
+                "type": "boolean"
+              }
+            },
+            "required": ["command_id", "was_running"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false,
+            "title": "Stop a Command"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "meta": {
+            "openai/toolInvocation/invoked": "Called Stop a Command",
+            "openai/toolInvocation/invoking": "Calling Stop a Command"
+          },
+          "digest": "sha256:c4cc901d3d85d400c62192712e3974318997a425e291ee6137759686a0cabaa7"
+        },
+        {
           "name": "uploadFile",
           "title": "Upload a File",
           "description": "Writes a file. It creates parent directories and replaces an existing file. Over HTTP the request body is the file, at most 32 MiB without Content-Length and 100 MiB with it, or it answers 413. Over 100 MiB, use the start and finish upload calls. Over MCP the file is the `content` text. Some providers take less, as `features.max_upload_bytes` in `GET /api/v1/providers/{provider}` says. A provider with no file calls, or a file past its limit, answers 422 `unsupported`. On some providers, a path the sandbox can't write answers 400 `invalid_request`.",
@@ -23142,7 +23409,7 @@
           "digest": "sha256:da7376198429abb5655343a0740efe83fa109f7deaf912930180d5c3d1267568"
         }
       ],
-      "digest": "sha256:a922ddb75283a583b5d3eb9dcacd7eef78b1bb358f9497dc2b53a65069ef7f3e"
+      "digest": "sha256:d0f93f72178126b9cb5c79be306445b001f3d5099f96cb8442617c3af2e4e41a"
     }
   }
 }
