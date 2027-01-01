@@ -17,15 +17,90 @@
       },
       "serverInfo": {
         "name": "ai-media",
-        "version": "1.11.0"
+        "version": "1.13.0"
       },
       "capabilities": {
         "tools": {
           "listChanged": true
         }
       },
-      "instructions": "AI 图片和视频生成按积分收费。查模型时不带 Key 显示公开价，带 Key 显示账号价。其他工具需要 Key。\n先用 list_image_models / list_video_models 查参数和价格（完整价格表用 get_model），用 quote_generation 免费试算。用户明确要求出图、改图或做视频时，告知模型、参数、数量和预计总积分后直接提交，指定批量也无需再次询问。用户只询价或要求等回复时，报价后暂停。用 create_image_generation 或 create_video_generation 下单。用 get_generation 查结果，传 wait_seconds=20 等待，没结束再调，不传则每 10 秒查一次。\n批量提交前，带 Key 查模型或调用 get_balance，读取 data.concurrency_limits。create_requests 限制同时受理的下单请求数，勿按 QPS 解读。收到 gen_* 即可提交下一单，无需等生成完成。下单排队最多等 create_queue_wait_seconds 秒，超时返回 429 account_busy。image_running 限制同时运行的图片任务数（默认 50，含提交、生成和交付，满额排队，null 表示不设此限）。max_active_generations 限制接口提交的图片和视频未完成任务总数（默认 1000，含排队）。试算并发由 quote_requests 单独限制，超额可立即返回 429 account_busy。\n每个新任务用新的 idempotency_key。超时或网络出错用原键和相同参数重试，避免重复扣费。\nerror.retryable 为 true 时按 retry_after_seconds 等待后原样重试，否则按 message 和 action 处理。invalid_api_key 请用户检查 Key。insufficient_credits 告知差额并请用户充值。\n完整接入说明：https://vi.91jiguang.com/api/v1/agent-guide.md",
+      "instructions": "AI 图片和视频生成按积分收费。查模型时不带 Key 显示公开价，带 Key 显示账号价。其他工具需要 Key。\n先用 list_image_models / list_video_models 查参数和价格（完整价格表用 get_model），用 quote_generation 免费试算。用户明确要求出图、改图或做视频时，告知模型、参数、数量和预计总积分后直接提交，指定批量也无需再次询问。用户只询价或要求等回复时，报价后暂停。用 create_image_generation 或 create_video_generation 下单。用 get_generation 查结果，传 wait_seconds=20 等待，没结束再调，不传则每 10 秒查一次。\n批量提交前，带 Key 查模型或调用 get_balance，读取 data.concurrency_limits。create_requests 限制同时受理的下单请求数，勿按 QPS 解读。收到 gen_* 即可提交下一单，无需等生成完成。下单排队最多等 create_queue_wait_seconds 秒，超时返回 429 account_busy。image_running 限制同时运行的图片任务数（默认 50，含提交、生成和交付，满额排队，null 表示不设此限）。max_active_generations 限制接口提交的图片和视频未完成任务总数（默认 1000，含排队）。试算并发由 quote_requests 单独限制，超额可立即返回 429 account_busy。批量先试算一单再估总价：credits 只代表这一单，预计积分 =（单数 − free_remaining，不小于 0）× list_credits，free_remaining 是同样参数的单现在还能免费几单。把预计要扣的积分如实告知用户。\n每个新任务用新的 idempotency_key。超时或网络出错用原键和相同参数重试，避免重复扣费。\nerror.retryable 为 true 时按 retry_after_seconds 等待后原样重试，否则按 message 和 action 处理。invalid_api_key 请用户检查 Key。insufficient_credits 告知差额并请用户充值。\n完整接入说明：https://vi.91jiguang.com/api/v1/agent-guide.md",
       "tools": [
+        {
+          "name": "chat_with_model",
+          "description": "请另一个大模型回答一次。适合：用户点名要用某个模型、让别的模型看图、写一版文案或提示词、换个思路做对比。你自己能答的不必调用，会多花用户的积分。按 token 收费（单价见 list_chat_models），没答上来自动退回，返回里的 credits 是这次实际收的积分。最多等 20 秒：写完了直接返回 output_text；没写完时 status 是 processing，用返回的 rep_* 调 get_chat_reply 接着查，不要重新提问。idempotency_key：每个新问题用新的；超时或网络出错重试同一个问题时用原来的键和完全相同的参数，不会重复扣分。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "idempotency_key": {
+                "description": "幂等键：8–128 位可见 ASCII 字符，例如一个 UUID。每个新任务生成一个新键；同一个任务因超时、网络出错重试时用原来的键和完全相同的参数，不会重复创建、重复扣分",
+                "pattern": "^[\\x21-\\x7e]{8,128}$",
+                "type": "string"
+              },
+              "images": {
+                "description": "要给模型看的图片，最多 8 张：公网 https 链接，或当前账号的 asset ID（本地图片先用 prepare_image_upload 上传）。模型的 capabilities.vision 要为 true",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 8,
+                "type": "array"
+              },
+              "max_tokens": {
+                "description": "最多写多少 token，思考也算在里面；不传用模型上限。会思考的模型别低于 4096，不然可能只够思考",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "message": {
+                "description": "要说的话，必填。对方看不到你和用户的对话，把背景、素材和要求都写进来",
+                "minLength": 1,
+                "type": "string"
+              },
+              "model": {
+                "description": "对话模型 ID：list_chat_models 返回的 id，原样填；不传用默认模型。图片、视频生成模型不能填在这里",
+                "maxLength": 100,
+                "minLength": 1,
+                "type": "string"
+              },
+              "previous_reply_id": {
+                "description": "接着上一条聊：传上一次返回的 rep_*，24 小时内有效；不传就是新的一段",
+                "pattern": "^rep_[A-Za-z0-9_-]{16}$",
+                "type": "string"
+              },
+              "reasoning_effort": {
+                "description": "思考强度：越高想得越深、越慢、越花积分。模型的 capabilities.reasoning_efforts 里有才有用；不传用默认",
+                "enum": ["low", "medium", "high"],
+                "type": "string"
+              },
+              "system": {
+                "description": "可选：给模型定身份、语气和输出格式，例如「你是资深电商文案，只输出 5 条标题」",
+                "minLength": 1,
+                "type": "string"
+              },
+              "temperature": {
+                "description": "0–2：越低越稳，越高越发散；不传用模型默认。Claude、GPT 会忽略它",
+                "maximum": 2,
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": ["idempotency_key", "message"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:26f1177973b82b384c0ded7f19cb9cca2cc3bc7200377066d1cd310c6c6d906f"
+        },
         {
           "name": "clear_unused_assets",
           "description": "一次清掉所有上传后还没用过的素材。会删掉刚上传、正准备提交的，先向用户确认再传 confirmed=true。",
@@ -303,8 +378,75 @@
           "digest": "sha256:5acd33c9ed04a4274c3ddb2c5457f64c69e562465810ed1d0cc072947e113c0c"
         },
         {
+          "name": "create_speech",
+          "description": "生成一段配音。选音色念按 text 的字数扣积分，描述生成按 max_seconds 扣；失败自动退回，扣了多少以返回的 credits 为准。单价看 GET /voices?supports_speech=true（MCP 用 list_voices 传 supports_speech=true）返回的 speech_pricing：选音色念 = 字数 × read.credits_per_100_chars ÷ 100，低于 read.min_credits 按 min_credits 收，标点算字数，[停顿] 这类标记不算；描述生成 = max_seconds ÷ 60 × design.credits_per_minute，成品没到这么长也按 max_seconds 收。都是不足 0.01 的进上去。用户明确要配音时，先按 speech_pricing 算出预计积分告诉用户，然后直接提交，无需再次询问；描述生成也要先查一次。available 为 false 的用法现在没开放，不要提交。两种用法：1. 选音色念：传 voice 和 text，用这个音色把 text 原样念出来，可以再传 emotion（语气）、speed（语速）。先用 list_voices 传 supports_speech=true 找能念的音色，把 preview_url 给用户试听，选好再提交。2. 描述生成：不传 voice，在 text 里写清谁在说、什么语气、有什么环境声，要说的话写在引号里，例如「年轻女声，语气兴奋、语速偏快，背景是热闹的夜市，远处有叫卖声。她说：“姐妹们快来看，这条裙子上身真的显瘦！”」，用 max_seconds 定最长多少秒。要像某段声音，就把它放进 references。返回 speech_* 只代表已受理，用 get_speech 传 wait_seconds=20 查结果，没结束就再调一次，不要重新提交。idempotency_key：每段新的声音生成一个新的；超时或网络出错重试时用原来的键和完全相同的参数，不会重复扣积分。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "emotion": {
+                "description": "整段的语气，只在传了 voice 时用，不传就按文案自然地念：happy 开心、excited 兴奋、confident 自信、calm 平静、soft 轻柔、whispering 悄悄话、hurried 急促、surprised 惊讶、curious 好奇、empathetic 体贴、sad 难过、angry 生气",
+                "enum": ["happy", "excited", "confident", "calm", "soft", "whispering", "hurried", "surprised", "curious", "empathetic", "sad", "angry"],
+                "type": "string"
+              },
+              "idempotency_key": {
+                "description": "幂等键：8–128 位可见 ASCII 字符，例如一个 UUID。每个新任务生成一个新键；同一个任务因超时、网络出错重试时用原来的键和完全相同的参数，不会重复创建、重复扣分",
+                "pattern": "^[\\x21-\\x7e]{8,128}$",
+                "type": "string"
+              },
+              "max_seconds": {
+                "description": "只在描述生成时用：成品最长多少秒，30–360 的整数，积分按它收。用户要多长就填多少，text 里写了更长的时间也以它为准；填短了台词会说不完，超出的会截掉，差太多会退回不做。中文按一秒四个半字、英文按一秒 12 个字母估。不传就这样估一遍，从 30、60、120、180、360 里挑装得下的最短一档；要先告诉用户多少积分，就自己填好再算",
+                "maximum": 360,
+                "minimum": 30,
+                "type": "integer"
+              },
+              "references": {
+                "description": "参考声音，只在描述生成时用，最多 3 段：填 list_voices 的 voice_*、prepare_audio_upload 上传后的 asset_*，或以前 get_speech 返回的 audio.url。只收 MP3 和 WAV，每段 2–30 秒、最多 15MB，text 里用 @音频1、@音频2 指明谁用哪段声音。只能用本人的，或者声音主人已经同意的声音",
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              "speed": {
+                "description": "语速，只在传了 voice 时用，0.7–1.5，默认 1",
+                "maximum": 1.5,
+                "minimum": 0.7,
+                "type": "number"
+              },
+              "text": {
+                "description": "选音色念：要念的文案，中间可以插 [停顿]、[长停顿]、[强调]、[笑一下]、[叹气]、[小声说]（最多 50 个），只管它后面那一小段，不会念出来。描述生成：写清谁在说、什么语气、有什么环境声，要说的话写在引号里。最多 2000 个字符",
+                "maxLength": 2000,
+                "minLength": 1,
+                "type": "string"
+              },
+              "voice": {
+                "description": "用哪个音色念（voice_ 开头）：先用 list_voices 传 supports_speech=true 挑。不传就是描述生成",
+                "pattern": "^voice_[A-Za-z0-9_-]{12,32}$",
+                "type": "string"
+              }
+            },
+            "required": ["idempotency_key", "text"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:8db267358a61a8fce7db8b63e3a02e471c4fdb549f652f18c6bfd7af05262962"
+        },
+        {
           "name": "create_video_generation",
-          "description": "按用户要求生成视频，按积分收费。用 list_video_models 选模型（完整价格表、参数组合见 get_model），用 quote_generation 试算。告知模型、时长、数量和预计积分后直接提交，无需再次询问。参考图支持 HTTP(S) URL（包括已有出图结果）或 asset ID；参考视频只支持当前账号已上传的视频 asset ID，video_durations 与 videos 一一对应。参考音频（指定配音、音色或背景声）放 input.audios：只有模型的 input.audios 存在时才能用，先用 prepare_audio_upload 上传，填返回的 asset ID。idempotency_key：每个新任务生成一个新的；超时重试同一个任务时用原来的键和完全相同的参数。返回 gen_* 后用 get_generation 查询，不重复创建。create_requests 限制同时受理的下单请求数，勿按 QPS 解读。收到 gen_* 即可提交下一单，无需等生成完成。下单排队最多等 create_queue_wait_seconds 秒，超时返回 429 account_busy。",
+          "description": "按用户要求生成视频，按积分收费。用 list_video_models 选模型（完整价格表、参数组合见 get_model），用 quote_generation 试算。告知模型、时长、数量和预计积分后直接提交，无需再次询问。参考图支持 HTTP(S) URL（包括已有出图结果）或 asset ID；参考视频只支持当前账号已上传的视频 asset ID，video_durations 与 videos 一一对应。参考音频（指定配音、音色或背景声）放 input.audios：只有模型的 input.audios 存在时才能用，先用 prepare_audio_upload 上传，填返回的 asset ID。idempotency_key：每个新任务生成一个新的；超时重试同一个任务时用原来的键和完全相同的参数。返回 gen_* 后用 get_generation 查询，不重复创建。create_requests 限制同时受理的下单请求数，勿按 QPS 解读。收到 gen_* 即可提交下一单，无需等生成完成。下单排队最多等 create_queue_wait_seconds 秒，超时返回 429 account_busy。参考音频也可以直接填音色 voice_*，用 list_voices 挑，prompt 里用 @音频1 写明谁用这个声音，台词也写进 prompt。",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalProperties": false,
@@ -319,9 +461,9 @@
                 "description": "这次生成的输入：prompt 提示词（必填），images 参考图、videos 参考视频和 video_durations、audios 参考音频（都可选，看模型要求）",
                 "properties": {
                   "audios": {
-                    "description": "参考音频（给成片指定配音、音色或背景声）：只有模型的 input.audios 存在时才能用，个数不超过它的 max_count。先用 prepare_audio_upload 上传，填返回的 asset_*。不需要就不传",
+                    "description": "参考音频（给成片指定配音、音色或背景声）：只有模型的 input.audios 存在时才能用，个数不超过它的 max_count。填 list_voices 返回的 voice_*，或先用 prepare_audio_upload 上传、填返回的 asset_*，可以混用。prompt 里用 @音频1 写明谁用这个声音，台词也写进 prompt，如「女主播用 @音频1 的声音说：早上好」，序号按 audios 里的顺序。几段声音合计尽量不超过 15 秒。不需要就不传",
                     "items": {
-                      "pattern": "^asset_[A-Za-z0-9_-]{12,32}$",
+                      "pattern": "^asset_[A-Za-z0-9_-]{12,32}$|^voice_[A-Za-z0-9_-]{12,32}$",
                       "type": "string"
                     },
                     "maxItems": 10,
@@ -405,7 +547,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:f1a34a35135abf4351e9894fe8ae8e9733a0f64c7e830ce92135cd7fb764a67e"
+          "digest": "sha256:9600219a21b4b42410ebd1a75550032d4adf64058f2522f8f28e191daf823b95"
         },
         {
           "name": "create_viral_breakdown",
@@ -454,6 +596,67 @@
           "digest": "sha256:3553c035da24218d6d427b85bdc7e005aba9afe013a3ecb8d918e4a8a39695f1"
         },
         {
+          "name": "create_voice",
+          "description": "用一段录音创建用户自己的音色，不扣积分。先用 prepare_audio_upload 上传录音，把 data.id 填进 sample。一定先问过用户：这是本人的声音，或者已经得到声音主人的明确同意，再传 consent=true。返回的 voice_* 马上就能放进 input.audios，不用等 clone_status。idempotency_key：每个新音色生成一个新的；超时重试时用原来的键和完全相同的参数，返回的还是同一个音色。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "consent": {
+                "const": true,
+                "description": "用户确认过下面这句话才可传 true：我确认这段声音是我本人的，或者已经得到声音主人的明确同意；我不会用它冒充别人。",
+                "type": "boolean"
+              },
+              "description": {
+                "description": "备注，最多 200 个字符",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "gender": {
+                "description": "female 女声、male 男声",
+                "enum": ["female", "male"],
+                "type": "string"
+              },
+              "idempotency_key": {
+                "description": "幂等键：8–128 位可见 ASCII 字符，例如一个 UUID。每个新任务生成一个新键；同一个任务因超时、网络出错重试时用原来的键和完全相同的参数，不会重复创建、重复扣分",
+                "pattern": "^[\\x21-\\x7e]{8,128}$",
+                "type": "string"
+              },
+              "language": {
+                "description": "录音里说的语言，默认 zh：zh 普通话、yue 粤语、en 英语、id 印尼语、th 泰语、vi 越南语、ms 马来语、fil 菲律宾语、ja 日语、ko 韩语、es 西班牙语、pt 葡萄牙语、fr 法语、de 德语、it 意大利语、ru 俄语、ar 阿拉伯语",
+                "enum": ["zh", "yue", "en", "id", "th", "vi", "ms", "fil", "ja", "ko", "es", "pt", "fr", "de", "it", "ru", "ar"],
+                "type": "string"
+              },
+              "name": {
+                "description": "音色名字，1–20 个字符",
+                "maxLength": 20,
+                "minLength": 1,
+                "type": "string"
+              },
+              "sample": {
+                "description": "录音的 asset ID：先用 prepare_audio_upload 上传一段清楚的人声，至少 3 秒，超过 15 秒的只取前 15 秒",
+                "pattern": "^asset_[A-Za-z0-9_-]{12,32}$",
+                "type": "string"
+              }
+            },
+            "required": ["consent", "idempotency_key", "name", "sample"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:995d6df8a4141be40f15d6eee262199062b29fb9cd8dc738142a45c760d54224"
+        },
+        {
           "name": "delete_asset",
           "description": "删除一个已上传的素材，释放用户存储空间。正在被任务使用时会返回 409 asset_in_use，等任务结束再删；删除后不能恢复。",
           "inputSchema": {
@@ -484,6 +687,36 @@
           "digest": "sha256:cd01cda81756f35fb73e7bc8428661f9a96e635630e1ec0e8e6a6c8a61655052"
         },
         {
+          "name": "delete_voice",
+          "description": "删除用户自己创建的音色，删除后不能恢复，先向用户确认。已经提交的任务不受影响；平台音色不能删。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "voice_id": {
+                "description": "要删除的音色 ID，只能是用户自己创建的（list_voices 的 source=mine）",
+                "pattern": "^voice_[A-Za-z0-9_-]{12,32}$",
+                "type": "string"
+              }
+            },
+            "required": ["voice_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:66a22c48677a3f8c86ace51767f35f511765fe14b13c28a388d3b47c5e693029"
+        },
+        {
           "name": "delete_webhook",
           "description": "删除任务完成通知的配置，没送到的通知也不再发。先向用户确认。",
           "inputSchema": {
@@ -505,6 +738,41 @@
             "readOnly": false
           },
           "digest": "sha256:8c9f06c1ac4517ba0d1d613f199f16c8bc201a74e79cae61a1df123a7fe96aa4"
+        },
+        {
+          "name": "favorite_voice",
+          "description": "收藏平台音色，favorited=false 取消收藏；重复调用结果一样。以后用 list_voices 传 favorited=true 只看收藏的。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "favorited": {
+                "default": true,
+                "description": "true 收藏（默认），false 取消收藏",
+                "type": "boolean"
+              },
+              "voice_id": {
+                "description": "平台音色的 ID，来自 list_voices",
+                "pattern": "^voice_[A-Za-z0-9_-]{12,32}$",
+                "type": "string"
+              }
+            },
+            "required": ["voice_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:f92e7c27306e71b2f46749babb971facae5988c4cc9c249d31b285882d2e1af0"
         },
         {
           "name": "get_balance",
@@ -560,6 +828,42 @@
             "readOnly": true
           },
           "digest": "sha256:13729b9890bd5f237d03219108491e25339708ec1acf5033c099646b3b946c1e"
+        },
+        {
+          "name": "get_chat_reply",
+          "description": "取一条回答。传 wait_seconds（建议 20）时服务端最多等这么久、写完马上返回，还是 processing 就再调一次。succeeded / failed 为终态：成功取 output_text，失败看 error.message，积分已自动退回。结果保留 24 小时。不收费。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "reply_id": {
+                "description": "回答编号（rep_ 开头），来自 chat_with_model",
+                "pattern": "^rep_[A-Za-z0-9_-]{16}$",
+                "type": "string"
+              },
+              "wait_seconds": {
+                "description": "可选，0–20 秒：服务端最多等这么久，一写完马上返回；不传或 0 立刻返回当前状态。建议传 20",
+                "maximum": 20,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["reply_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:7afc1115d80643375241e65150d2b5dc14ec8c1bc5fbe2e8614906090dec6a1a"
         },
         {
           "name": "get_clone_plan",
@@ -659,6 +963,42 @@
           "digest": "sha256:34dbc220da72573ae2e3a5063bb763f5c0320b6fd2a0b1532d2d6d01febce286"
         },
         {
+          "name": "get_speech",
+          "description": "查一段配音。传 wait_seconds（建议 20）会在服务端等一会儿再返回，不传就每 10 秒查一次。不扣积分。succeeded/failed 为终态：成功时把 audio.url 给用户（选音色念的成品是 MP3，描述生成的可能是 MP3 也可能是 WAV，看 audio.mime_type）；失败时积分已退回，error.retryable 为 true 就换新的 idempotency_key 原样再提交一次，为 false 先按 error.message 改，或者告诉用户。要放进视频：把这段声音下载下来，用 prepare_audio_upload 上传，再填进 create_video_generation 的 input.audios。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "speech_id": {
+                "description": "声音 ID（speech_ 开头），来自 create_speech 返回的 data.id",
+                "pattern": "^speech_[A-Za-z0-9_-]{24}$",
+                "type": "string"
+              },
+              "wait_seconds": {
+                "description": "可选，0–25 秒：服务端最多等这么久，任务一结束（成功 / 失败 / 取消）马上返回；不传或 0 立刻返回当前状态。建议传 20，没结束就再调一次",
+                "maximum": 25,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": ["speech_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:d110b52918fa4e5cfacc358a57de715739cee63bb9229c470a13327e1fbd87e7"
+        },
+        {
           "name": "get_viral_breakdown",
           "description": "查询爆款拆解。每 10 秒查一次，succeeded/failed 为终态；成功时 result 是结构化拆解，markdown 是可直接给用户看的报告。",
           "inputSchema": {
@@ -687,6 +1027,36 @@
             "readOnly": true
           },
           "digest": "sha256:e427b60946f5c0c705bf60193ba85b7d8727940e9742d55796f394ad644cd86e"
+        },
+        {
+          "name": "get_voice",
+          "description": "按 ID 查一个音色：名字、说明、标签、试听链接和秒数。不扣积分。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "voice_id": {
+                "description": "音色 ID（voice_ 开头），来自 list_voices 或 create_voice",
+                "pattern": "^voice_[A-Za-z0-9_-]{12,32}$",
+                "type": "string"
+              }
+            },
+            "required": ["voice_id"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:3cc18bb62d518e5a5c59e5e3b26788bba72d0979b178308205ed76ba112c9e33"
         },
         {
           "name": "get_webhook",
@@ -829,6 +1199,29 @@
           "digest": "sha256:ad71bbbc7c4db39bce12e0a2a37ee1365f31bf2cb2c81f00fa1faa3a8d142d65"
         },
         {
+          "name": "list_chat_models",
+          "description": "查询可以对话的大模型：模型 ID、特点、能不能看图（capabilities.vision）、一次能读多少（context_window）和价格。价格按 token 算，单位是「积分 / 百万 token」（pricing.input_per_million、output_per_million），每次最低收 min_credits。不收费。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:3a6ab2af010425edce7538884c4d0f174a7c8e5090e10240d59880f63a2abffd"
+        },
+        {
           "name": "list_generations",
           "description": "列出当前账号通过接口提交的生成任务，新的在前；可按 status 筛选。用来找回以前的 gen_* 或看最近有没有失败。不收费。",
           "inputSchema": {
@@ -938,8 +1331,86 @@
           "digest": "sha256:f52499c512a28965d9218c6d6a9b728e840076a3cecaf79cd53df6f232745578"
         },
         {
+          "name": "list_voices",
+          "description": "查音色，给成片或 create_speech 挑一个声音。默认列出平台音色，source=mine 列出用户自己创建的。不扣积分。把名字、说明和 preview_url（试听链接）给用户挑，选好后把 id（voice_*）放进 create_video_generation 的 input.audios，prompt 里用 @音频1 写明谁用这个声音，台词也写进 prompt。只要念文案，就传 supports_speech=true 再挑，把 id 填进 create_speech 的 voice；这时返回里的 speech_pricing 就是 create_speech 的单价。",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "age": {
+                "description": "child 童声、young 青年、middle 中年、senior 老年",
+                "enum": ["child", "young", "middle", "senior"],
+                "type": "string"
+              },
+              "favorited": {
+                "description": "true 只看用户收藏过的",
+                "type": "boolean"
+              },
+              "gender": {
+                "description": "female 女声、male 男声",
+                "enum": ["female", "male"],
+                "type": "string"
+              },
+              "language": {
+                "description": "样本里说的语言：zh 普通话、yue 粤语、en 英语、id 印尼语、th 泰语、vi 越南语、ms 马来语、fil 菲律宾语、ja 日语、ko 韩语、es 西班牙语、pt 葡萄牙语、fr 法语、de 德语、it 意大利语、ru 俄语、ar 阿拉伯语",
+                "enum": ["zh", "yue", "en", "id", "th", "vi", "ms", "fil", "ja", "ko", "es", "pt", "fr", "de", "it", "ru", "ar"],
+                "type": "string"
+              },
+              "limit": {
+                "description": "每页条数，1–100，默认 20",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "q": {
+                "description": "搜索：名字、说明，平台音色还能搜标签，如「温柔 女声」；空格分开的每个词都要对得上",
+                "maxLength": 60,
+                "type": "string"
+              },
+              "scene": {
+                "description": "适合做什么：selling 带货口播、review 开箱测评、tutorial 使用教程、live 直播喊单、ad 品牌广告、narration 旁白解说、drama 短剧对白、story 讲故事",
+                "enum": ["selling", "review", "tutorial", "live", "ad", "narration", "drama", "story"],
+                "type": "string"
+              },
+              "source": {
+                "description": "builtin 平台音色（默认）；mine 用户自己创建的，这时只能再传 q 和翻页参数",
+                "enum": ["builtin", "mine"],
+                "type": "string"
+              },
+              "starting_after": {
+                "description": "翻页：传上一页返回的 next_cursor",
+                "pattern": "^voice_[A-Za-z0-9_-]{12,32}$",
+                "type": "string"
+              },
+              "style": {
+                "description": "gentle 温柔、sweet 甜美、lively 活泼、energetic 有激情、calm 沉稳、magnetic 磁性、professional 专业、friendly 亲切、intellectual 知性、domineering 霸气、humorous 搞笑、healing 治愈",
+                "enum": ["gentle", "sweet", "lively", "energetic", "calm", "magnetic", "professional", "friendly", "intellectual", "domineering", "humorous", "healing"],
+                "type": "string"
+              },
+              "supports_speech": {
+                "description": "true 只看能念文案的，并带回 create_speech 的单价 speech_pricing：用 create_speech 之前传它",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:8d34b1451798627591f3dd8611c9c700715a4859eefd10f04118709e5073dcea"
+        },
+        {
           "name": "prepare_audio_upload",
-          "description": "申请参考音频上传地址（MP3、WAV、M4A、AAC、OGG，≤20MB）：用 upload.headers 向 upload.url PUT 本地音频，成功后把 data.id 填进 create_video_generation 的 input.audios。用来给成片指定配音、音色或背景声；只有 list_video_models 里带 input.audios 的模型能用。",
+          "description": "申请参考音频上传地址（MP3、WAV、M4A、AAC、OGG，≤20MB）：用 upload.headers 向 upload.url PUT 本地音频，成功后把 data.id 填进 create_video_generation 的 input.audios。用来给成片指定配音、音色或背景声；只有 list_video_models 里带 input.audios 的模型能用。也用来上传 create_voice 的录音，和 create_speech 的参考声音。",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalProperties": false,
@@ -977,7 +1448,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:506e9c21f890171e1b831f9f697bfc7fc5cc21421696dbf29357182ae1a0c865"
+          "digest": "sha256:d094a4b342ad64a28846bb3570956976127e6ab5121ff62315b045ee7718b2ea"
         },
         {
           "name": "prepare_image_upload",
@@ -1060,7 +1531,7 @@
         },
         {
           "name": "quote_generation",
-          "description": "下单前试算，不建任务、不扣积分：按和真下单完全一样的规则检查模型、素材和参数，返回这一单要扣的准确积分（data.credits）和补齐默认值后的参数（data.parameters）。用户明确要求出图、改图或做视频时，告知模型、参数、数量和预计总积分后直接提交，指定批量也无需再次询问。用户只询价或要求等回复时，报价后暂停。提交时沿用试算的 model、input、parameters。试算并发由 quote_requests 单独限制，超额可立即返回 429 account_busy。按 retry_after_seconds 等待后重试。",
+          "description": "下单前试算，不建任务、不扣积分：按和真下单完全一样的规则检查模型、素材和参数，返回这一单要扣的准确积分（data.credits，这一单免费时是 0）、原价（data.list_credits）、还能免费几单（data.free_remaining）和补齐默认值后的参数（data.parameters）。批量先试算一单再估总价：credits 只代表这一单，预计积分 =（单数 − free_remaining，不小于 0）× list_credits，free_remaining 是同样参数的单现在还能免费几单。把预计要扣的积分如实告知用户。用户明确要求出图、改图或做视频时，告知模型、参数、数量和预计总积分后直接提交，指定批量也无需再次询问。用户只询价或要求等回复时，报价后暂停。提交时沿用试算的 model、input、parameters。试算并发由 quote_requests 单独限制，超额可立即返回 429 account_busy。按 retry_after_seconds 等待后重试。",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalProperties": false,
@@ -1075,9 +1546,9 @@
                 "description": "这次生成的输入：prompt 提示词（必填），images 参考图、videos 参考视频和 video_durations、audios 参考音频（都可选，看模型要求）",
                 "properties": {
                   "audios": {
-                    "description": "参考音频（给成片指定配音、音色或背景声）：只有模型的 input.audios 存在时才能用，个数不超过它的 max_count。先用 prepare_audio_upload 上传，填返回的 asset_*。不需要就不传",
+                    "description": "参考音频（给成片指定配音、音色或背景声）：只有模型的 input.audios 存在时才能用，个数不超过它的 max_count。填 list_voices 返回的 voice_*，或先用 prepare_audio_upload 上传、填返回的 asset_*，可以混用。prompt 里用 @音频1 写明谁用这个声音，台词也写进 prompt，如「女主播用 @音频1 的声音说：早上好」，序号按 audios 里的顺序。几段声音合计尽量不超过 15 秒。不需要就不传",
                     "items": {
-                      "pattern": "^asset_[A-Za-z0-9_-]{12,32}$",
+                      "pattern": "^asset_[A-Za-z0-9_-]{12,32}$|^voice_[A-Za-z0-9_-]{12,32}$",
                       "type": "string"
                     },
                     "maxItems": 10,
@@ -1161,7 +1632,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:3af6f9462304888306e8af84362343a296723505395bdd4451de6488caeb8856"
+          "digest": "sha256:55400aea86bc4ce9dbd5d4bcc701a6886a2f129f0c037853f581b5c9be1abe97"
         },
         {
           "name": "set_webhook",
@@ -1726,7 +2197,7 @@
           "digest": "sha256:9abadd4ebd40a4573dce414bbaa3f2829d716891c22182faa162b2d91482534d"
         }
       ],
-      "digest": "sha256:222db9aaf97e0e06a476da9dda8af2227ef8cf488456c8950bc38a9a8d7701fe"
+      "digest": "sha256:fc727d11c46a0c321b8550823bbef17cb0a3ffe854c5348e5823ac290213fd05"
     }
   }
 }

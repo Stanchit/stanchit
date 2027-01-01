@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "medical-codes-mcp-server",
         "title": "medical-codes-mcp-server",
-        "version": "0.6.1",
+        "version": "0.7.1",
         "description": "Decode, search, validate, and crosswalk US medical codes — ICD-10-CM, ICD-10-PCS, HCPCS Level II, RxNorm — over a bundled offline index via MCP. STDIO or Streamable HTTP."
       },
       "capabilities": {
@@ -40,12 +40,12 @@
           "listChanged": true
         }
       },
-      "instructions": "Offline US healthcare code lookup and crosswalk over a bundled SQLite index — keyless, no rate limit, deterministic. Bundled systems: ICD-10-CM (diagnoses), ICD-10-PCS (inpatient procedures), HCPCS Level II (supplies/drugs/services), and RxNorm drugs (the current normalized set). Decode a code with medcode_get_code (the 80% entry point; accepts a batch, auto-detects the system per code, and decodes an NDC directly to its RxNorm product). Go description → code with medcode_search_codes. Validate billability with medcode_check_code — a non-billable or terminated code is a successful result with a whyNot, not an error. RxNorm has no billing concept: its concepts carry billable: null and check as valid, with no billing verdict. Walk the hierarchy with medcode_browse_hierarchy (prefix for ICD-10-CM/HCPCS; ICD-10-PCS browses only its top-level sections, so list the complete PCS codes in a three-character table row such as 0DT with medcode_map_codes children, or find PCS codes with medcode_search_codes). Crosswalk with medcode_map_codes — code parents/children, the RxNorm drug directions (drug name → RXCUI, NDC ↔ RXCUI, RXCUI → ingredients/brands), and the RxClass drug-class directions (RXCUI → classes: pharmacologic class, mechanism, physiologic effect, indications and contraindications, VA class, DEA schedule, vaccine code; class ID → member RXCUIs). A class hit whose relation starts with ci_ is a contraindication, not an indication. DEA schedules are recorded only on drug products, and VA classes almost only there, so map a product rather than an ingredient for those. Confirm which releases and RxClass sources are active with medcode_list_systems. ICD-10-CM/PCS are the US clinical modifications, not the ICD-10/ICD-11 base.",
+      "instructions": "Offline, keyless US medical code lookup. Start with medcode_get_code for ICD-10-CM diagnoses, ICD-10-PCS inpatient procedures, HCPCS Level II codes and modifiers, or RxNorm RXCUIs. Supply system when known, omit it for direct NDC → product decode. Use includeNotes for ICD-10-CM tabular instructions. Search descriptions or dates with medcode_search_codes. Check release windows with medcode_list_systems before interpreting medcode_check_code. Verdicts use today in UTC. Non-billable and terminated codes return whyNot. Verify each historical replacedBy target separately. RxNorm has no billing verdict. Browse CM chapters and blocks or PCS sections, second axes and tables with medcode_browse_hierarchy. Use medcode_map_codes for parents, children, billable_descendants, CMS NDC ↔ HCPCS billing units, RxNorm names, products, ingredients, brands and NDCs, or RxClass names, IDs and direct members. Use product RXCUIs for DEA schedules and most VA classes. A ci_ relation means contraindication. CPT, CDT, ICD-9-CM and WHO base classifications are outside scope.",
       "tools": [
         {
           "name": "medcode_browse_hierarchy",
           "title": "Browse Code Hierarchy",
-          "description": "Walk a US medical code system's hierarchy for discovery without a search term. With no `node`, returns the top-level entries (ICD-10-CM categories, HCPCS range buckets, or ICD-10-PCS first-axis values). With a `node`, returns its immediate children. ICD-10-CM and HCPCS use a prefix hierarchy (a shorter code is the parent of a longer one); ICD-10-PCS is axis-based — each of its 7 characters is an independent axis (section, body system, root operation, body part, approach, device, qualifier), but only the top-level Section axis is browsable (omit `node`): positions 2–7 are context-dependent on the preceding axis path and are not enumerable from a flat partial code, so list the complete codes in a three-character ICD-10-PCS table row with medcode_map_codes (direction children) instead. Lets an agent orient in an unfamiliar system or enumerate a category's specific codes. A large child set paginates: when the response carries a `nextCursor`, pass it back as `cursor` to fetch the next page.",
+          "description": "Walk ICD-10-CM chapters, blocks, categories and codes, HCPCS range buckets and codes, or ICD-10-PCS sections, second axes, tables and complete codes. Omit node at the top level. For ICD-10-PCS, append each returned axis value to the current prefix (0 → 0D), then pass a table row (0DT) or longer prefix for matching complete codes. Pass nextCursor as cursor for the next page.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -67,12 +67,12 @@
                     "type": "string"
                   },
                   {
-                    "description": "A code whose children to list (ICD-10-CM/HCPCS). ICD-10-PCS supports only top-level Section browsing — a partial PCS code does not expand to next-position axis values.",
+                    "description": "Code, ICD-10-CM range or ICD-10-PCS prefix to expand.",
                     "minLength": 1,
                     "type": "string"
                   }
                 ],
-                "description": "A node to expand — or omit / pass an empty string for the top level. For ICD-10-CM/HCPCS, a code whose children to list; ICD-10-PCS supports only top-level Section browsing. Must not be blank or whitespace-only when provided. A node longer than 64 characters once trimmed is longer than any bundled code, so it is not looked up and fails with unknown_node (RxNorm, which has no hierarchy, answers empty for any node); a miss or notice echoes at most its first 64 trimmed characters and \"…\", with its length."
+                "description": "A node to expand — or omit / pass an empty string for the top level. Pass a code, an ICD-10-CM chapter or block range, or an ICD-10-PCS prefix. Must not be blank or whitespace-only when provided. A node longer than 64 characters once trimmed is longer than any bundled code, so it is not looked up and fails with unknown_node (RxNorm, which has no hierarchy, answers empty for any node); a miss or notice echoes at most its first 64 trimmed characters and \"…\", with its length."
               },
               "system": {
                 "description": "The code system to browse.",
@@ -99,7 +99,7 @@
             ],
             "properties": {
               "axes": {
-                "description": "The top-level ICD-10-PCS Section axis values (only the Section axis is enumerable). Empty when kind is \"codes\".",
+                "description": "ICD-10-PCS sections or position-2 labels within a section. Empty when kind is \"codes\".",
                 "items": {
                   "additionalProperties": false,
                   "description": "A valid ICD-10-PCS axis value at a given character position.",
@@ -127,21 +127,34 @@
                 "type": "number"
               },
               "codes": {
-                "description": "Child codes under the requested node or top level. Empty when kind is \"axes\".",
+                "description": "Child codes or ICD-10-CM ranges. Empty when kind is \"axes\".",
                 "items": {
                   "additionalProperties": false,
-                  "description": "A child code in a prefix hierarchy (ICD-10-CM/HCPCS).",
+                  "description": "A child code or browse-only ICD-10-CM range.",
                   "properties": {
+                    "addedDate": {
+                      "anyOf": [
+                        {
+                          "format": "date",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "First valid date (YYYY-MM-DD) from HCPCS or an ICD-10 FY2016+ conversion-table addition or midyear update. Null for pre-FY2016 ICD-10 baseline codes, RxNorm, or undated rows."
+                    },
                     "billable": {
-                      "description": "True when the code is a billable leaf. False for headers/categories, non-billable codes, and HCPCS codes whose last valid date has passed. Null when the system has no billing concept.",
+                      "description": "True when the code is a billable leaf. False for headers/categories, non-billable codes, modifiers, future codes and codes past their last valid date. Null when the system has no billing concept.",
                       "type": ["boolean", "null"]
                     },
                     "chapter": {
-                      "description": "Chapter/range bucket, or null.",
+                      "description": "First letter for ICD-10-CM codes, section for ICD-10-PCS, HCPCS range bucket, or null.",
                       "type": ["string", "null"]
                     },
                     "code": {
-                      "description": "The child code in display form.",
+                      "description": "Child code or ICD-10-CM range. Pass it back as node to continue.",
                       "type": "string"
                     },
                     "description": {
@@ -152,6 +165,24 @@
                       "description": "True when the code is a non-billable category/header.",
                       "type": "boolean"
                     },
+                    "lastValidDate": {
+                      "anyOf": [
+                        {
+                          "format": "date",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD (HCPCS only). Null when no date is on record or for ICD-10 and RxNorm."
+                    },
+                    "range": {
+                      "description": "Present only for an ICD-10-CM chapter or block. These browse-only ranges cannot be decoded as codes.",
+                      "enum": ["chapter", "block"],
+                      "type": "string"
+                    },
                     "shortDescription": {
                       "description": "Official short description, or null.",
                       "type": ["string", "null"]
@@ -161,7 +192,7 @@
                       "type": "string"
                     }
                   },
-                  "required": ["billable", "chapter", "code", "description", "header", "shortDescription", "system"],
+                  "required": ["addedDate", "billable", "chapter", "code", "description", "header", "lastValidDate", "shortDescription", "system"],
                   "type": "object"
                 },
                 "type": "array"
@@ -211,7 +242,7 @@
                 "type": "object"
               },
               "kind": {
-                "description": "\"codes\" for prefix-hierarchy children (ICD-10-CM/HCPCS); \"axes\" for ICD-10-PCS axis values.",
+                "description": "\"codes\" for codes and ICD-10-CM ranges, \"axes\" for ICD-10-PCS sections and second-axis values.",
                 "enum": ["codes", "axes"],
                 "type": "string"
               },
@@ -220,7 +251,7 @@
                 "type": "string"
               },
               "notice": {
-                "description": "Guidance when a node has no children/axes — suggests the top level or a valid node.",
+                "description": "Guidance for empty pages, expired releases or indexes missing tabular data.",
                 "type": "string"
               },
               "shown": {
@@ -245,12 +276,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:8c7d5b876e60fbc37c7d708177ac1454cbb19ddc61041ae9ceedb69b4c3863b9"
+          "digest": "sha256:6e6aeecebbc5d3d1682623ae541c2df0ba6977fef074944a6b01abe45aaed50e"
         },
         {
           "name": "medcode_check_code",
           "title": "Check Medical Code",
-          "description": "Validate whether a US medical code exists, is current, and is billable in the active bundled release. Returns a discriminated status — valid_billable, valid_not_billable, valid_header, valid, or terminated — with a `whyNot` explaining non-billable and terminated cases (e.g. \"valid ICD-10-CM category but not billable — submit a more specific child code\"). A HCPCS code is terminated once its last valid date has passed; before then it checks as billable, with that date in `whyNot`. This is the detail a coder needs before submitting a claim. RxNorm has no billing concept, so a current RxNorm concept is `valid` with `billable: null` and no billing verdict. Auto-detects the system from the code's shape, and a code written in ICD-10-CM dotted form (`A01.00`) resolves to ICD-10-CM; pass an explicit `system` to disambiguate. An auto-detected code that could be an ICD-9-CM V code (e.g. V77.6) carries a notice. A non-billable or terminated code is a successful result with a whyNot, not an error — only a code absent from the named system, or with no `system` from every bundled system, raises unknown_code, which names the other bundled system that holds the code, or every system the code's shape fits. A value in ICD-9-CM form — a dotted all-digit code (`250.00`, `00.1`) or an external-cause code (`E880.9`) — resolves in no bundled system, with or without `system`, and its miss says ICD-9-CM is not bundled; an ICD-10-PCS section value from medcode_browse_hierarchy (`0`) checked under system ICD10PCS is named as a section, not a code. A code string that also exists in another bundled system carries `alsoInSystems` naming it, since the verdict applies only to the system that answered.",
+          "description": "Check a US medical code against its bundled release on the current UTC date. Returns valid_billable, valid_not_billable, valid_header, valid or terminated with the release window and a whyNot for non-billable and terminated codes. Known future codes and HCPCS modifiers cannot be billed alone. A procedure stays billable through its last valid date. whyNot names a scheduled end or a scheduled change to a header. A current RxNorm concept is valid with billable null. Known retired ICD-10 codes and RXCUIs return terminated with direct replacements where recorded (a five-digit RXCUI only with system RXNORM, since CPT uses that shape). These are historical links, not claim recommendations. Check the notice for expired data. Omit system to auto-detect or supply it to disambiguate. Dotted A01.00 favors ICD-10-CM. alsoInSystems names other holders. Possible ICD-9-CM V codes such as V77.6 carry a notice on auto-detection. Dotted ICD-9-CM numbers (250.00, 00.1) and external causes (E880.9) never resolve. A PCS section such as 0 under ICD10PCS is a section, not a code. An unknown_code error distinguishes incomplete codes, NDCs, likely CPT or CDT formats, codes another system holds and unmatched shapes when recognized.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -277,7 +308,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["billable", "code", "lastValidDate", "status", "system", "whyNot"]
+                "required": ["billable", "code", "effectiveEnd", "effectiveStart", "lastValidDate", "releaseId", "status", "system", "whyNot"]
               },
               {
                 "required": ["error"]
@@ -292,12 +323,38 @@
                 "type": "array"
               },
               "billable": {
-                "description": "True only when status is valid_billable. Null when status is valid — the system has no billing concept.",
+                "description": "True only for valid_billable. Null for RxNorm, which has no billing concept, including retired concepts.",
                 "type": ["boolean", "null"]
               },
               "code": {
                 "description": "The code in display form (ICD-10-CM carries the dot).",
                 "type": "string"
+              },
+              "effectiveEnd": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last day covered by this release, or null when unspecified."
+              },
+              "effectiveStart": {
+                "anyOf": [
+                  {
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "First day covered by this release, or null for an undated snapshot."
               },
               "error": {
                 "additionalProperties": {},
@@ -354,14 +411,25 @@
                     "type": "null"
                   }
                 ],
-                "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD. Null when no date is on record or the system is outside HCPCS."
+                "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD (HCPCS only). Null when no date is on record or for ICD-10 and RxNorm."
               },
               "notice": {
-                "description": "A warning when an auto-detected code could be an ICD-9-CM V code.",
+                "description": "Guidance for possible ICD-9-CM V codes and expired releases.",
                 "type": "string"
               },
+              "releaseId": {
+                "description": "Release that supplied the verdict, or null when unavailable.",
+                "type": ["string", "null"]
+              },
+              "replacedBy": {
+                "description": "Direct historical replacements in code order, including unavailable targets. Verify current status before use.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "status": {
-                "description": "Validity status. valid_billable = submit as-is; valid_header/valid_not_billable = needs a more specific code; valid = exists and is current in a system with no billing concept (RxNorm), so there is no billing verdict; terminated = retired — its last valid date has passed.",
+                "description": "valid_billable means billable in the indexed data. valid_header requires a more specific code. valid_not_billable includes future codes and modifiers. valid is a current RxNorm concept. terminated indicates a past last-valid date or recorded retirement.",
                 "enum": ["valid_billable", "valid_not_billable", "valid_header", "valid", "terminated"],
                 "type": "string"
               },
@@ -370,7 +438,7 @@
                 "type": "string"
               },
               "whyNot": {
-                "description": "Explanation for non-billable/terminated statuses. On valid_billable, null unless the code is scheduled for termination, when it names the last date the code may be used. Null when valid.",
+                "description": "Explanation for non-billable/terminated statuses. On valid_billable, null unless the code is scheduled to end or to become a header, when it names the date. Null when valid.",
                 "type": ["string", "null"]
               }
             },
@@ -387,18 +455,18 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:ea68246cd4e94293b22d22d4a7d0ac2bb1c8b6123ad11855f3d0ae941ab8c8fc"
+          "digest": "sha256:d88440e153268acc7cce2f1f08a2b0207a482fdbdb93170a906f7f5af685cebd"
         },
         {
           "name": "medcode_get_code",
           "title": "Get Medical Code",
-          "description": "Decode one or more US medical codes to their official descriptions across ICD-10-CM (diagnoses), ICD-10-PCS (inpatient procedures), HCPCS Level II (supplies/drugs/services), and RxNorm (drugs, by RXCUI). Also decodes a National Drug Code (NDC) directly to its RxNorm product offline, tagged `source: \"NDC\"` — hyphenated in an FDA segment configuration (4-4-2, 5-3-2, 5-4-1, or the 11-digit 5-4-2) or as bare 10/11 digits; any other segment widths are malformed and stay unresolved. Auto-detects the system from each code's shape, and a code written in ICD-10-CM dotted form (`A01.00`) resolves to ICD-10-CM; pass an explicit `system` when known. A notice identifies auto-detected values that could be ICD-9-CM V codes (e.g. V77.6). Accepts 1–50 codes and returns partial success: resolved codes in `found`, unresolved in `notFound` with a per-code reason, so one bad code never fails the batch. Every input is processed in request order. Only a batch where nothing resolves fails: with ambiguous_system and `candidateSystems` when every code exists in more than one bundled system, otherwise with no_codes_found. Set `includeHierarchy` to attach each code's parent and immediate children (with a `childrenTruncated` flag when a code has more children than the cap returns — walk the full set via medcode_map_codes, or medcode_browse_hierarchy outside ICD-10-PCS); an ICD-10-PCS table row's children are the complete codes that begin with it. The resolved `system` is echoed on every result for chaining into a billability check or a medcode_map_codes parents/children walk; a bare integer that resolves nowhere is named as a possible CPT / HCPCS Level I code, which is out of scope, except a bare 10/11-digit one, which is named as an NDC no bundled drug maps to; a value in ICD-9-CM form — a dotted all-digit code (`250.00`, `00.1`) or an external-cause code (`E880.9`) — resolves in no bundled system and is named as ICD-9-CM, which is not bundled; an ICD-10-PCS section value from medcode_browse_hierarchy (`0`) looked up under system ICD10PCS is named as a section, not a code; a code string that also exists in another bundled system carries `alsoInSystems` naming it, so a single answer to a colliding code is never mistaken for the only one.",
+          "description": "Decode 1–50 US medical codes in request order across ICD-10-CM diagnoses, ICD-10-PCS inpatient procedures, HCPCS Level II procedures and modifiers, and RxNorm drugs. Omit system to auto-detect mixed values and decode a National Drug Code directly to a product (source NDC). Accepts 4-4-2, 5-3-2, 5-4-1 or 5-4-2 segments, or 10/11 bare digits. An NDC label and typographic dashes are accepted. Other segment widths do not resolve. Dotted A01.00 favors ICD-10-CM. Each result names its system for chaining, with alsoInSystems for other holders. Set includeHierarchy to attach the parent and immediate children. When childrenTruncated, page with medcode_map_codes children or medcode_browse_hierarchy in that system. PCS table rows lead to complete codes. Set includeNotes for attributed ICD-10-CM tabular instructions. A partial result separates found and notFound, with reasons and any known direct replacements. When nothing resolves, ambiguous_system lists candidateSystems if every input is ambiguous, otherwise no_codes_found explains the misses. Auto-detected possible ICD-9-CM V codes such as V77.6 carry guidance. Dotted ICD-9-CM numbers (250.00, 00.1) and external causes (E880.9) never resolve. An ICD10PCS section such as 0 is a browse axis. Misses can identify possible CPT or CDT codes, incomplete prefixes and unmapped NDCs. Check notices for expired releases.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "codes": {
-                "description": "Codes to decode (1–50). Mixed systems are fine — each is detected independently. An NDC decodes to its RxNorm product: hyphenated as 4-4-2, 5-3-2, 5-4-1, or 5-4-2, or as bare 10/11 digits.",
+                "description": "Codes to decode (1–50). Mixed systems are fine — each is detected independently. An NDC decodes to its RxNorm product: hyphenated as 4-4-2, 5-3-2, 5-4-1, or 5-4-2, or as bare 10/11 digits. An optional NDC label (NDC, NDC: or NDC#) and typographic hyphens are accepted.",
                 "items": {
                   "description": "A single code to decode (with or without dots), an RXCUI, or an NDC. Must not be blank or whitespace-only. A value longer than 64 characters once trimmed is longer than any bundled code, so it is not looked up and lands in notFound.",
                   "minLength": 1,
@@ -411,6 +479,11 @@
               "includeHierarchy": {
                 "default": false,
                 "description": "When true, attach each found code's parent and immediate children.",
+                "type": "boolean"
+              },
+              "includeNotes": {
+                "default": false,
+                "description": "Attach ICD-10-CM tabular notes from each code and its ancestors, independently of includeHierarchy. These are source instructions, not a judgment about using codes together.",
                 "type": "boolean"
               },
               "system": {
@@ -498,7 +571,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "CMS HCPCS code added date in YYYY-MM-DD. Null when no date is on record or the system is outside HCPCS."
+                      "description": "First valid date (YYYY-MM-DD) from HCPCS or an ICD-10 FY2016+ conversion-table addition or midyear update. Null for pre-FY2016 ICD-10 baseline codes, RxNorm, or undated rows."
                     },
                     "alsoInSystems": {
                       "description": "Other bundled systems holding this same code string, present only when there is at least one. The result above is the system this code resolved in; the code is a DIFFERENT code in each system listed here — \"B00\" is the ICD-10-CM category \"Herpesviral [herpes simplex] infections\" and also the ICD-10-PCS table row \"Imaging, Central Nervous System, Plain Radiography\". Re-call with `system` set to one of these values to decode it there.",
@@ -508,11 +581,11 @@
                       "type": "array"
                     },
                     "billable": {
-                      "description": "True when the code is a billable leaf. False for headers/categories, non-billable codes, and HCPCS codes whose last valid date has passed. Null when the system has no billing concept (RxNorm).",
+                      "description": "True when the code is a billable leaf. False for headers/categories, non-billable codes, modifiers, future codes and codes past their last valid date. Null when the system has no billing concept (RxNorm).",
                       "type": ["boolean", "null"]
                     },
                     "chapter": {
-                      "description": "Chapter/range bucket the code belongs to, or null when not applicable. For RxNorm, the concept term type (IN, PIN, MIN, BN, SCD, SBD, GPCK, BPCK).",
+                      "description": "First letter for ICD-10-CM, section for ICD-10-PCS, HCPCS range bucket, or RxNorm concept term type. Null when not applicable.",
                       "type": ["string", "null"]
                     },
                     "children": {
@@ -532,14 +605,14 @@
                                 "type": "null"
                               }
                             ],
-                            "description": "CMS HCPCS code added date in YYYY-MM-DD. Null when no date is on record or the system is outside HCPCS."
+                            "description": "First valid date (YYYY-MM-DD) from HCPCS or an ICD-10 FY2016+ conversion-table addition or midyear update. Null for pre-FY2016 ICD-10 baseline codes, RxNorm, or undated rows."
                           },
                           "billable": {
-                            "description": "True when the code is a billable leaf. False for headers/categories, non-billable codes, and HCPCS codes whose last valid date has passed. Null when the system has no billing concept (RxNorm).",
+                            "description": "True when the code is a billable leaf. False for headers/categories, non-billable codes, modifiers, future codes and codes past their last valid date. Null when the system has no billing concept (RxNorm).",
                             "type": ["boolean", "null"]
                           },
                           "chapter": {
-                            "description": "Chapter/range bucket the code belongs to, or null when not applicable. For RxNorm, the concept term type (IN, PIN, MIN, BN, SCD, SBD, GPCK, BPCK).",
+                            "description": "First letter for ICD-10-CM, section for ICD-10-PCS, HCPCS range bucket, or RxNorm concept term type. Null when not applicable.",
                             "type": ["string", "null"]
                           },
                           "code": {
@@ -565,14 +638,14 @@
                                 "type": "null"
                               }
                             ],
-                            "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD. Null when no date is on record or the system is outside HCPCS."
+                            "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD (HCPCS only). Null when no date is on record or for ICD-10 and RxNorm."
                           },
                           "shortDescription": {
                             "description": "Official short/abbreviated description, or null when none is on record. Always null for RxNorm, which publishes a single name.",
                             "type": ["string", "null"]
                           },
                           "system": {
-                            "description": "The system that answered: \"ICD10CM\", \"ICD10PCS\", \"HCPCS\", or \"RXNORM\". Pass it as `system` to medcode_check_code, or to medcode_map_codes on a parents/children walk; the map_codes drug directions accept only \"RXNORM\", which they need no `system` to reach.",
+                            "description": "System that answered. Pass it as system to medcode_check_code or to walk the same hierarchy with medcode_map_codes.",
                             "type": "string"
                           }
                         },
@@ -582,7 +655,7 @@
                       "type": "array"
                     },
                     "childrenTruncated": {
-                      "description": "True when the code has more immediate children than `children` carries — the list was capped at the server cap (present only when includeHierarchy is true). Retrieve the full child list with medcode_map_codes (children) for this code, passing its `system`, or medcode_browse_hierarchy outside ICD-10-PCS.",
+                      "description": "True when the code has more immediate children than `children` carries (present only when includeHierarchy is true). Retrieve all pages with medcode_map_codes (children) or medcode_browse_hierarchy, passing the code and its system.",
                       "type": "boolean"
                     },
                     "code": {
@@ -608,7 +681,32 @@
                           "type": "null"
                         }
                       ],
-                      "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD. Null when no date is on record or the system is outside HCPCS."
+                      "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD (HCPCS only). Null when no date is on record or for ICD-10 and RxNorm."
+                    },
+                    "notes": {
+                      "description": "ICD-10-CM tabular instructions when includeNotes is true and the index supplies them. Includes ancestor instructions, with inclusion terms only for the requested code.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One instruction or term with its published source.",
+                        "properties": {
+                          "from": {
+                            "description": "Printed code, chapter or block range. A single-category block carries the prefix \"block \".",
+                            "type": "string"
+                          },
+                          "text": {
+                            "description": "Published wording, including the extension letter for seventh-character definitions.",
+                            "type": "string"
+                          },
+                          "type": {
+                            "description": "Tabular instruction or inclusion term type.",
+                            "enum": ["includes", "inclusionTerm", "excludes1", "excludes2", "codeFirst", "useAdditionalCode", "codeAlso", "seventhCharacter", "note"],
+                            "type": "string"
+                          }
+                        },
+                        "required": ["from", "text", "type"],
+                        "type": "object"
+                      },
+                      "type": "array"
                     },
                     "parent": {
                       "description": "Immediate parent code, always one medcode_get_code decodes (present only when includeHierarchy is true): an ICD-10-CM code padded with the placeholder X names the nearest code above the padding (`S82.66XA` → `S82.66`), and a complete ICD-10-PCS code names its three-character table row (`0DTJ4ZZ` → `0DT`). Null at a root — an ICD-10-CM category, a HCPCS range bucket, an ICD-10-PCS table row — and for RxNorm.",
@@ -623,7 +721,7 @@
                       "type": "string"
                     },
                     "system": {
-                      "description": "The system that answered: \"ICD10CM\", \"ICD10PCS\", \"HCPCS\", or \"RXNORM\". Pass it as `system` to medcode_check_code, or to medcode_map_codes on a parents/children walk; the map_codes drug directions accept only \"RXNORM\", which they need no `system` to reach.",
+                      "description": "System that answered. Pass it as system to medcode_check_code or to walk the same hierarchy with medcode_map_codes.",
                       "type": "string"
                     }
                   },
@@ -650,8 +748,15 @@
                       "type": "string"
                     },
                     "reason": {
-                      "description": "Why it could not be resolved (absent from every bundled system — for a bare integer, with a note that CPT / HCPCS Level I codes are out of scope, and for a value in ICD-9-CM form such as \"250.00\", \"00.1\", or \"E880.9\", or a possible ICD-9-CM V code, with a note that ICD-9-CM is not bundled — absent from the explicit `system` while another bundled system holds it, which is named, an ICD-10-PCS section value looked up as a code under system ICD10PCS, which is named as that section, a well-formed NDC nothing maps to, hyphenated or as bare 10/11 digits, an NDC looked up under an explicit `system` that skips the NDC decode, ambiguous across systems, or longer than any bundled code — over 64 characters once trimmed — and so not looked up, a reason naming neither the value nor its length).",
+                      "description": "Reason for each unresolved input, including recorded retirement, incomplete prefixes, explicit-system conflicts, ambiguous systems, possible CPT or CDT, ICD-9-CM spellings or possible V codes, PCS sections, unmapped or forced-system NDCs and overlong identifiers.",
                       "type": "string"
+                    },
+                    "replacedBy": {
+                      "description": "Direct historical replacements in code order, including unavailable targets. Verify current status before use.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": ["code", "reason"],
@@ -660,7 +765,7 @@
                 "type": "array"
               },
               "notice": {
-                "description": "Auto-detected inputs whose spelling could also indicate an ICD-9-CM V code.",
+                "description": "Possible ICD-9-CM V codes, expired releases or unavailable tabular notes.",
                 "type": "string"
               }
             },
@@ -677,12 +782,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:ba3ff56c75f94c9c24f0f69a80d16de4f309f678c474bac6b183841ebf199a6c"
+          "digest": "sha256:bfbcfe404fc8ae5ed2b82f1457690393cf58ce86e020ae6762b3a5bac737611a"
         },
         {
           "name": "medcode_list_systems",
           "title": "List Code Systems",
-          "description": "List the bundled US medical code systems with their release identifiers, effective dates, and code counts, and the RxClass drug-class layer the class crosswalks read, with each source’s version. Confirms which ICD-10-CM fiscal year, ICD-10-PCS fiscal year, HCPCS Level II release, RxNorm normalized set, and RxClass sources are active before acting on any decode, search, or crosswalk result. The corpus is offline and built at package-build time — this call reports exactly which release is baked into the running server. ICD-10-CM/PCS are the US clinical modifications, not the ICD-10/ICD-11 base.",
+          "description": "List the bundled US medical code systems with their release identifiers, effective dates, and code counts, the CMS NDC–HCPCS crosswalk quarter, and each RxClass source’s version. Confirms which ICD-10-CM fiscal year, ICD-10-PCS fiscal year, HCPCS Level II release, RxNorm normalized set, and RxClass sources are active before acting on any decode, search, or crosswalk result. The corpus is offline and built at package-build time — this call reports exactly which release is baked into the running server. ICD-10-CM/PCS are the US clinical modifications, not the ICD-10/ICD-11 base.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -697,7 +802,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["classLayer", "systems"]
+                "required": ["classLayer", "cmsCrosswalk", "systems"]
               },
               {
                 "required": ["error"]
@@ -761,7 +866,38 @@
                     "type": "null"
                   }
                 ],
-                "description": "The RxClass drug-class layer the rxcui_to_classes and class_to_rxcuis directions of medcode_map_codes read — not a code system, so it has no entry in `systems`. Null when this build carries no class layer."
+                "description": "The RxClass drug-class layer the name_to_classes, rxcui_to_classes and class_to_rxcuis directions of medcode_map_codes read — not a code system, so it has no entry in `systems`. Null when this build carries no class layer."
+              },
+              "cmsCrosswalk": {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "effectiveEnd": {
+                        "description": "Last day covered, inclusive (YYYY-MM-DD).",
+                        "type": "string"
+                      },
+                      "effectiveStart": {
+                        "description": "First day covered, inclusive (YYYY-MM-DD).",
+                        "type": "string"
+                      },
+                      "quarter": {
+                        "description": "CMS payment quarter, e.g. 2027 Q1.",
+                        "type": "string"
+                      },
+                      "sourceUrl": {
+                        "description": "CMS quarterly payment and crosswalk downloads.",
+                        "type": "string"
+                      }
+                    },
+                    "required": ["effectiveEnd", "effectiveStart", "quarter", "sourceUrl"],
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "CMS package data for ndc_to_hcpcs and hcpcs_to_ndc, null when absent."
               },
               "error": {
                 "additionalProperties": {},
@@ -864,43 +1000,43 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:53e8f3c8ecd8c2a5bf3f465ca61a7028f3e420a3e0af6f8ebd435e07b8884166"
+          "digest": "sha256:d1d0df08fb8590a02f66ad67a9d6015ab43c641ebf424f06bf7cc3c66a4d06dd"
         },
         {
           "name": "medcode_map_codes",
           "title": "Map Medical Codes",
-          "description": "Crosswalk a US medical code or drug across systems and within a hierarchy. Hierarchy directions: `parents` and `children` walk a code's hierarchy one level per call — immediate parent/children only (depth-1); call iteratively for the full ancestor or descendant path. ICD-10-CM and HCPCS walk the prefix hierarchy, stepping past an ICD-10-CM level padded with the placeholder X that is not itself a code (the parent of `S82.66XA` is `S82.66`); an ICD-10-PCS three-character table row's children are the complete codes that begin with it, and a complete code's parent is its table row; RxNorm concepts have no code hierarchy. An auto-detected hierarchy source that could be an ICD-9-CM V code (e.g. V77.6) carries a notice. A resolvable source with no edge in the requested direction is a successful empty result with a notice, not an error. A source code string that also exists in another bundled system carries `alsoInSystems` naming it, since only the resolved system's hierarchy was walked. Drug directions (RxNorm): `name_to_rxcui` (drug name → RXCUI; one name matches ingredients, combinations, and products alike, each hit tagged with its `conceptType`), `ndc_to_rxcui` and `rxcui_to_ndc` (NDC ↔ RXCUI; NDCs accepted hyphenated in an FDA segment configuration — 4-4-2, 5-3-2, 5-4-1, or the 11-digit 5-4-2 — or as bare 10/11 digits; `ndc_to_rxcui` names the product it decoded to and its `conceptType`), `rxcui_to_ingredients` and `rxcui_to_brands` (RXCUI → ingredient/brand RXCUIs, each with the target's RxNorm name and its `conceptType` — read that before counting a combination product's ingredients). For an ingredient (IN, PIN, or MIN), rxcui_to_brands returns the unique brand names linked through bundled products. A combination product’s brand can appear under each of its linked ingredients. A product returns its direct brand links. Drug-class directions (RxClass): `rxcui_to_classes` (RXCUI → its classes: pharmacologic class, mechanism of action, physiologic effect, pharmacokinetics, therapeutic category, chemical structure, the diseases it may treat, prevent, diagnose, or induce or is contraindicated with, VA class, DEA controlled-substance schedule, CDC vaccine code; a drug product also carries its ingredients' classes, naming the ingredient in `via`, while DEA schedules are recorded only on drug products and VA classes almost only there, so map a product for those) and `class_to_rxcuis` (class ID → its direct member RXCUIs, each with its RxNorm name and `conceptType`). Each class hit carries `classType`, `source` (the RxClass source asserting it), and `relation` — a `ci_` relation is a contraindication, not an indication; narrow either direction with `classType`. Every result carries `source` provenance (which system or edge answered) so a chained call (e.g. into openfda with a resolved NDC) uses the right identifier. The `children`, `name_to_rxcui`, `rxcui_to_ndc`, `rxcui_to_classes`, and `class_to_rxcuis` directions can return large sets and paginate: a `nextCursor` in the response is passed back as `cursor` (with an optional `limit` page size) to walk the full set. A field the direction does not use is rejected with `field_not_applicable`: `limit` and `cursor` on the point directions, `classType` outside the class directions, and a `system` other than RXNORM on the drug and class directions.",
+          "description": "Crosswalk US medical codes, drugs, packages and classes. parents and children walk one level at a time. Repeat to walk a path. billable_descendants finds all currently billable codes below a source at any depth. Hierarchy hits carry dates and billing status. ICD-10-CM skips placeholder X levels without codes (S82.66XA → S82.66). HCPCS uses range buckets and MODIFIER for modifiers. ICD-10-PCS table rows group complete codes by three-character prefix. RxNorm has no code hierarchy. Auto-detected possible ICD-9-CM V codes carry a warning. alsoInSystems identifies other systems holding the same source code. Only the resolved hierarchy was walked. Each hit identifies its source. A known source with no links returns an empty list with a notice. For RxNorm, name_to_rxcui matches drug names by substring, including ingredients, combinations, brands and products. ndc_to_rxcui identifies a package’s drug product and rxcui_to_ndc lists current package links. A missing link cannot establish discontinuation. For the separate CMS quarterly Part B crosswalk, ndc_to_hcpcs and hcpcs_to_ndc link packages to HCPCS billing codes and units. CMS coverage is incomplete. Both crosswalks accept NDCs as 4-4-2, 5-3-2, 5-4-1, 5-4-2 or bare 10/11 digits, with an optional NDC label and typographic dashes. rxcui_to_products lists linked drugs and packs in numeric RXCUI order for an ingredient (IN, PIN or MIN), including combinations, or branded drugs and branded packs for a brand (BN). Products give direct rxcui_to_ingredients and rxcui_to_brands links. From an ingredient, rxcui_to_brands lists unique brands across linked products, including combinations under each linked ingredient. From a BN, rxcui_to_ingredients gives the union across branded drugs (SBD) only, excluding packs. A formulation can contain a subset. Read conceptType before counting ingredients. For RxClass, name_to_classes matches all word prefixes in any order, case-insensitive, splitting on punctuation and spaces. It lists classes by distinct direct member count descending, including zero. class_to_rxcuis lists direct drug links by class ID. rxcui_to_classes gives a drug’s classes, including those inherited via ingredients. Map a product for DEA schedules and most VA classes. Narrow any class direction with classType. A ci_ relation is a contraindication. Disease counts include contraindications and do not imply treatment. Page hcpcs_to_ndc, children, billable_descendants, name_to_rxcui, rxcui_to_ndc, rxcui_to_products, name_to_classes, rxcui_to_classes, class_to_rxcuis with limit and the returned nextCursor as cursor. Unused fields fail with field_not_applicable.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "classType": {
-                "description": "For rxcui_to_classes and class_to_rxcuis only: keep only classes of this RxClass type — EPC (FDA established pharmacologic class), MOA (mechanism of action), PE (physiologic effect), PK (pharmacokinetics), TC (therapeutic category), CHEM (chemical structure), DISEASE (diseases the drug may treat, prevent, diagnose, or induce, or is contraindicated with), VA (VA drug class, recorded almost only on drug products), SCHEDULE (DEA controlled-substance schedule, recorded on drug products only), CVX (CDC vaccine code). Omit for every type. Rejected on every other direction.",
+                "description": "For name_to_classes, rxcui_to_classes and class_to_rxcuis only: keep only classes of this RxClass type — EPC (FDA established pharmacologic class), MOA (mechanism of action), PE (physiologic effect), PK (pharmacokinetics), TC (therapeutic category), CHEM (chemical structure), DISEASE (diseases the drug may treat, prevent, diagnose, or induce, or is contraindicated with), VA (VA drug class, recorded almost only on drug products), SCHEDULE (DEA controlled-substance schedule, recorded on drug products only), CVX (CDC vaccine code). Omit for every type. Rejected on every other direction.",
                 "enum": ["EPC", "MOA", "PE", "PK", "TC", "CHEM", "DISEASE", "VA", "SCHEDULE", "CVX"],
                 "type": "string"
               },
               "cursor": {
-                "description": "Opaque continuation token from a previous response's `nextCursor`, for the paginated directions only (children, name_to_rxcui, rxcui_to_ndc, rxcui_to_classes, class_to_rxcuis). Omit for the first page; an empty string counts as omitted. A non-empty cursor on any other direction is rejected.",
+                "description": "Pass nextCursor back on hcpcs_to_ndc, children, billable_descendants, name_to_rxcui, rxcui_to_ndc, rxcui_to_products, name_to_classes, rxcui_to_classes, class_to_rxcuis only. Omit for the first page. An empty string counts as omitted. Rejected on other directions.",
                 "type": "string"
               },
               "direction": {
-                "description": "What to map to. parents/children return the immediate parent or children only (depth-1) — call iteratively to walk a full path; the rxcui/ndc/name directions are RxNorm drug crosswalks; rxcui_to_classes and class_to_rxcuis are RxClass drug-class crosswalks.",
-                "enum": ["parents", "children", "name_to_rxcui", "ndc_to_rxcui", "rxcui_to_ndc", "rxcui_to_ingredients", "rxcui_to_brands", "rxcui_to_classes", "class_to_rxcuis"],
+                "description": "What to map to. Use parents or children for one level and billable_descendants for all billable levels. Choose ndc_to_hcpcs or hcpcs_to_ndc for CMS, name_to_classes, rxcui_to_classes or class_to_rxcuis for RxClass, and the remaining directions for RxNorm.",
+                "enum": ["parents", "children", "billable_descendants", "ndc_to_hcpcs", "hcpcs_to_ndc", "name_to_rxcui", "ndc_to_rxcui", "rxcui_to_ndc", "rxcui_to_products", "rxcui_to_ingredients", "rxcui_to_brands", "rxcui_to_classes", "name_to_classes", "class_to_rxcuis"],
                 "type": "string"
               },
               "from": {
-                "description": "The source value: a code (for parents/children), a drug name, an NDC, an RXCUI, or an RxClass class ID (for class_to_rxcuis). Must not be blank or whitespace-only. A drug name is looked up whole at any length; on every other direction a value longer than 64 characters once trimmed is longer than any bundled code, so it is not looked up and fails with no_mapping. A miss or notice echoes at most its first 64 trimmed characters and \"…\", with its length.",
+                "description": "The source code, package NDC, RXCUI, drug name, class name or class ID (class_to_rxcuis). Supply a nonblank value. Drug and class names are searched at any length. Other values over 64 trimmed characters fail with no_mapping without lookup. Misses and notices quote at most 64 trimmed characters plus an ellipsis and the length.",
                 "minLength": 1,
                 "type": "string"
               },
               "limit": {
-                "description": "Max results per page, for the paginated directions only (children, name_to_rxcui, rxcui_to_ndc, rxcui_to_classes, class_to_rxcuis). Defaults to MEDCODE_MAX_RESULTS (50), ceiling 200. Rejected on every other direction.",
+                "description": "Page size for hcpcs_to_ndc, children, billable_descendants, name_to_rxcui, rxcui_to_ndc, rxcui_to_products, name_to_classes, rxcui_to_classes, class_to_rxcuis only. Defaults to MEDCODE_MAX_RESULTS (50), ceiling 200. Rejected on other directions.",
                 "maximum": 200,
                 "minimum": 1,
                 "type": "integer"
               },
               "system": {
-                "description": "For parents/children, force the source code into this system. Omit to auto-detect. The drug and class directions resolve in RxNorm and accept only \"RXNORM\" (no effect); any other value there is rejected.",
+                "description": "Select a hierarchy system or omit to auto-detect. CMS directions accept only HCPCS. RxNorm and RxClass directions accept only RXNORM.",
                 "enum": ["ICD10CM", "ICD10PCS", "HCPCS", "RXNORM"],
                 "type": "string"
               }
@@ -952,7 +1088,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `field_not_applicable`: A `system`, `classType`, `limit`, or `cursor` was sent on a direction that does not use it. `no_mapping`: The source value did not resolve to a bundled code, drug, or class the direction reads. An ordinary name_to_rxcui miss suggests drug-name search. The rxcui_to_* directions read RxNorm concepts only, and their miss names any other bundled system that holds the value. `direction_unavailable`: A drug-crosswalk direction was requested but this build carries no RxNorm tables, or a class direction was requested but it carries no RxClass class layer. `ambiguous_system`: The source code is present in more than one system and no `system` was given. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `field_not_applicable`: A `system`, `classType`, `limit`, or `cursor` was sent on a direction that does not use it. `no_mapping`: The source value did not resolve to a bundled code, drug, or class the direction reads. An ordinary name_to_rxcui miss suggests drug-name search. The rxcui_to_* directions read RxNorm concepts only, and their miss names any other bundled system that holds the value. `direction_unavailable`: The required RxNorm, RxClass or CMS package data is absent from this build. `ambiguous_system`: The source code is present in more than one system and no `system` was given. Other values are possible when a failure originates below the handler.",
                         "examples": ["field_not_applicable", "no_mapping", "direction_unavailable", "ambiguous_system"],
                         "type": "string"
                       },
@@ -992,17 +1128,77 @@
                   "additionalProperties": false,
                   "description": "One crosswalk result tagged with the edge that produced it.",
                   "properties": {
+                    "addedDate": {
+                      "anyOf": [
+                        {
+                          "format": "date",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "First valid date (YYYY-MM-DD) from HCPCS or an ICD-10 FY2016+ conversion-table addition or midyear update. Null for pre-FY2016 ICD-10 baseline codes, RxNorm, or undated rows."
+                    },
+                    "billable": {
+                      "description": "Whether the hierarchy target is billable on the current UTC date. Only on hierarchy hits.",
+                      "type": ["boolean", "null"]
+                    },
                     "classType": {
-                      "description": "The RxClass class type, on `rxcui_to_classes` and `class_to_rxcuis` hits only — the values the `classType` input takes.",
+                      "description": "The RxClass type on all three class directions. Use this with the ID to identify a class uniquely.",
                       "enum": ["EPC", "MOA", "PE", "PK", "TC", "CHEM", "DISEASE", "VA", "SCHEDULE", "CVX"],
                       "type": "string"
                     },
                     "conceptType": {
-                      "description": "The target concept's RxNorm type, present on `name_to_rxcui`, `ndc_to_rxcui`, `rxcui_to_ingredients`, `rxcui_to_brands`, and `class_to_rxcuis` hits only. A drug-name match or a class member may be any drug concept: an ingredient type or brand name below, or a drug product — \"SCD\"/\"SBD\" (clinical/branded drug) or \"GPCK\"/\"BPCK\" (generic/branded pack), the four an `ndc_to_rxcui` hit always takes. Otherwise \"IN\" (ingredient), \"PIN\" (precise ingredient — a specific salt, ester, or isomer of an ingredient), \"MIN\" (multiple ingredients — a concept naming a combination, never a substance within it), or \"BN\" (brand name). Ingredient hits mix the first three, so the hit count is not the substance count: a \"MIN\" hit is the grouping concept and never counts, and a \"PIN\" names a form of a substance rather than an extra one — usually alongside the \"IN\" it refines, though two \"PIN\" esters can share a single \"IN\". Counting the \"IN\" hits is the closest reading, and under-counts those shared cases.",
+                      "description": "The target concept's RxNorm type, present on `name_to_rxcui`, `ndc_to_rxcui`, `rxcui_to_ingredients`, `rxcui_to_brands`, `rxcui_to_products`, and `class_to_rxcuis` hits only. A drug-name match or a class member may be any drug concept: an ingredient type or brand name below, or a drug product — \"SCD\"/\"SBD\" (clinical/branded drug) or \"GPCK\"/\"BPCK\" (generic/branded pack), the four an `ndc_to_rxcui` hit always takes. Otherwise \"IN\" (ingredient), \"PIN\" (precise ingredient — a specific salt, ester, or isomer of an ingredient), \"MIN\" (multiple ingredients — a concept naming a combination, never a substance within it), or \"BN\" (brand name). Ingredient hits mix the first three, so the hit count is not the substance count: a \"MIN\" hit is the grouping concept and never counts, and a \"PIN\" names a form of a substance rather than an extra one — usually alongside the \"IN\" it refines, though two \"PIN\" esters can share a single \"IN\". Counting the \"IN\" hits is the closest reading, and under-counts those shared cases.",
                       "type": "string"
                     },
                     "description": {
-                      "description": "Description of the target when available: the code description for hierarchy hits, the official RxNorm name for the `name_to_rxcui`, `ndc_to_rxcui`, `rxcui_to_ingredients`, `rxcui_to_brands`, and `class_to_rxcuis` drug concepts, and the class name for `rxcui_to_classes`. Absent for `rxcui_to_ndc`, whose targets are package identifiers with no description of their own.",
+                      "description": "The code description for hierarchy or CMS code hits, the official RxNorm name for drug concepts, or the class name on rxcui_to_classes and name_to_classes. Package identifiers have no description of their own.",
+                      "type": "string"
+                    },
+                    "drugName": {
+                      "description": "CMS drug name, null if unpublished.",
+                      "type": ["string", "null"]
+                    },
+                    "hcpcs": {
+                      "description": "Matched HCPCS Level II code on CMS crosswalk hits.",
+                      "type": "string"
+                    },
+                    "hcpcsDosage": {
+                      "description": "CMS dosage per HCPCS billing unit, null if unpublished.",
+                      "type": ["string", "null"]
+                    },
+                    "header": {
+                      "description": "Whether the hierarchy target is a category or header. Only on hierarchy hits.",
+                      "type": "boolean"
+                    },
+                    "labeler": {
+                      "description": "CMS package labeler, null if unpublished.",
+                      "type": ["string", "null"]
+                    },
+                    "lastValidDate": {
+                      "anyOf": [
+                        {
+                          "format": "date",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD (HCPCS only). Null when no date is on record or for ICD-10 and RxNorm."
+                    },
+                    "memberCount": {
+                      "description": "Distinct directly linked RXCUIs on name_to_classes. Includes contraindications and does not imply treatment.",
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "ndc": {
+                      "description": "Matched 11-digit package NDC on CMS crosswalk hits.",
                       "type": "string"
                     },
                     "relation": {
@@ -1010,12 +1206,16 @@
                       "type": "string"
                     },
                     "source": {
-                      "description": "Which system or relationship produced this hit (e.g. \"ICD10CM\", \"has_ingredient\", \"NDC\"). On rxcui_to_brands, \"has_tradename\" is a product’s direct brand edge and \"has_ingredient / has_tradename\" follows the ingredient edge in reverse to a product, then its brand edge. On the class directions, the RxClass source asserting the drug–class edge: \"MEDRT\" (VA MED-RT), \"FDASPL\" (FDA structured product labels), \"FMTSME\" (Federal Medication Terminologies), \"VA\" (VA National Formulary classes), \"RXNORM\" (DEA schedules as RxNorm records them), or \"CDC\" (CVX vaccine codes).",
+                      "description": "Which system or relationship produced this hit (e.g. \"ICD10CM\", \"has_ingredient\", \"NDC\"). On rxcui_to_brands, \"has_tradename\" is a product’s direct brand edge and \"has_ingredient / has_tradename\" follows the ingredient edge in reverse to a product, then its brand edge. On rxcui_to_products, the product’s incoming lookup follows has_ingredient or has_tradename in reverse. On rxcui_to_ingredients from a brand, has_tradename / has_ingredient follows SBD products. CMS identifies the Part B crosswalk, RxClass a name match. On direct class relationships, the RxClass source asserting the drug–class edge: \"MEDRT\" (VA MED-RT), \"FDASPL\" (FDA structured product labels), \"FMTSME\" (Federal Medication Terminologies), \"VA\" (VA National Formulary classes), \"RXNORM\" (DEA schedules as RxNorm records them), or \"CDC\" (CVX vaccine codes).",
                       "type": "string"
                     },
                     "system": {
                       "description": "The code system of the target value, or null when the target is not a system code (an NDC, or an RxClass class ID).",
                       "type": ["string", "null"]
+                    },
+                    "unitsPerPackage": {
+                      "description": "CMS billing units for the entire NDC package (BILLUNITSPKG), null if unpublished.",
+                      "type": ["number", "null"]
                     },
                     "value": {
                       "description": "The mapped target value (a code, RXCUI, NDC, or RxClass class ID).",
@@ -1036,7 +1236,7 @@
                 "type": "string"
               },
               "notice": {
-                "description": "A warning for a possible ICD-9-CM V code on auto-detected hierarchy walks. Also gives guidance whenever a resolvable source returns no hits, naming which of the two causes applies: it has no edge in the requested direction (a top-level code has no parent; a leaf has no children; an ICD-10-PCS table row has no parent; RxNorm concepts have no code hierarchy; no brand name is linked in the bundled RxNorm product data; no bundled class, or none of the requested `classType`, covers the RXCUI; a class has no direct member), or the `cursor` starts past the last page of a direction that does have results.",
+                "description": "Release and CMS effective windows when outside their dates, qualifications for brand ingredient unions and disease member counts, and a warning for a possible ICD-9-CM V code on auto-detected hierarchy walks. Also gives guidance whenever a resolvable source returns no hits, naming which of the two causes applies: it has no edge in the requested direction (a top-level code has no parent; a leaf has no children; an ICD-10-PCS table row has no parent; RxNorm concepts have no code hierarchy; no brand name is linked in the bundled RxNorm product data; no bundled class, or none of the requested `classType`, covers the RXCUI; a class has no direct member), or the `cursor` starts past the last page of a direction that does have results.",
                 "type": "string"
               },
               "resolvedSystem": {
@@ -1048,7 +1248,7 @@
                 "type": "number"
               },
               "truncated": {
-                "description": "Paginated directions (children, name_to_rxcui, rxcui_to_ndc, rxcui_to_classes, class_to_rxcuis) only: true when more results exist beyond this page.",
+                "description": "True when more results exist beyond this page. Only on hcpcs_to_ndc, children, billable_descendants, name_to_rxcui, rxcui_to_ndc, rxcui_to_products, name_to_classes, rxcui_to_classes, class_to_rxcuis.",
                 "type": "boolean"
               }
             },
@@ -1065,19 +1265,36 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:9c41ccdce43aff72c30e26385abc0dfa35d7777148aca08e38a7dbd6765e1fe9"
+          "digest": "sha256:4cb488c8422d5a45340cb41e3b7a399cbece1e6d457e164557bf24af977cea21"
         },
         {
           "name": "medcode_search_codes",
           "title": "Search Medical Codes",
-          "description": "Find US medical codes whose official descriptions match a described concept, via full-text search over the bundled index. Every search term must appear — matched first as a token prefix, then as a substring so inflected and compound forms are also found (a \"neuropathy\" search surfaces \"mononeuropathy\"/\"polyneuropathy\" siblings too, not only a standalone \"neuropathy\" token). An RxNorm concept matches on its drug name alone, never its term type (SBD, IN, …) — narrow by type with `chapter`. Filter by `system` (ICD10CM/ICD10PCS/HCPCS/RXNORM), `billableOnly` to exclude headers/categories and terminated HCPCS codes, and `chapter`. Use when you have a clinical description and need the code — the reverse of medcode_get_code. Results echo the resolved system per row for chaining, rank exact prefix matches ahead of substring-only matches with a deterministic tie-break, and disclose truncation with a `nextCursor`: pass it back as `cursor` to page through the full ranked set.",
+          "description": "Find US medical codes by description or by date. Supply query, addedSince or endedSince. Text search ranks token prefixes before substrings (neuropathy also finds polyneuropathy), then searches individual ICD-10-CM inclusion terms when indexed. Each result gives the official title and, for inclusion-only hits, matchedTerm. RxNorm matches drug names only. Filter by system, billableOnly or chapter (ICD-10-CM first letter, PCS section, HCPCS range or MODIFIER, RxNorm term type). Without query, results sort by added date if requested, else last valid date, then system and code. Pass nextCursor as cursor with the same filters for the next page. Check notices for excluded systems and expired releases. To decode a known code use medcode_get_code.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
+              "addedSince": {
+                "anyOf": [
+                  {
+                    "description": "Calendar date in YYYY-MM-DD format.",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
+                  },
+                  {
+                    "description": "A blank date leaves this bound unset.",
+                    "maxLength": 0,
+                    "minLength": 0,
+                    "type": "string"
+                  }
+                ],
+                "description": "Include codes with a known addedDate on or after this YYYY-MM-DD date (HCPCS and FY2016+ ICD-10 conversion-table additions and midyear updates; pre-FY2016 ICD-10 baseline codes are null, and RxNorm carries no addition dates). Blank means omitted."
+              },
               "billableOnly": {
                 "default": false,
-                "description": "When true, return only billable leaf codes (exclude headers/categories and HCPCS codes whose last valid date has passed). RxNorm has no billing concept, so this excludes every RxNorm concept.",
+                "description": "When true, return only billable leaf codes (exclude headers, modifiers, future codes and codes past their last valid date). RxNorm has no billing concept, so this excludes every RxNorm concept.",
                 "type": "boolean"
               },
               "chapter": {
@@ -1088,6 +1305,23 @@
                 "description": "Opaque continuation token from a previous response's `nextCursor`, to fetch the next page of the same ranked result set. Omit for the first page.",
                 "type": "string"
               },
+              "endedSince": {
+                "anyOf": [
+                  {
+                    "description": "Calendar date in YYYY-MM-DD format.",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
+                  },
+                  {
+                    "description": "A blank date leaves this bound unset.",
+                    "maxLength": 0,
+                    "minLength": 0,
+                    "type": "string"
+                  }
+                ],
+                "description": "Include codes with a known lastValidDate on or after this YYYY-MM-DD date, including future dates (HCPCS only; ICD-10 and RxNorm carry no termination dates here). Blank means omitted."
+              },
               "limit": {
                 "description": "Max codes per page. Defaults to the server's MEDCODE_MAX_RESULTS (50), ceiling 200.",
                 "maximum": 200,
@@ -1095,7 +1329,7 @@
                 "type": "integer"
               },
               "query": {
-                "description": "Clinical description to match, e.g. \"type 2 diabetes with neuropathy\". Must not be blank or whitespace-only. A search applies at most its first 1,000 distinct terms (a repeated term counts once); past that, `notice` says how many distinct terms the query carried and that the rest were not applied.",
+                "description": "Clinical description, e.g. \"type 2 diabetes with neuropathy\". Required unless a date bound is supplied. Must not be blank or whitespace-only. Punctuation separates words, stripping trailing periods while keeping decimals. All terms must match, ignoring \"the\" beside other terms and accepting forms like 500mg, covid19, parkinsons and hodgkins. Only the first 1,000 distinct terms apply, counting each word in a term like 2.5, with a notice for the rest.",
                 "minLength": 1,
                 "type": "string"
               },
@@ -1105,7 +1339,6 @@
                 "type": "string"
               }
             },
-            "required": ["query"],
             "type": "object"
           },
           "outputSchema": {
@@ -1127,6 +1360,12 @@
                 "additionalProperties": false,
                 "description": "Filters the server applied to the search.",
                 "properties": {
+                  "addedSince": {
+                    "description": "Inclusive lower bound on addedDate, when applied.",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
+                  },
                   "billableOnly": {
                     "description": "Whether the billable-only filter was applied.",
                     "type": "boolean"
@@ -1134,6 +1373,12 @@
                   "chapter": {
                     "description": "Chapter filter applied, or null — its first 64 characters and \"…\" when it is longer than that, though the whole value ran.",
                     "type": ["string", "null"]
+                  },
+                  "endedSince": {
+                    "description": "Inclusive lower bound on lastValidDate, when applied.",
+                    "format": "date",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+                    "type": "string"
                   },
                   "system": {
                     "description": "System filter applied, or null.",
@@ -1148,7 +1393,7 @@
                 "type": "number"
               },
               "codes": {
-                "description": "Matching codes, ranked by full-text relevance.",
+                "description": "Matching codes, ranked by text relevance or sorted by date for a date-only search.",
                 "items": {
                   "additionalProperties": false,
                   "description": "A code matching the search query.",
@@ -1164,10 +1409,10 @@
                           "type": "null"
                         }
                       ],
-                      "description": "CMS HCPCS code added date in YYYY-MM-DD. Null when no date is on record or the system is outside HCPCS."
+                      "description": "First valid date (YYYY-MM-DD) from HCPCS or an ICD-10 FY2016+ conversion-table addition or midyear update. Null for pre-FY2016 ICD-10 baseline codes, RxNorm, or undated rows."
                     },
                     "billable": {
-                      "description": "True when the code is a billable leaf. False for headers/categories, non-billable codes, and HCPCS codes whose last valid date has passed. Null when the system has no billing concept (RxNorm).",
+                      "description": "True when the code is a billable leaf. False for headers/categories, non-billable codes, modifiers, future codes and codes past their last valid date. Null when the system has no billing concept (RxNorm).",
                       "type": ["boolean", "null"]
                     },
                     "chapter": {
@@ -1197,7 +1442,11 @@
                           "type": "null"
                         }
                       ],
-                      "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD. Null when no date is on record or the system is outside HCPCS."
+                      "description": "CMS HCPCS termination date, the last day the code may be used, in YYYY-MM-DD (HCPCS only). Null when no date is on record or for ICD-10 and RxNorm."
+                    },
+                    "matchedTerm": {
+                      "description": "Direct ICD-10-CM inclusion term that matched when the title did not.",
+                      "type": "string"
                     },
                     "shortDescription": {
                       "description": "Official short description, or null when none is on record. Always null for RxNorm, which publishes a single name.",
@@ -1214,7 +1463,7 @@
                 "type": "array"
               },
               "effectiveQuery": {
-                "description": "The query as the server parsed it for matching.",
+                "description": "Trimmed query as supplied, empty for date-only requests.",
                 "type": "string"
               },
               "error": {
@@ -1265,7 +1514,7 @@
                 "type": "string"
               },
               "notice": {
-                "description": "Guidance whenever a page returns no codes, naming which cause applies: nothing matched — it echoes the query and suggests how to broaden, or names `billableOnly` as the cause when the searched system has no billing concept — or the `cursor` starts past the last page of a query that does match. When the query carried more than 1,000 distinct terms, it leads with that limit and says the terms past it were not applied.",
+                "description": "Guidance on an empty page, including invalid chapter filters, code or NDC queries, RxNorm billing filters, missing date fields and exhausted cursors. Also discloses bundled systems excluded by date filters, expired releases and terms past the 1,000-term limit.",
                 "type": "string"
               },
               "shown": {
@@ -1290,16 +1539,16 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:8b80c5704040bbbd96883745ca31c463f5022fb61625fa454115bdc967fb0fc7"
+          "digest": "sha256:44c91758fec3c02c3572b0d3e46564fa73e9281caab3ccba26dfcf0e5335fb95"
         }
       ],
       "resources": [
         {
           "uri": "skill://medical-codes-guide/SKILL.md",
           "name": "medical-codes-guide",
-          "description": "Judgment for the medcode_* tools (ICD-10-CM, ICD-10-PCS, HCPCS Level II, RxNorm, RxClass). Use when validating claim codes, decoding codes of unknown system, finding a code from a clinical description, replacing a retired code, or chaining a drug name to products, NDCs, and drug classes. Covers what the server cannot answer, search wording, system choice, and where each RXCUI, NDC, and class ID comes from.",
+          "description": "Use medcode_* to decode US claims, check release and code dates, read ICD-10-CM notes, trace retired codes, find billable descendants or map drugs and classes. Covers ICD-10-CM, ICD-10-PCS, HCPCS Level II modifiers and CMS package billing units, RxNorm RXCUIs, NDCs and RxClass IDs.",
           "mimeType": "text/markdown",
-          "digest": "sha256:127852df7ab9c841e7c15c2e03f964863503ed13fa2d4b66e4c60bcb4076706c"
+          "digest": "sha256:c1928870ffdc2f0d45a13c40b900b2d846d265878fad4bea91e81323ea6f4e0e"
         }
       ],
       "resourceTemplates": [
@@ -1309,7 +1558,7 @@
           "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
         }
       ],
-      "digest": "sha256:8c097bbe124957004dc74c533528a41b1f61d773de76d7ae03e04e9f4e71c45e"
+      "digest": "sha256:dbce2436ea86e1437c740315c17b257d137ac612dc6d10f511f7480c125b9a17"
     }
   }
 }

@@ -27,7 +27,7 @@
       "tools": [
         {
           "name": "network_book",
-          "description": "Create a REAL booking at one establishment of the Adaga network. WORKFLOW: (1) call network_search to get fresh availability and the exact price, (2) collect traveler full name and email, (3) call this tool, (4) give the human manage_url for card authorization. STATUS CONTRACT: pending_payment means no card authorization yet; pending_review means a manual-capture pre-authorization exists and the hotel must decide; confirmed means the hotel accepted. A pre-authorization is NOT a debit, and neither pending_payment nor pending_review is a confirmed stay. Poll get_booking_status until a terminal state. Optional inputs: guests (number of guests), guest_phone (international format, e.g. +352000000), special_requests (free text), breakfast (boolean), promo_code (string, validated by the establishment), extras (array of integer extra ids from the establishment offer). Fails with 409 if the room became unavailable.",
+          "description": "Create an ON_REQUEST booking request at one verified establishment. REQUIRED: a unique idempotency_key (16-128 chars: letters, digits, . _ : -). Reuse the exact same key and payload for retries; the same key with a different payload is rejected. Never create a new key after a timeout. WORKFLOW: network_search -> network_book -> follow status/next_action. pending_payment and pending_review are NOT confirmed; only confirmed is final acceptance. Pre-authorization is distinct from capture. outcome_unknown means the tenant result is uncertain: call network_booking_status with the same key, never start a new booking. Optional guests, guest_phone, special_requests, breakfast, promo_code and extras are validated by the establishment. No authentication required; concurrent writes are bounded.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalProperties": false,
@@ -64,13 +64,20 @@
                 "type": "string"
               },
               "guest_phone": {
-                "description": "Traveler phone in international format, for example +352000000",
+                "description": "Traveler phone in international format, for example +352****0000",
                 "type": "string"
               },
               "guests": {
                 "description": "Number of guests",
                 "minimum": 1,
                 "type": "integer"
+              },
+              "idempotency_key": {
+                "description": "Unique client operation key, 16-128 chars; reuse it with the identical payload on every retry",
+                "maxLength": 128,
+                "minLength": 16,
+                "pattern": "^[A-Za-z0-9._:-]+$",
+                "type": "string"
               },
               "promo_code": {
                 "description": "Promo code, validated by the establishment",
@@ -90,7 +97,7 @@
                 "type": "string"
               }
             },
-            "required": ["checkin", "checkout", "guest_email", "guest_name", "room_id", "tenant_slug"],
+            "required": ["checkin", "checkout", "guest_email", "guest_name", "idempotency_key", "room_id", "tenant_slug"],
             "type": "object"
           },
           "behavior": {
@@ -102,11 +109,97 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:d5da30cc5d9076a34a8f617c259794ac29dd8548f95caf47150784823cbfb167"
+          "digest": "sha256:2d6103601c3296b5f5e9d32bec462fa942b949979c347644c14f278b781617b2"
+        },
+        {
+          "name": "network_booking_status",
+          "description": "Read a booking with at least one reference: the original creation idempotency_key OR a known booking_id. After outcome_unknown, ALWAYS provide the original key so the uncertain creation can be reconciled; never create a new request. A booking_id-only lookup reads a known reservation but cannot recover an unknown creation reference. The response separates pending_payment, pending_review, confirmed, refused, cancelled, expired and refunded; confirmed is true only for explicit tenant acceptance. No authentication required; this reads the tenant booking and may update local reconciliation state, but never creates or cancels a tenant booking.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "booking_id": {
+                "description": "Tenant booking id when already known",
+                "type": "string"
+              },
+              "idempotency_key": {
+                "description": "Original network_book key; required after outcome_unknown",
+                "maxLength": 128,
+                "minLength": 16,
+                "pattern": "^[A-Za-z0-9._:-]+$",
+                "type": "string"
+              },
+              "tenant_slug": {
+                "description": "Establishment slug used for network_book",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["tenant_slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:5d374bb958bc6aaca3c67cc4f34733e68eb5b85357ef673df9ed5cb8fc43c2d1"
+        },
+        {
+          "name": "network_cancel",
+          "description": "Cancel a booking through an idempotent tenant operation. REQUIRED: tenant booking_id and a NEW cancellation idempotency_key (distinct from creation). When manage_url is present, booking_token is also REQUIRED: pass its token query parameter; it is forwarded to the tenant and never logged or persisted. Reuse the same cancellation key and payload on retries. Concurrent duplicates are coalesced. After outcome_unknown, retry this same operation or verify status; never issue cancellations with new keys. Concurrent writes are bounded.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "booking_id": {
+                "description": "Tenant booking id to cancel",
+                "minLength": 1,
+                "type": "string"
+              },
+              "booking_token": {
+                "description": "Secret token from manage_url when supplied; never log it",
+                "minLength": 16,
+                "type": "string"
+              },
+              "idempotency_key": {
+                "description": "Unique cancellation operation key, different from the creation key",
+                "maxLength": 128,
+                "minLength": 16,
+                "pattern": "^[A-Za-z0-9._:-]+$",
+                "type": "string"
+              },
+              "reason": {
+                "description": "Optional cancellation reason transmitted to the establishment",
+                "type": "string"
+              },
+              "tenant_slug": {
+                "description": "Establishment slug used for network_book",
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": ["booking_id", "idempotency_key", "tenant_slug"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:6dc46b1ae8353f5a4ac1d39b051c94217db92064897f39e508ef2c1d7ef65d81"
         },
         {
           "name": "network_directory",
-          "description": "List every establishment in the Adaga direct-booking network. Each entry has a \"tier\" field: \"verified\" = connected via API, exposes real-time availability, exact prices and REAL booking creation via network_book; \"listed\" = public business data (name, address, phone, official website) provided for VISIBILITY only — NOT bookable here, check live prices and availability on the establishment's official website (official_site). No OTA commission on verified bookings: the traveler always pays the establishment's exact direct price, and the establishment keeps the customer relationship (OTAs take 15-25% AND own the customer). Use network_search instead when you already know the stay dates (it searches availability AND returns listed establishments too); use this tool when you need the full roster or an establishment's slug. No authentication required, no rate limit, no pagination — the complete directory is returned in one response. Use the slug for network_search and network_book (verified tier only).",
+          "description": "List every establishment in the Adaga ON_REQUEST booking network. Each entry has a \"tier\" field: \"verified\" = connected via API and able to receive a booking REQUEST via network_book; \"listed\" = public business data (name, address, phone, official website) provided for VISIBILITY only — NOT bookable here. Search offers are availability indications, never a guarantee of live inventory or final confirmation. No OTA commission on verified bookings: the traveler pays the establishment's direct price and the establishment keeps the customer relationship. Use network_search instead when you already know the stay dates; use this tool for the full roster or an establishment's slug. No authentication required; bounded by deployment-level abuse protection; no pagination — the complete directory is returned in one response. Use the slug for network_search and network_book (verified tier only).",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "properties": {},
@@ -121,11 +214,11 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:7651bbe3f35ee5e918220b3916428d9413a84d4aa266f9dc408edb85a43a4b8b"
+          "digest": "sha256:e6513ee205db446408fe120ba077a5ade6f9b1ecc897de1d93ee876086773664"
         },
         {
           "name": "network_search",
-          "description": "Search the WHOLE Adaga network at once for a stay. VERIFIED establishments are queried live and return real-time availability with exact total prices (euro cents), sorted by price — like Booking.com but machine-native, at the establishments' exact direct prices (no OTA markup, no commission passed to the traveler). LISTED establishments matching the filters are appended as \"listed_matches\" (public data: official website + phone) — they are NOT bookable here; direct the traveler to their official website for live prices. Workflow for verified offers: (1) call this, (2) pick an offer (tenant_slug + room_id), (3) call network_book with traveler name and email, (4) hand the payment instructions to the human. Use network_directory instead when you need the full roster without stay dates. Constraints: dates YYYY-MM-DD, checkin < checkout, checkin not in the past, max 30 nights. A tenant that does not answer within 6 s is skipped (reported in errors). No authentication required, no rate limit, no pagination — all matching offers are returned in one response (bounded by the number of active establishments).",
+          "description": "Search the Adaga ON_REQUEST network for a stay. VERIFIED establishments return indicative offers with total prices in euro cents, sorted by price; these are NOT real-time inventory guarantees and NOT confirmations. LISTED establishments are appended as \"listed_matches\" for visibility only. Workflow: (1) call this, (2) pick a verified offer, (3) call network_book with traveler details AND a unique idempotency_key, (4) follow the returned status and next_action; use network_booking_status after an uncertain result. A tenant that does not answer within 6 s is skipped. Dates YYYY-MM-DD, max 30 nights. No authentication required; bounded by deployment-level abuse protection; no pagination.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalProperties": false,
@@ -165,10 +258,10 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:25d5b3d898c6ca776dd2ef81f719f6e1d7362aef86e8d034bf2e8b48f3e1c3ff"
+          "digest": "sha256:6f149de596604cfffcc06b1a7a75411bae48517327e8b03752317c1d7fd4574d"
         }
       ],
-      "digest": "sha256:90a2cc08512dad4951e8072c5d1e792b651695f5c69290018267271f96078367"
+      "digest": "sha256:e919ee89b5890fe128617a7d655510733c2dc536f8f0798b7c58e1e63f567890"
     }
   }
 }

@@ -13,7 +13,7 @@
       },
       "protocol": {
         "era": "legacy",
-        "version": "2025-03-26"
+        "version": "2025-06-18"
       },
       "serverInfo": {
         "name": "transcriptfeed",
@@ -32,9 +32,65 @@
           "description": "Retrieve transcripts (with optional noise stripping and RAG chunks) for up to 100 public YouTube videos (10 max on Trial) from video_ids, a playlist, or a channel tab. idempotentHint: true denotes read-only data semantics; repeated calls consume credits (1 cr live / 0.5 cr cached) unless deduplicated via cache or Idempotency-Key.",
           "inputSchema": {
             "additionalProperties": false,
+            "oneOf": [
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": ["playlist"]
+                    },
+                    {
+                      "required": ["channel"]
+                    },
+                    {
+                      "required": ["limit"]
+                    },
+                    {
+                      "required": ["tab"]
+                    },
+                    {
+                      "required": ["sort"]
+                    }
+                  ]
+                },
+                "required": ["video_ids"]
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": ["video_ids"]
+                    },
+                    {
+                      "required": ["channel"]
+                    },
+                    {
+                      "required": ["tab"]
+                    },
+                    {
+                      "required": ["sort"]
+                    }
+                  ]
+                },
+                "required": ["playlist"]
+              },
+              {
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": ["video_ids"]
+                    },
+                    {
+                      "required": ["playlist"]
+                    }
+                  ]
+                },
+                "required": ["channel"]
+              }
+            ],
             "properties": {
               "channel": {
-                "description": "Channel ID (UC...), @handle, or URL to expand synchronously (0 cr discovery). Mutually exclusive with video_ids and playlist.",
+                "description": "Channel ID (UC...), @handle, or URL to expand synchronously (0 cr discovery; supports tab, sort, and limit). Mutually exclusive with video_ids and playlist.",
                 "maxLength": 2048,
                 "minLength": 1,
                 "type": "string"
@@ -44,6 +100,16 @@
                 "maximum": 4096,
                 "minimum": 64,
                 "type": "integer"
+              },
+              "contextual_prefix": {
+                "default": false,
+                "description": "Prepend video title and chapter context to each RAG chunk (requires format=json and chunk_tokens).",
+                "type": "boolean"
+              },
+              "end_seconds": {
+                "description": "Optional exclusive end offset in seconds to slice transcript cues (must be greater than start_seconds when both are set).",
+                "exclusiveMinimum": 0,
+                "type": "number"
               },
               "format": {
                 "default": "json",
@@ -72,8 +138,8 @@
                 "type": "string"
               },
               "limit": {
-                "default": 25,
-                "description": "Maximum unique videos to expand from playlist or channel (1 to 100). Rejected with video_ids.",
+                "default": 10,
+                "description": "Maximum unique videos to expand (only when source is playlist or channel, 1 to 100; default 10; trial max 10). Rejected with video_ids.",
                 "maximum": 100,
                 "minimum": 1,
                 "type": "integer"
@@ -91,16 +157,21 @@
                 "type": "integer"
               },
               "playlist": {
-                "description": "YouTube playlist ID or URL to expand synchronously (0 cr discovery). Mutually exclusive with video_ids and channel.",
+                "description": "YouTube playlist ID or URL to expand synchronously (0 cr discovery; supports limit). Mutually exclusive with video_ids and channel; do not pass tab or sort.",
                 "maxLength": 2048,
                 "minLength": 1,
                 "type": "string"
               },
               "sort": {
                 "default": "latest",
-                "description": "Channel sort order when source is channel: latest, popular, or oldest.",
+                "description": "Channel sort order (only when source is channel): latest, popular, or oldest.",
                 "enum": ["latest", "popular", "oldest"],
                 "type": "string"
+              },
+              "start_seconds": {
+                "description": "Optional inclusive start offset in seconds to slice transcript cues.",
+                "minimum": 0,
+                "type": "number"
               },
               "strip_noise": {
                 "default": false,
@@ -114,12 +185,17 @@
               },
               "tab": {
                 "default": "videos",
-                "description": "Channel tab when source is channel: videos, shorts, or streams.",
+                "description": "Channel tab (only when source is channel): videos, shorts, or streams.",
                 "enum": ["videos", "shorts", "streams"],
                 "type": "string"
               },
+              "translate_to": {
+                "description": "Optional BCP-47 target language code for native YouTube caption translation when the resolved track is translatable (e.g. \"es\", \"fr\", \"ja\").",
+                "maxLength": 32,
+                "type": "string"
+              },
               "video_ids": {
-                "description": "Array of 1 to 100 YouTube video IDs or URLs. Mutually exclusive with playlist and channel.",
+                "description": "Array of 1 to 100 YouTube video IDs or URLs. Mutually exclusive with playlist and channel; do not pass limit, tab, or sort.",
                 "items": {
                   "maxLength": 2048,
                   "minLength": 1,
@@ -128,6 +204,535 @@
                 "maxItems": 100,
                 "minItems": 1,
                 "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["credits_charged", "format", "results", "summary", "transcriptfeed"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "credits_charged": {
+                "type": "number"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "format": {
+                "enum": ["json", "markdown", "srt", "text"],
+                "type": "string"
+              },
+              "results": {
+                "items": {
+                  "properties": {
+                    "cached": {
+                      "type": "boolean"
+                    },
+                    "credits_charged": {
+                      "type": "number"
+                    },
+                    "error": {
+                      "properties": {
+                        "available_languages": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": ["code", "message"],
+                      "type": "object"
+                    },
+                    "status": {
+                      "enum": ["ok", "error"],
+                      "type": "string"
+                    },
+                    "transcript": {
+                      "oneOf": [
+                        {
+                          "properties": {
+                            "approx_total_tokens": {
+                              "description": "Approximate LLM token count across the transcript.",
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "available_languages": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "cache_age_seconds": {
+                              "type": "integer"
+                            },
+                            "cached": {
+                              "type": "boolean"
+                            },
+                            "channel": {
+                              "type": "string"
+                            },
+                            "channel_id": {
+                              "type": "string"
+                            },
+                            "chapters": {
+                              "description": "Best-effort chapter markers derived from video description timestamps.",
+                              "items": {
+                                "properties": {
+                                  "start_seconds": {
+                                    "type": "number"
+                                  },
+                                  "title": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["start_seconds", "title"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "chunks": {
+                              "items": {
+                                "properties": {
+                                  "approx_tokens": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "chapter_index": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "chapter_title": {
+                                    "type": "string"
+                                  },
+                                  "chunk_id": {
+                                    "description": "Deterministic stable chunk identifier anchored to the video and cue time span.",
+                                    "type": "string"
+                                  },
+                                  "contextual_prefix": {
+                                    "description": "Optional video and chapter context prefix for RAG retrieval embeddings.",
+                                    "type": "string"
+                                  },
+                                  "end": {
+                                    "description": "Chunk end offset in seconds.",
+                                    "type": "number"
+                                  },
+                                  "index": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "start": {
+                                    "description": "Chunk start offset in seconds.",
+                                    "type": "number"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "timestamp_url": {
+                                    "format": "uri",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["approx_tokens", "end", "index", "start", "text", "timestamp_url"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "content": {
+                              "description": "Rendered Markdown, SRT, or plain text when format is markdown, srt, or text.",
+                              "type": "string"
+                            },
+                            "content_hash": {
+                              "description": "Deterministic SHA-256 hex digest of normalized caption cues for deduplication and change detection.",
+                              "type": "string"
+                            },
+                            "credits_charged": {
+                              "type": "number"
+                            },
+                            "duration_seconds": {
+                              "type": "integer"
+                            },
+                            "fetched_at": {
+                              "description": "UTC timestamp when this transcript snapshot was extracted.",
+                              "format": "date-time",
+                              "type": "string"
+                            },
+                            "format": {
+                              "enum": ["json", "markdown", "srt", "text"],
+                              "type": "string"
+                            },
+                            "language": {
+                              "type": "string"
+                            },
+                            "published_at": {
+                              "description": "Video publication timestamp when available.",
+                              "format": "date-time",
+                              "type": ["string", "null"]
+                            },
+                            "requested_language": {
+                              "type": "string"
+                            },
+                            "segments": {
+                              "items": {
+                                "properties": {
+                                  "duration": {
+                                    "description": "Cue length in seconds.",
+                                    "type": "number"
+                                  },
+                                  "start": {
+                                    "description": "Cue start offset in seconds.",
+                                    "type": "number"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["duration", "start", "text"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "stt_billed_minutes": {
+                              "deprecated": true,
+                              "description": "Deprecated compatibility ceiling in whole minutes. Use stt_billed_seconds for exact billing.",
+                              "type": "integer"
+                            },
+                            "stt_billed_seconds": {
+                              "description": "Audio seconds billed for opt-in STT fallback (10s minimum; 0.1 credit/sec).",
+                              "type": "integer"
+                            },
+                            "stt_detected_language": {
+                              "description": "Language detected by speech-to-text when stt_fallback was executed.",
+                              "type": "string"
+                            },
+                            "stt_model": {
+                              "description": "Speech-to-text model identifier when stt_fallback was executed.",
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "transcript_source": {
+                              "enum": ["native_caption", "auto_caption", "stt_fallback"],
+                              "type": "string"
+                            },
+                            "translated_to": {
+                              "description": "Target BCP-47 language code when native caption translation (translate_to) was applied.",
+                              "type": "string"
+                            },
+                            "video_id": {
+                              "type": "string"
+                            },
+                            "word_count": {
+                              "description": "Approximate word count across transcript cues.",
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": ["cached", "channel", "credits_charged", "duration_seconds", "format", "language", "segments", "title", "transcript_source", "video_id"],
+                          "type": "object"
+                        },
+                        {
+                          "not": {
+                            "required": ["segments"]
+                          },
+                          "properties": {
+                            "approx_total_tokens": {
+                              "description": "Approximate LLM token count across the transcript.",
+                              "minimum": 0,
+                              "type": "integer"
+                            },
+                            "available_languages": {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            "cache_age_seconds": {
+                              "type": "integer"
+                            },
+                            "cached": {
+                              "type": "boolean"
+                            },
+                            "channel": {
+                              "type": "string"
+                            },
+                            "channel_id": {
+                              "type": "string"
+                            },
+                            "chapters": {
+                              "description": "Best-effort chapter markers derived from video description timestamps.",
+                              "items": {
+                                "properties": {
+                                  "start_seconds": {
+                                    "type": "number"
+                                  },
+                                  "title": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["start_seconds", "title"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "chunks": {
+                              "items": {
+                                "properties": {
+                                  "approx_tokens": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "chapter_index": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "chapter_title": {
+                                    "type": "string"
+                                  },
+                                  "chunk_id": {
+                                    "description": "Deterministic stable chunk identifier anchored to the video and cue time span.",
+                                    "type": "string"
+                                  },
+                                  "contextual_prefix": {
+                                    "description": "Optional video and chapter context prefix for RAG retrieval embeddings.",
+                                    "type": "string"
+                                  },
+                                  "end": {
+                                    "description": "Chunk end offset in seconds.",
+                                    "type": "number"
+                                  },
+                                  "index": {
+                                    "minimum": 0,
+                                    "type": "integer"
+                                  },
+                                  "start": {
+                                    "description": "Chunk start offset in seconds.",
+                                    "type": "number"
+                                  },
+                                  "text": {
+                                    "type": "string"
+                                  },
+                                  "timestamp_url": {
+                                    "format": "uri",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": ["approx_tokens", "end", "index", "start", "text", "timestamp_url"],
+                                "type": "object"
+                              },
+                              "type": "array"
+                            },
+                            "content_hash": {
+                              "description": "Deterministic SHA-256 hex digest of normalized caption cues for deduplication and change detection.",
+                              "type": "string"
+                            },
+                            "credits_charged": {
+                              "type": "number"
+                            },
+                            "duration_seconds": {
+                              "type": "integer"
+                            },
+                            "fetched_at": {
+                              "description": "UTC timestamp when this transcript snapshot was extracted.",
+                              "format": "date-time",
+                              "type": "string"
+                            },
+                            "format": {
+                              "const": "json",
+                              "type": "string"
+                            },
+                            "language": {
+                              "type": "string"
+                            },
+                            "published_at": {
+                              "description": "Video publication timestamp when available.",
+                              "format": "date-time",
+                              "type": ["string", "null"]
+                            },
+                            "requested_language": {
+                              "type": "string"
+                            },
+                            "stt_billed_minutes": {
+                              "deprecated": true,
+                              "description": "Deprecated compatibility ceiling in whole minutes. Use stt_billed_seconds for exact billing.",
+                              "type": "integer"
+                            },
+                            "stt_billed_seconds": {
+                              "description": "Audio seconds billed for opt-in STT fallback (10s minimum; 0.1 credit/sec).",
+                              "type": "integer"
+                            },
+                            "stt_detected_language": {
+                              "description": "Language detected by speech-to-text when stt_fallback was executed.",
+                              "type": "string"
+                            },
+                            "stt_model": {
+                              "description": "Speech-to-text model identifier when stt_fallback was executed.",
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            },
+                            "transcript_source": {
+                              "enum": ["native_caption", "auto_caption", "stt_fallback"],
+                              "type": "string"
+                            },
+                            "translated_to": {
+                              "description": "Target BCP-47 language code when native caption translation (translate_to) was applied.",
+                              "type": "string"
+                            },
+                            "video_id": {
+                              "type": "string"
+                            },
+                            "word_count": {
+                              "description": "Approximate word count across transcript cues.",
+                              "minimum": 0,
+                              "type": "integer"
+                            }
+                          },
+                          "required": ["cached", "channel", "chunks", "credits_charged", "duration_seconds", "format", "language", "title", "transcript_source", "video_id"],
+                          "type": "object"
+                        }
+                      ]
+                    },
+                    "video_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["cached", "credits_charged", "status", "video_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "source": {
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "sort": {
+                    "enum": ["latest", "popular", "oldest"],
+                    "type": "string"
+                  },
+                  "tab": {
+                    "enum": ["videos", "shorts", "streams"],
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "truncated": {
+                    "type": "boolean"
+                  },
+                  "type": {
+                    "enum": ["video_ids", "playlist", "channel"],
+                    "type": "string"
+                  }
+                },
+                "required": ["type"],
+                "type": "object"
+              },
+              "summary": {
+                "properties": {
+                  "cached": {
+                    "type": "integer"
+                  },
+                  "failed": {
+                    "type": "integer"
+                  },
+                  "succeeded": {
+                    "type": "integer"
+                  },
+                  "total": {
+                    "type": "integer"
+                  }
+                },
+                "required": ["cached", "failed", "succeeded", "total"],
+                "type": "object"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
               }
             },
             "type": "object"
@@ -144,7 +749,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:fded07b3d6521cf1a89f1f60a530b422e07112e93928fc2e75f5e84f489cfee5"
+          "digest": "sha256:e8b3ae26be57dbae8c3bd81d03fcde6ca109de5da08831636fd4f4823237f16d"
         },
         {
           "name": "youtube_get_account",
@@ -152,6 +757,177 @@
           "inputSchema": {
             "additionalProperties": false,
             "properties": {},
+            "type": "object"
+          },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["account_tier", "balance_credits", "balance_micro_credits", "billing_exempt", "credits_expire", "email", "lifetime_purchased_cents", "person_id", "rate_limit", "stt_configured", "stt_fallback_enabled", "suspended", "tier", "transcriptfeed", "trial_expires_at"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "account_tier": {
+                "enum": ["standard", "internal", "enterprise"],
+                "type": "string"
+              },
+              "balance_credits": {
+                "type": "number"
+              },
+              "balance_micro_credits": {
+                "type": "integer"
+              },
+              "billing_exempt": {
+                "type": "boolean"
+              },
+              "credits_expire": {
+                "type": "boolean"
+              },
+              "daily_free_rss_limit": {
+                "description": "Daily 0-credit direct RSS cap for GET /v1/youtube/channel/latest (0 when paid balance is 0).",
+                "type": "integer"
+              },
+              "email": {
+                "type": "string"
+              },
+              "entitlement_window_days": {
+                "description": "Rolling window duration in days used to determine elevated capacity tier entitlements (180).",
+                "type": "integer"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "lifetime_purchased_cents": {
+                "type": "integer"
+              },
+              "paid_baseline_active": {
+                "description": "True when a prior paid account has under $10 in rolling 180-day qualifying spend and operates on Paid Baseline limits.",
+                "type": "boolean"
+              },
+              "person_id": {
+                "type": "string"
+              },
+              "qualifying_180d_cents": {
+                "description": "Net qualifying purchases in USD cents within the rolling 180-day entitlement window.",
+                "type": "integer"
+              },
+              "rate_limit": {
+                "properties": {
+                  "concurrency": {
+                    "type": "integer"
+                  },
+                  "qps": {
+                    "type": "integer"
+                  },
+                  "upstream_concurrency": {
+                    "description": "Per-account concurrent upstream extraction worker limit.",
+                    "type": "integer"
+                  }
+                },
+                "required": ["concurrency", "qps"],
+                "type": "object"
+              },
+              "stt_configured": {
+                "type": "boolean"
+              },
+              "stt_fallback_enabled": {
+                "type": "boolean"
+              },
+              "suspended": {
+                "type": "boolean"
+              },
+              "tier": {
+                "type": "string"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              },
+              "trial_expires_at": {
+                "format": "date-time",
+                "type": ["string", "null"]
+              },
+              "unsettled_debt_credits": {
+                "description": "Outstanding credit debt from refunded or disputed spent credits, settled automatically on the next top-up or dispute win.",
+                "type": "number"
+              },
+              "unsettled_debt_micro_credits": {
+                "description": "Outstanding credit debt in integer micro-credits.",
+                "type": "integer"
+              }
+            },
             "type": "object"
           },
           "annotations": {
@@ -166,7 +942,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:09d62871bfcc3392565564b89136cfc8f9214ec4376415dc1a6f0a77a56bc068"
+          "digest": "sha256:63706d500294bd909587d64de26d1679ca28b8469c859dab91f71cf0b4d6a27b"
         },
         {
           "name": "youtube_get_channel_latest",
@@ -194,6 +970,165 @@
             "required": ["channel"],
             "type": "object"
           },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["cached", "channel_id", "count", "credits_charged", "fetched_at", "items", "transcriptfeed"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cache_age_seconds": {
+                "type": "integer"
+              },
+              "cached": {
+                "type": "boolean"
+              },
+              "channel_id": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer"
+              },
+              "credits_charged": {
+                "const": 0,
+                "type": "number"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "fetched_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "handle": {
+                "type": "string"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "description": {
+                      "type": "string"
+                    },
+                    "is_short": {
+                      "type": "boolean"
+                    },
+                    "like_count_estimate": {
+                      "type": "integer"
+                    },
+                    "published_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "thumbnail_url": {
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "url": {
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "video_id": {
+                      "type": "string"
+                    },
+                    "view_count": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": ["is_short", "published_at", "title", "url", "video_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "title": {
+                "type": "string"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
           "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -206,7 +1141,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:5ab29dd07b52837a42e14a1cc5cb3b8e5141e03d2cb0a5df9a5a239bee34d244"
+          "digest": "sha256:46d9c0f62f6995b8c5a376f2dafd754bccee71482b65da9d108b7d94d63358cb"
         },
         {
           "name": "youtube_get_comments",
@@ -247,6 +1182,176 @@
             "required": ["video"],
             "type": "object"
           },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["cached", "comments_disabled", "credits_charged", "has_more", "items", "next_cursor", "sort", "total_comment_count", "transcriptfeed", "video_id"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cache_age_seconds": {
+                "type": "integer"
+              },
+              "cached": {
+                "type": "boolean"
+              },
+              "comments_disabled": {
+                "type": "boolean"
+              },
+              "credits_charged": {
+                "type": "number"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "author_avatar_url": {
+                      "format": "uri",
+                      "type": "string"
+                    },
+                    "author_channel_id": {
+                      "type": "string"
+                    },
+                    "author_is_creator": {
+                      "type": "boolean"
+                    },
+                    "author_is_verified": {
+                      "type": "boolean"
+                    },
+                    "author_name": {
+                      "type": "string"
+                    },
+                    "comment_id": {
+                      "type": "string"
+                    },
+                    "is_hearted": {
+                      "type": "boolean"
+                    },
+                    "is_pinned": {
+                      "type": "boolean"
+                    },
+                    "like_count": {
+                      "type": "integer"
+                    },
+                    "like_count_text": {
+                      "type": "string"
+                    },
+                    "published_text": {
+                      "type": "string"
+                    },
+                    "reply_count": {
+                      "type": "integer"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["author_is_creator", "author_is_verified", "author_name", "comment_id", "is_hearted", "is_pinned", "published_text", "reply_count", "text"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_cursor": {
+                "type": ["string", "null"]
+              },
+              "sort": {
+                "enum": ["top", "newest"],
+                "type": "string"
+              },
+              "total_comment_count": {
+                "type": ["integer", "null"]
+              },
+              "total_comment_count_text": {
+                "type": "string"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              },
+              "video_id": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -259,7 +1364,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:91cef1002d7bb55b22fa4e95cf314f0364137142dcf7bff3a789e8ffce291f69"
+          "digest": "sha256:44c4f10ebcdaf94e61bb9c3348bd3048c1bb5704cbc6b6c615739222d0e19dd0"
         },
         {
           "name": "youtube_get_playlist",
@@ -294,6 +1399,168 @@
             "required": ["playlist"],
             "type": "object"
           },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["cached", "credits_charged", "has_more", "items", "next_cursor", "playlist_id", "transcriptfeed"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cache_age_seconds": {
+                "type": "integer"
+              },
+              "cached": {
+                "type": "boolean"
+              },
+              "channel_id": {
+                "type": "string"
+              },
+              "channel_title": {
+                "type": "string"
+              },
+              "credits_charged": {
+                "type": "number"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "item_count": {
+                "type": "integer"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "channel_id": {
+                      "type": "string"
+                    },
+                    "channel_title": {
+                      "type": "string"
+                    },
+                    "duration_seconds": {
+                      "type": "integer"
+                    },
+                    "duration_text": {
+                      "type": "string"
+                    },
+                    "position": {
+                      "type": "integer"
+                    },
+                    "published_text": {
+                      "type": "string"
+                    },
+                    "thumbnail_url": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "video_id": {
+                      "type": "string"
+                    },
+                    "view_count": {
+                      "type": "integer"
+                    },
+                    "view_count_text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["title", "video_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_cursor": {
+                "type": ["string", "null"]
+              },
+              "playlist_id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
           "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -306,7 +1573,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:b53cc568c98784ade011a1353c1e6844f5738dd6eac2d9ee5d68b10444df53a9"
+          "digest": "sha256:aecf6b21935af9ec8dc180a3d18d21d3fcf08fdbd7a1100b4451c44b1567029a"
         },
         {
           "name": "youtube_get_transcript",
@@ -320,9 +1587,19 @@
                 "minimum": 64,
                 "type": "integer"
               },
+              "contextual_prefix": {
+                "default": false,
+                "description": "Prepend video title and chapter context to each RAG chunk (requires format=json and chunk_tokens).",
+                "type": "boolean"
+              },
+              "end_seconds": {
+                "description": "Optional exclusive end offset in seconds to slice transcript cues (must be greater than start_seconds when both are set).",
+                "exclusiveMinimum": 0,
+                "type": "number"
+              },
               "format": {
                 "default": "json",
-                "description": "Output format: json, markdown, srt, or text.",
+                "description": "Output format: json, markdown, srt, or text. Prefer markdown/text or json with chunk_tokens + include_segments=false for compact context usage.",
                 "enum": ["json", "markdown", "srt", "text"],
                 "type": "string"
               },
@@ -352,6 +1629,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "start_seconds": {
+                "description": "Optional inclusive start offset in seconds to slice transcript cues.",
+                "minimum": 0,
+                "type": "number"
+              },
               "strip_noise": {
                 "default": false,
                 "description": "Remove bracketed non-speech cues such as [Music] and [Applause] before formatting or chunking.",
@@ -362,6 +1644,11 @@
                 "description": "Opt into AI speech-to-text transcription when captions are missing (paid packs only; requires a single explicit language code).",
                 "type": "boolean"
               },
+              "translate_to": {
+                "description": "Optional BCP-47 target language code for native YouTube caption translation when the resolved track is translatable (e.g. \"es\", \"fr\", \"ja\").",
+                "maxLength": 32,
+                "type": "string"
+              },
               "video": {
                 "description": "11-character YouTube video ID or canonical YouTube URL.",
                 "maxLength": 2048,
@@ -370,6 +1657,300 @@
               }
             },
             "required": ["video"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "required": ["segments"]
+              },
+              {
+                "required": ["chunks"]
+              },
+              {
+                "properties": {
+                  "format": {
+                    "enum": ["markdown", "srt", "text"]
+                  }
+                },
+                "required": ["format"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "if": {
+              "required": ["chunks"]
+            },
+            "not": {
+              "required": ["content"]
+            },
+            "oneOf": [
+              {
+                "required": ["cached", "channel", "credits_charged", "duration_seconds", "format", "language", "title", "transcript_source", "transcriptfeed", "video_id"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "approx_total_tokens": {
+                "description": "Approximate LLM token count across the transcript.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "available_languages": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cache_age_seconds": {
+                "type": "integer"
+              },
+              "cached": {
+                "type": "boolean"
+              },
+              "channel": {
+                "type": "string"
+              },
+              "channel_id": {
+                "type": "string"
+              },
+              "chapters": {
+                "description": "Best-effort chapter markers derived from video description timestamps.",
+                "items": {
+                  "properties": {
+                    "start_seconds": {
+                      "type": "number"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["start_seconds", "title"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "chunks": {
+                "items": {
+                  "properties": {
+                    "approx_tokens": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "chapter_index": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "chapter_title": {
+                      "type": "string"
+                    },
+                    "chunk_id": {
+                      "description": "Deterministic stable chunk identifier anchored to the video and cue time span.",
+                      "type": "string"
+                    },
+                    "contextual_prefix": {
+                      "description": "Optional video and chapter context prefix for RAG retrieval embeddings.",
+                      "type": "string"
+                    },
+                    "end": {
+                      "description": "Chunk end offset in seconds.",
+                      "type": "number"
+                    },
+                    "index": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "start": {
+                      "description": "Chunk start offset in seconds.",
+                      "type": "number"
+                    },
+                    "text": {
+                      "type": "string"
+                    },
+                    "timestamp_url": {
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["approx_tokens", "end", "index", "start", "text", "timestamp_url"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "content_hash": {
+                "description": "Deterministic SHA-256 hex digest of normalized caption cues for deduplication and change detection.",
+                "type": "string"
+              },
+              "credits_charged": {
+                "type": "number"
+              },
+              "duration_seconds": {
+                "type": "integer"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "fetched_at": {
+                "description": "UTC timestamp when this transcript snapshot was extracted.",
+                "format": "date-time",
+                "type": "string"
+              },
+              "format": {
+                "enum": ["json", "markdown", "srt", "text"],
+                "type": "string"
+              },
+              "language": {
+                "type": "string"
+              },
+              "published_at": {
+                "description": "Video publication timestamp when available.",
+                "format": "date-time",
+                "type": ["string", "null"]
+              },
+              "requested_language": {
+                "type": "string"
+              },
+              "segments": {
+                "items": {
+                  "properties": {
+                    "duration": {
+                      "description": "Cue length in seconds.",
+                      "type": "number"
+                    },
+                    "start": {
+                      "description": "Cue start offset in seconds.",
+                      "type": "number"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["duration", "start", "text"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "stt_billed_minutes": {
+                "deprecated": true,
+                "description": "Deprecated compatibility ceiling in whole minutes. Use stt_billed_seconds for exact billing.",
+                "type": "integer"
+              },
+              "stt_billed_seconds": {
+                "description": "Audio seconds billed for opt-in STT fallback (10s minimum; 0.1 credit/sec).",
+                "type": "integer"
+              },
+              "stt_detected_language": {
+                "description": "Language detected by speech-to-text when stt_fallback was executed.",
+                "type": "string"
+              },
+              "stt_model": {
+                "description": "Speech-to-text model identifier when stt_fallback was executed.",
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "transcript_source": {
+                "enum": ["native_caption", "auto_caption", "stt_fallback"],
+                "type": "string"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              },
+              "translated_to": {
+                "description": "Target BCP-47 language code when native caption translation (translate_to) was applied.",
+                "type": "string"
+              },
+              "video_id": {
+                "type": "string"
+              },
+              "word_count": {
+                "description": "Approximate word count across transcript cues.",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "then": {
+              "properties": {
+                "format": {
+                  "const": "json"
+                }
+              }
+            },
             "type": "object"
           },
           "annotations": {
@@ -384,7 +1965,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:89cb12d222125b6b3fa03ad0538e03784533dfa56efd17f65118fe573ee7dc44"
+          "digest": "sha256:55b97abe43a8320700e6d3005c576c1ece2c064435ec499f8716af2dfabf59c4"
         },
         {
           "name": "youtube_get_video",
@@ -407,6 +1988,155 @@
             "required": ["video"],
             "type": "object"
           },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["available_languages", "cached", "channel_id", "channel_title", "chapters", "credits_charged", "duration_seconds", "published_at", "title", "transcriptfeed", "video_id", "view_count"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "available_languages": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "cache_age_seconds": {
+                "type": "integer"
+              },
+              "cached": {
+                "type": "boolean"
+              },
+              "channel_id": {
+                "type": "string"
+              },
+              "channel_title": {
+                "type": "string"
+              },
+              "chapters": {
+                "description": "Best-effort chapter markers derived from video description timestamps.",
+                "items": {
+                  "properties": {
+                    "start_seconds": {
+                      "type": "number"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["start_seconds", "title"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "credits_charged": {
+                "type": "number"
+              },
+              "description": {
+                "type": "string"
+              },
+              "duration_seconds": {
+                "type": "integer"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "published_at": {
+                "format": "date-time",
+                "type": ["string", "null"]
+              },
+              "thumbnail_url": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              },
+              "video_id": {
+                "type": "string"
+              },
+              "view_count": {
+                "type": ["integer", "null"]
+              }
+            },
+            "type": "object"
+          },
           "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -419,7 +2149,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:4e39b46999862cef32950a15e82c425002d8b7d73b73891feb5cdb4dcc095be1"
+          "digest": "sha256:2079a7f1e06475a4bfe55e6c5d05c940f6e3da80439df112b5ffd1eac3452a68"
         },
         {
           "name": "youtube_list_channel_videos",
@@ -466,6 +2196,167 @@
             "required": ["channel"],
             "type": "object"
           },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["cached", "channel_id", "credits_charged", "has_more", "items", "next_cursor", "transcriptfeed"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cache_age_seconds": {
+                "type": "integer"
+              },
+              "cached": {
+                "type": "boolean"
+              },
+              "channel_id": {
+                "type": "string"
+              },
+              "credits_charged": {
+                "type": "number"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "handle": {
+                "type": "string"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "channel_id": {
+                      "type": "string"
+                    },
+                    "channel_title": {
+                      "type": "string"
+                    },
+                    "duration_seconds": {
+                      "type": "integer"
+                    },
+                    "duration_text": {
+                      "type": "string"
+                    },
+                    "published_text": {
+                      "type": "string"
+                    },
+                    "thumbnail_url": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "video_id": {
+                      "type": "string"
+                    },
+                    "view_count": {
+                      "type": "integer"
+                    },
+                    "view_count_text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["title", "video_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_cursor": {
+                "type": ["string", "null"]
+              },
+              "sort": {
+                "enum": ["latest", "popular", "oldest"],
+                "type": "string"
+              },
+              "tab": {
+                "enum": ["videos", "shorts", "streams"],
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
           "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -478,7 +2369,445 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:710080c34e1705aa3de41931ab5cb55317c10494d1c015291ca2a91f9d37582f"
+          "digest": "sha256:e5cd41012b17127d4f0f95df9c10ea74bd88451796f6b102a6ccb988fa1440d3"
+        },
+        {
+          "name": "youtube_list_monitor_deliveries",
+          "description": "List cursor-paginated webhook delivery logs for a YouTube channel monitor (0 credits).",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "cursor": {
+                "description": "Opaque pagination cursor from a previous deliveries page.",
+                "maxLength": 4096,
+                "type": "string"
+              },
+              "limit": {
+                "default": 25,
+                "description": "Maximum webhook delivery rows per page (1 to 100).",
+                "maximum": 100,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "monitor_id": {
+                "description": "Channel monitor identifier returned by youtube_list_monitors.",
+                "maxLength": 128,
+                "minLength": 4,
+                "type": "string"
+              }
+            },
+            "required": ["monitor_id"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["has_more", "items", "monitor_id", "next_cursor", "transcriptfeed"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "attempts": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "created_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "delivered_at": {
+                      "format": "date-time",
+                      "type": ["string", "null"]
+                    },
+                    "destination_version": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "error_message": {
+                      "type": ["string", "null"]
+                    },
+                    "event_type": {
+                      "enum": ["video.published", "monitor.test"],
+                      "type": "string"
+                    },
+                    "http_status": {
+                      "type": ["integer", "null"]
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "latency_ms": {
+                      "minimum": 0,
+                      "type": ["integer", "null"]
+                    },
+                    "monitor_id": {
+                      "type": "string"
+                    },
+                    "next_attempt_at": {
+                      "format": "date-time",
+                      "type": ["string", "null"]
+                    },
+                    "payload_summary": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "status": {
+                      "enum": ["preparing", "pending", "retrying", "delivered", "failed", "cancelled"],
+                      "type": "string"
+                    },
+                    "terminal_at": {
+                      "format": "date-time",
+                      "type": ["string", "null"]
+                    },
+                    "transcript_status": {
+                      "enum": ["not_requested", "available", "captions_unavailable", "insufficient_credits", "plan_ineligible", "upstream_error", "too_large", null],
+                      "type": ["string", "null"]
+                    },
+                    "video_id": {
+                      "type": ["string", "null"]
+                    }
+                  },
+                  "required": ["attempts", "created_at", "delivered_at", "destination_version", "error_message", "event_type", "http_status", "id", "latency_ms", "monitor_id", "next_attempt_at", "payload_summary", "status", "terminal_at", "transcript_status", "video_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "monitor_id": {
+                "type": "string"
+              },
+              "next_cursor": {
+                "type": ["string", "null"]
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:1d5dee92ec7b26a739eea9d3b478dbdc4794b8025d7d8560570787324bdffdc1"
+        },
+        {
+          "name": "youtube_list_monitors",
+          "description": "List configured YouTube channel monitors and active tier quota limits (0 credits).",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {},
+            "type": "object"
+          },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["active_count", "items", "limits", "total_count", "transcriptfeed"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "active_count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "auto_transcript": {
+                      "type": "boolean"
+                    },
+                    "channel_handle": {
+                      "type": ["string", "null"]
+                    },
+                    "channel_id": {
+                      "type": "string"
+                    },
+                    "channel_title": {
+                      "type": ["string", "null"]
+                    },
+                    "chunk_tokens": {
+                      "maximum": 4096,
+                      "minimum": 64,
+                      "type": ["integer", "null"]
+                    },
+                    "circuit_open_until": {
+                      "format": "date-time",
+                      "type": ["string", "null"]
+                    },
+                    "consecutive_failures": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "created_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "delivery_consecutive_failures": {
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "destination_version": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "include_shorts": {
+                      "type": "boolean"
+                    },
+                    "last_error": {
+                      "type": ["string", "null"]
+                    },
+                    "last_polled_at": {
+                      "format": "date-time",
+                      "type": ["string", "null"]
+                    },
+                    "next_poll_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "poll_interval_minutes": {
+                      "maximum": 1440,
+                      "minimum": 5,
+                      "type": "integer"
+                    },
+                    "signing_secret_prefix": {
+                      "type": "string"
+                    },
+                    "signing_secret_version": {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "transcript_lang": {
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "format": "date-time",
+                      "type": "string"
+                    },
+                    "webhook_url": {
+                      "format": "uri",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["auto_transcript", "channel_handle", "channel_id", "channel_title", "chunk_tokens", "circuit_open_until", "consecutive_failures", "created_at", "delivery_consecutive_failures", "destination_version", "enabled", "id", "include_shorts", "last_error", "last_polled_at", "next_poll_at", "poll_interval_minutes", "signing_secret_prefix", "signing_secret_version", "transcript_lang", "updated_at", "webhook_url"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "limits": {
+                "properties": {
+                  "auto_transcript_allowed": {
+                    "type": "boolean"
+                  },
+                  "max_monitors": {
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "min_poll_interval_minutes": {
+                    "minimum": 5,
+                    "type": "integer"
+                  },
+                  "tier": {
+                    "type": "string"
+                  }
+                },
+                "required": ["auto_transcript_allowed", "max_monitors", "min_poll_interval_minutes", "tier"],
+                "type": "object"
+              },
+              "total_count": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:e3c3cf70d4ab961e637ec60696a4598fd8b6a5abc40cfc0129cb5e617e551f75"
         },
         {
           "name": "youtube_search_videos",
@@ -535,6 +2864,178 @@
             "required": ["q"],
             "type": "object"
           },
+          "outputSchema": {
+            "oneOf": [
+              {
+                "required": ["cached", "credits_charged", "has_more", "items", "next_cursor", "query", "transcriptfeed"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "cache_age_seconds": {
+                "type": "integer"
+              },
+              "cached": {
+                "type": "boolean"
+              },
+              "credits_charged": {
+                "type": "number"
+              },
+              "error": {
+                "properties": {
+                  "available_languages": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "code": {
+                    "description": "Machine-readable error code. Idempotency codes include invalid_idempotency_key (400), idempotency_conflict (409), idempotency_in_progress (409, Retry-After: 5), idempotency_replay_unavailable (409, >5 MiB settled response retained 24h), and idempotency_settlement_pending (409, unconfirmed settlement retained 24h).",
+                    "type": "string"
+                  },
+                  "credits_charged": {
+                    "const": 0,
+                    "description": "0 on confirmed non-billed errors (and on the HTTP 409 idempotency_replay_unavailable replay response itself; the prior execution already settled). Omitted on unconfirmed billing settlement responses (HTTP 503 and HTTP 409 idempotency_settlement_pending) where settlement status must be verified via operation_id.",
+                    "type": "number"
+                  },
+                  "credits_remaining": {
+                    "description": "Optional current account credit balance included on HTTP 402 and 429 responses when available.",
+                    "type": "number"
+                  },
+                  "details": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "message": {
+                    "type": "string"
+                  },
+                  "operation_id": {
+                    "description": "Logical billing operation ID returned on HTTP 503 unconfirmed billing settlement responses, HTTP 409 idempotency_settlement_pending responses (when credits_charged is omitted), and HTTP 409 idempotency_replay_unavailable responses.",
+                    "type": "string"
+                  },
+                  "recommended_pack": {
+                    "description": "Optional pack SKU recommended for HTTP 402 refill shortfalls or HTTP 429 tier rate-limit rejections (omitted on global capacity limits).",
+                    "enum": ["starter_pack", "growth_pack", "pro_pack", "scale_pack"],
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  },
+                  "retry_after_seconds": {
+                    "type": "integer"
+                  },
+                  "upgrade_url": {
+                    "description": "Optional pricing/top-up URL included on HTTP 402 and 429 responses.",
+                    "format": "uri",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message", "request_id"],
+                "type": "object"
+              },
+              "filters": {
+                "properties": {
+                  "duration": {
+                    "enum": ["short", "medium", "long"],
+                    "type": "string"
+                  },
+                  "sort": {
+                    "enum": ["relevance", "views"],
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": ["video", "shorts"],
+                    "type": "string"
+                  },
+                  "upload_date": {
+                    "enum": ["hour", "today", "week", "month", "year"],
+                    "type": "string"
+                  }
+                },
+                "required": ["sort", "type"],
+                "type": "object"
+              },
+              "has_more": {
+                "type": "boolean"
+              },
+              "items": {
+                "items": {
+                  "properties": {
+                    "channel_id": {
+                      "type": "string"
+                    },
+                    "channel_title": {
+                      "type": "string"
+                    },
+                    "description_snippet": {
+                      "type": "string"
+                    },
+                    "duration_seconds": {
+                      "type": "integer"
+                    },
+                    "duration_text": {
+                      "type": "string"
+                    },
+                    "published_text": {
+                      "type": "string"
+                    },
+                    "thumbnail_url": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "video_id": {
+                      "type": "string"
+                    },
+                    "view_count": {
+                      "type": "integer"
+                    },
+                    "view_count_text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["title", "video_id"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "next_cursor": {
+                "type": ["string", "null"]
+              },
+              "query": {
+                "type": "string"
+              },
+              "transcriptfeed": {
+                "properties": {
+                  "cache": {
+                    "enum": ["HIT", "MISS", "BYPASS"],
+                    "type": "string"
+                  },
+                  "cache_age_seconds": {
+                    "type": "integer"
+                  },
+                  "credits_remaining": {
+                    "type": "number"
+                  },
+                  "credits_used": {
+                    "type": "number"
+                  },
+                  "operation_id": {
+                    "type": "string"
+                  },
+                  "request_id": {
+                    "type": "string"
+                  }
+                },
+                "required": ["cache", "credits_remaining", "credits_used", "request_id"],
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
           "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -547,10 +3048,10 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:f39dea10678e6fbeb352f88f6e9ef5ef8f40624c9a1be70649e7c4798b789bdd"
+          "digest": "sha256:79de31d31396fcbe095baae4be3b84a9353966feec50326195d0194bd3a8b9c1"
         }
       ],
-      "digest": "sha256:2f5bfc616750a4e5655b310d07a0f5e3fdd1ba0bcb69763e521e611a6409961c"
+      "digest": "sha256:6ab035fc942ab9debb05adbaa15307de551457b49249f9eff8e734a85b165956"
     }
   }
 }

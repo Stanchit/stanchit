@@ -29,7 +29,7 @@
         {
           "name": "retrylatch_claim",
           "title": "Claim the one permitted attempt for an action",
-          "description": "Idempotency check for a side-effecting action such as an order, email or API write. Ask for permission to perform it exactly once across retries and parallel workers: the first claim of an intent wins and returns allow true; every later claim gets allow false. Call it immediately before the action, with one intent and one action description, worded the same on every retry. If the action has no intent yet, get one from retrylatch_intent and share it with every worker; never use a new intent on retry. Act only when allow is true, then report with retrylatch_finish. Use retrylatch_status to look without claiming. A different action for the same intent returns intent_mismatch. The receipt that proves you won is kept by the server and never returned. Needs X-Latch-Key and X-Latch-Agent headers set privately in the client transport. No key? Call it with demo set to true for a simulated run.",
+          "description": "Prevent duplicate API calls, orders and emails when agents retry. Works like an idempotency key for one side-effecting action. Ask for permission to perform it exactly once across retries and parallel workers: the first claim of an intent wins and returns allow true; every later claim gets allow false. Call it immediately before the action, with one intent and one action description, worded the same on every retry. If the action has no intent yet, get one from retrylatch_intent and share it with every worker; never use a new intent on retry. Act only when allow is true, then report with retrylatch_finish. An unresolved earlier attempt at the same action also blocks, even under another intent or after 24 hours. Low-risk actions only, not payments or refunds. A different action for the same intent returns intent_mismatch. Needs X-Latch-Key and X-Latch-Agent headers set privately in the client transport. No key? Call it with demo set to true for a simulated run.",
           "inputSchema": {
             "additionalProperties": false,
             "else": {
@@ -45,7 +45,7 @@
             },
             "properties": {
               "action": {
-                "description": "The exact action and its arguments as text, up to 1,000 characters, e.g. 'refund:order=1187:amount=42'. Save it with the intent and send the same text on every retry. Spacing is ignored; other wording for the same intent is refused. Hashed, never stored. Leave out secrets. Send this or fingerprint, not both.",
+                "description": "The exact action and its arguments as text, up to 1,000 characters, e.g. 'confirmation-email:order=1187'. Save it with the intent and send the same text on every retry. Spacing is ignored; other wording for the same intent is refused. Hashed, never stored. Leave out secrets. Send this or fingerprint, not both.",
                 "maxLength": 1000,
                 "pattern": "\\S",
                 "type": "string"
@@ -62,6 +62,11 @@
               "intent": {
                 "description": "ID of this action, from retrylatch_intent. Reuse the same ID on every retry and in every worker. You may create your own instead, once per action: Unix seconds, a dot, then 32 random lowercase hex characters.",
                 "pattern": "^[0-9]{10}[.][0-9a-f]{32}$",
+                "type": "string"
+              },
+              "reference": {
+                "description": "Optional: what you need to find this action at the provider later, such as an order number. For a signed payment, network:signer:nonce, plus the funding wallet if it differs. Never a signature, a signed payment or a private key. Stored encrypted with your workspace key and returned by status.",
+                "pattern": "^[A-Za-z0-9:_.-]{8,200}$",
                 "type": "string"
               }
             },
@@ -82,6 +87,10 @@
                 "description": "True when the intent was already claimed, by you or another worker. Do not act.",
                 "type": "boolean"
               },
+              "earlier_intent": {
+                "description": "True when the same action is unresolved under another intent. Do not act.",
+                "type": "boolean"
+              },
               "error": {
                 "description": "Present only on failure, for example workspace_key_required, intent_mismatch, unknown_intent or quota. Stop and reconcile.",
                 "type": "string"
@@ -90,7 +99,7 @@
                 "description": "On failure, where to try a safe demo."
               },
               "expires_at": {
-                "description": "Unix seconds, 24 hours after the intent was issued. After this the intent cannot be claimed or finished.",
+                "description": "Unix seconds, 24 hours after the intent was issued. After this the intent cannot be claimed. An unresolved attempt still blocks the action and can be recorded as done.",
                 "type": "integer"
               },
               "field": {
@@ -101,12 +110,24 @@
                 "description": "On failure, how to fix the call.",
                 "type": "string"
               },
+              "limit": {
+                "description": "On quota, the limit that was reached.",
+                "type": "string"
+              },
               "next": {
                 "description": "On a win: act once now, then call retrylatch_finish.",
                 "type": "string"
               },
+              "reference": {
+                "description": "The reference saved with this attempt, if any. Use it to look the action up at the provider.",
+                "type": "string"
+              },
+              "retry_after": {
+                "description": "On quota, seconds to wait before repeating the same request.",
+                "type": "integer"
+              },
               "state": {
-                "description": "pending: claimed, outcome not yet recorded. done or uncertain: finished; neither can reopen.",
+                "description": "pending: claimed, outcome not yet recorded. uncertain: may have happened, can still become done. done: final.",
                 "enum": ["pending", "done", "uncertain"],
                 "type": "string"
               }
@@ -125,12 +146,12 @@
             "openWorld": false,
             "readOnly": false
           },
-          "digest": "sha256:c359db2f28aa5dbb230ea3fba91b1a044bf9bed4bb8828d27a64cb3d1f7ce81a"
+          "digest": "sha256:da2528a63fad2daf92e3810210c8fad59385e42f83f48781a4ce4ef84fa42834"
         },
         {
           "name": "retrylatch_finish",
           "title": "Record the outcome of a claimed action",
-          "description": "Record whether the action you claimed with retrylatch_claim succeeded (done) or might have happened (uncertain), so other workers stop waiting and never retry it. Call it once after attempting the action, from the same agent that won the claim; it works only for claims made through this endpoint. Use uncertain whenever you cannot confirm the outcome, for example after a timeout. Neither outcome can be changed or reopened; repeating the same outcome is safe, a different one returns terminal_state. No key? Call it with demo set to true for a simulated run.",
+          "description": "Record whether the action you claimed with retrylatch_claim succeeded (done) or might have happened (uncertain), so other workers stop waiting and never retry it. Call it after attempting the action, from the same agent that won the claim; it works only for claims made through this endpoint. Use uncertain whenever you cannot confirm the outcome, for example after a timeout. Once you have checked with the provider, uncertain can become done. After uncertain, or after 24 hours, any agent with the same X-Latch-Key can record done. done is final, and neither outcome gives a new go-ahead. Repeating the same outcome is safe. No key? Call it with demo set to true for a simulated run.",
           "inputSchema": {
             "additionalProperties": false,
             "else": {
@@ -158,6 +179,11 @@
                 "description": "done when the action is confirmed, uncertain when it may or may not have happened.",
                 "enum": ["done", "uncertain"],
                 "type": "string"
+              },
+              "reference": {
+                "description": "Optional: what you need to find this action at the provider later, such as an order number. For a signed payment, network:signer:nonce, plus the funding wallet if it differs. Never a signature, a signed payment or a private key. Stored encrypted with your workspace key and returned by status.",
+                "pattern": "^[A-Za-z0-9:_.-]{8,200}$",
+                "type": "string"
               }
             },
             "type": "object"
@@ -177,6 +203,10 @@
                 "description": "True when the intent was already claimed, by you or another worker. Do not act.",
                 "type": "boolean"
               },
+              "earlier_intent": {
+                "description": "True when the same action is unresolved under another intent. Do not act.",
+                "type": "boolean"
+              },
               "error": {
                 "description": "Present only on failure, for example workspace_key_required, intent_mismatch, unknown_intent or quota. Stop and reconcile.",
                 "type": "string"
@@ -185,7 +215,7 @@
                 "description": "On failure, where to try a safe demo."
               },
               "expires_at": {
-                "description": "Unix seconds, 24 hours after the intent was issued. After this the intent cannot be claimed or finished.",
+                "description": "Unix seconds, 24 hours after the intent was issued. After this the intent cannot be claimed. An unresolved attempt still blocks the action and can be recorded as done.",
                 "type": "integer"
               },
               "field": {
@@ -196,8 +226,20 @@
                 "description": "On failure, how to fix the call.",
                 "type": "string"
               },
+              "limit": {
+                "description": "On quota, the limit that was reached.",
+                "type": "string"
+              },
+              "reference": {
+                "description": "The reference saved with this attempt, if any. Use it to look the action up at the provider.",
+                "type": "string"
+              },
+              "retry_after": {
+                "description": "On quota, seconds to wait before repeating the same request.",
+                "type": "integer"
+              },
               "state": {
-                "description": "pending: claimed, outcome not yet recorded. done or uncertain: finished; neither can reopen.",
+                "description": "pending: claimed, outcome not yet recorded. uncertain: may have happened, can still become done. done: final.",
                 "enum": ["pending", "done", "uncertain"],
                 "type": "string"
               }
@@ -216,12 +258,12 @@
             "openWorld": false,
             "readOnly": false
           },
-          "digest": "sha256:7dd1f64a6eb7e900787c9bf41e17a575a8bdd08e64e63d7096ac27d453c880eb"
+          "digest": "sha256:acff3471d037331f8575f3a55dbbf284f0a832aeaf7be5c0757f213574bca591"
         },
         {
           "name": "retrylatch_intent",
           "title": "Get the ID for a planned action",
-          "description": "Get the intent ID that retrylatch_claim needs, when you plan a side-effecting action such as an order, email or refund. Call it once per action, save the ID with the exact action text, and share both with every worker. It does not claim the action or permit it: allow is always false, so call retrylatch_claim next. Safe to repeat if the reply was lost: the same action text returns the same ID for 24 hours, in every agent sharing the X-Latch-Key header, with reused true. Include what makes the action unique, such as an order number or date, because a second action with identical text counts as a retry and is blocked. Different wording gets a different ID, so never reword to get past a refusal. Needs X-Latch-Key and X-Latch-Agent headers. No key? Call it with demo set to true for a simulated run.",
+          "description": "Get the intent ID that retrylatch_claim needs, when you plan a side-effecting action such as an email, a ticket or an API write. Call it once per action, save the ID with the exact action text, and share both with every worker. It does not claim the action or permit it: allow is always false, so call retrylatch_claim next. Safe to repeat if the reply was lost: the same action text returns the same ID for 24 hours, and longer while an attempt is unresolved, in every agent sharing the X-Latch-Key header, with reused true. Include what makes the action unique, such as an order number or date, because a second action with identical text counts as a retry and is blocked. Different wording gets a different ID, so never reword to get past a refusal. Needs X-Latch-Key and X-Latch-Agent headers. No key? Call it with demo set to true for a simulated run.",
           "inputSchema": {
             "additionalProperties": false,
             "else": {
@@ -237,7 +279,7 @@
             },
             "properties": {
               "action": {
-                "description": "The exact action and its arguments as text, up to 1,000 characters, e.g. 'refund:order=1187:amount=42'. Save it with the intent and send the same text on every retry. Spacing is ignored; other wording for the same intent is refused. Hashed, never stored. Leave out secrets.",
+                "description": "The exact action and its arguments as text, up to 1,000 characters, e.g. 'confirmation-email:order=1187'. Save it with the intent and send the same text on every retry. Spacing is ignored; other wording for the same intent is refused. Hashed, never stored. Leave out secrets.",
                 "maxLength": 1000,
                 "pattern": "\\S",
                 "type": "string"
@@ -264,6 +306,10 @@
                 "description": "True when the intent was already claimed, by you or another worker. Do not act.",
                 "type": "boolean"
               },
+              "earlier_intent": {
+                "description": "True when the same action is unresolved under another intent. Do not act.",
+                "type": "boolean"
+              },
               "error": {
                 "description": "Present only on failure, for example workspace_key_required, intent_mismatch, unknown_intent or quota. Stop and reconcile.",
                 "type": "string"
@@ -272,7 +318,7 @@
                 "description": "On failure, where to try a safe demo."
               },
               "expires_at": {
-                "description": "Unix seconds, 24 hours after the intent was issued. After this the intent cannot be claimed or finished.",
+                "description": "Unix seconds, 24 hours after the intent was issued. After this the intent cannot be claimed. An unresolved attempt still blocks the action and can be recorded as done.",
                 "type": "integer"
               },
               "field": {
@@ -287,16 +333,28 @@
                 "description": "The ID to save and pass to retrylatch_claim.",
                 "type": "string"
               },
+              "limit": {
+                "description": "On quota, the limit that was reached.",
+                "type": "string"
+              },
               "next": {
                 "description": "What to do now.",
                 "type": "string"
+              },
+              "reference": {
+                "description": "The reference saved with this attempt, if any. Use it to look the action up at the provider.",
+                "type": "string"
+              },
+              "retry_after": {
+                "description": "On quota, seconds to wait before repeating the same request.",
+                "type": "integer"
               },
               "reused": {
                 "description": "True when this action text already had an ID, from you or another worker. It may already be claimed.",
                 "type": "boolean"
               },
               "state": {
-                "description": "pending: claimed, outcome not yet recorded. done or uncertain: finished; neither can reopen.",
+                "description": "pending: claimed, outcome not yet recorded. uncertain: may have happened, can still become done. done: final.",
                 "enum": ["pending", "done", "uncertain"],
                 "type": "string"
               }
@@ -315,7 +373,7 @@
             "openWorld": false,
             "readOnly": false
           },
-          "digest": "sha256:d055971ec3d64088a46f9f929b2d8d0bd312ac19bde7da45429ec741eebf0dab"
+          "digest": "sha256:2db98e0f0456d36a83fda07efbc47d962c647236c8cbe124fed21c2981e21098"
         },
         {
           "name": "retrylatch_status",
@@ -362,6 +420,10 @@
                 "description": "True when the intent was already claimed, by you or another worker. Do not act.",
                 "type": "boolean"
               },
+              "earlier_intent": {
+                "description": "True when the same action is unresolved under another intent. Do not act.",
+                "type": "boolean"
+              },
               "error": {
                 "description": "Present only on failure, for example workspace_key_required, intent_mismatch, unknown_intent or quota. Stop and reconcile.",
                 "type": "string"
@@ -370,7 +432,7 @@
                 "description": "On failure, where to try a safe demo."
               },
               "expires_at": {
-                "description": "Unix seconds, 24 hours after the intent was issued. After this the intent cannot be claimed or finished.",
+                "description": "Unix seconds, 24 hours after the intent was issued. After this the intent cannot be claimed. An unresolved attempt still blocks the action and can be recorded as done.",
                 "type": "integer"
               },
               "field": {
@@ -381,8 +443,20 @@
                 "description": "On failure, how to fix the call.",
                 "type": "string"
               },
+              "limit": {
+                "description": "On quota, the limit that was reached.",
+                "type": "string"
+              },
+              "reference": {
+                "description": "The reference saved with this attempt, if any. Use it to look the action up at the provider.",
+                "type": "string"
+              },
+              "retry_after": {
+                "description": "On quota, seconds to wait before repeating the same request.",
+                "type": "integer"
+              },
               "state": {
-                "description": "pending: claimed, outcome not yet recorded. done or uncertain: finished; neither can reopen.",
+                "description": "pending: claimed, outcome not yet recorded. uncertain: may have happened, can still become done. done: final.",
                 "enum": ["pending", "done", "uncertain"],
                 "type": "string"
               }
@@ -401,10 +475,10 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:ef0c167b628ee2521c69bdf52d2e21aa9889ee27c356ed5a5dd45b9122b44aba"
+          "digest": "sha256:897b2846d8895a9ad1148b8c52e35bfe0a1234810183bebafb3010f3fc711a9c"
         }
       ],
-      "digest": "sha256:e172cd28a3a3e3df63283a124ca5ee7dd06e8c7d9c442565b4b831ec9bdcf9a7"
+      "digest": "sha256:bb4a1b36938bf727192ef0c498dd18ffa0cbbf6b054b9e3c4555347ae276d792"
     }
   }
 }

@@ -39,8 +39,186 @@
           "listChanged": true
         }
       },
-      "instructions": "DJZS audits the reasoning behind a trade before it executes. It does not predict prices or place orders.\n1. Checking a counterparty agent (free, read-only): call query_agent_trust with its wallet address for its pass/fail record, and query_pol_certificates to read its individual audit certificates.\n2. Before opening, sizing or increasing a position: send the thesis in the user's own words. Prediction-market bets go to verify_pm_trade; perpetual and spot trades go to verify_perp_trade. Each audit costs 2.00 USDC via x402 on Base and anchors a permanent certificate, so confirm with the user before calling. A thesis sent to the wrong tool is refused without charge.\n2a. No wallet, or not ready to pay: call check_thesis. It is free, returns the same PASS, WAIT or FAIL with the reasons, and writes no receipt. It has a shared daily limit.\n3. Act on the verdict: PASS (action PROCEED) means the thesis is complete and bounded; WAIT (action HALT) means fields named in halt_reason could not be resolved, so clarify and re-audit; FAIL means do not execute as stated until the flagged defects are fixed.\nA verdict grades whether the reasoning is stated, falsifiable and bounded, not whether the trade will win.",
+      "instructions": "DJZS audits the reasoning behind a trade before it executes. It does not predict prices or place orders.\n1. Checking a counterparty agent (free, read-only): call query_agent_trust with its wallet address for its pass/fail record, and query_pol_certificates to read its individual audit certificates.\n2. Before opening, sizing or increasing a position: send the thesis in the user's own words. Prediction-market bets go to verify_pm_trade; perpetual and spot trades go to verify_perp_trade. Each audit costs 2.00 USDC via x402 on Base and anchors a permanent certificate, so confirm with the user before calling. A thesis sent to the wrong tool is refused without charge.\n2a. No wallet, or not ready to pay: call check_thesis. It is free, returns the same PASS, WAIT or FAIL with the reasons, and writes no receipt. It has a shared daily limit.\n2b. Before a Coinbase order that opens or increases a position, or an edit that changes an open order's size, price or attached stop or target: call check_order with the venue tool's name and the order arguments exactly as they will be sent, plus the user's reason and what would prove it wrong. It is free. The verdict covers that one order: order_binding is a hash of the order, and a gate in front of the venue matches on it. DJZS never places, routes or holds an order.\n3. Act on the verdict: PASS (action PROCEED) means the thesis is complete and bounded; WAIT (action HALT) means fields named in halt_reason could not be resolved, so clarify and re-audit; FAIL means do not execute as stated until the flagged defects are fixed.\nA verdict grades whether the reasoning is stated, falsifiable and bounded, not whether the trade will win.",
       "tools": [
+        {
+          "name": "check_order",
+          "title": "Check a Coinbase Order for Free",
+          "description": "FREE check of one Coinbase order before it is placed, no wallet and no payment. Send the venue tool the order will go to (coinbase_orders_create, coinbase_orders_edit or coinbase_trading_orders_create), the order arguments EXACTLY as they will be sent to that tool, the user's reason for the trade in their own words, and what would prove it wrong. The server writes the audited memo's order lines from the order itself, so the verdict is about that order and no other. Returns PASS, WAIT or FAIL with the reasons and order_binding: a sha256 over the order's canonical form (DJZS-OB-v1). A gate in front of the venue recomputes that hash from the arguments actually sent; change any argument except the idempotency key and the order needs a new check. USE THIS TOOL before every Coinbase order that opens or increases a position, and before every edit that changes an open order's size, price or attached stop or target (send the open order's instrument and side with an edit). Cancels, closes, reduce-only orders and spot sells are exits: they are never gated, and the result says NOT_GATED without using a check. This tool does NOT place, route or hold any order, and it does NOT write a receipt. Same engine and rules as the paid audit. Shared daily limit across all callers; when it is used up the result says so. A verdict grades whether the reasoning is stated, falsifiable and bounded. It does not predict the outcome and is not advice.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+              "data_sources": {
+                "description": "Where the price and the other inputs came from, with the time they were read.",
+                "maxLength": 400,
+                "type": "string"
+              },
+              "instrument": {
+                "description": "coinbase_orders_edit only, and required there: the product id of the open order being edited, read from the venue.",
+                "maxLength": 80,
+                "type": "string"
+              },
+              "invalidation": {
+                "description": "What would prove the thesis wrong, in the user's own words, if it is not the order's attached stop.",
+                "maxLength": 400,
+                "type": "string"
+              },
+              "order": {
+                "additionalProperties": {},
+                "description": "The arguments of that tool call, exactly as they will be sent: same keys, same values. Build this object once and send the same one to this check, to the venue's preview and to the venue. Any difference except the idempotency key (client_order_id, clientOrderId) is a different order and needs its own check.",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              "probability_basis": {
+                "description": "Event contracts only: the source of the probability the thesis relies on.",
+                "maxLength": 500,
+                "type": "string"
+              },
+              "side": {
+                "description": "coinbase_orders_edit only, and required there: whether the open order being edited is long or short.",
+                "enum": ["long", "short"],
+                "type": "string"
+              },
+              "thesis": {
+                "description": "The reason for the trade in the user's own words: why the price or outcome should go the chosen way. Do not rewrite or improve it; the check reads what the user actually wrote. The order's side, size and levels are not a reason.",
+                "maxLength": 1500,
+                "minLength": 20,
+                "type": "string"
+              },
+              "tool": {
+                "description": "The venue tool the order will be sent to, by its bare name: coinbase_orders_create for spot, futures and equity orders, coinbase_orders_edit for a change to an open order's price or size, coinbase_trading_orders_create for an event contract.",
+                "enum": ["coinbase_orders_create", "coinbase_orders_edit", "coinbase_trading_orders_create"],
+                "type": "string"
+              },
+              "venue": {
+                "description": "The venue the order goes to. coinbase is the only one today.",
+                "enum": ["coinbase"],
+                "type": "string"
+              }
+            },
+            "required": ["order", "thesis", "tool", "venue"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": {},
+            "properties": {
+              "attested": {
+                "description": "Always false: no receipt is written",
+                "type": "boolean"
+              },
+              "flags": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "free": {
+                "description": "Always true: this tool never charges",
+                "type": "boolean"
+              },
+              "intent": {
+                "additionalProperties": {},
+                "description": "The intent that was audited, written from the order. Posted as it is to the paid route it yields a receipt with the same intent_sha256",
+                "properties": {},
+                "type": "object"
+              },
+              "order_binding": {
+                "additionalProperties": {},
+                "description": "DJZS-OB-v1: the one order this verdict covers",
+                "properties": {
+                  "canonical": {
+                    "description": "The exact text that was hashed: the order's arguments in canonical form",
+                    "type": "string"
+                  },
+                  "scheme": {
+                    "description": "DJZS-OB-v1",
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "description": "sha256 over the UTF-8 bytes of canonical, 0x-prefixed. A gate recomputes it from the arguments actually sent to the venue",
+                    "type": "string"
+                  },
+                  "tool": {
+                    "description": "The venue tool the order goes to",
+                    "type": "string"
+                  },
+                  "venue": {
+                    "type": "string"
+                  }
+                },
+                "required": ["canonical", "scheme", "sha256", "tool", "venue"],
+                "type": "object"
+              },
+              "order_facts": {
+                "additionalProperties": {},
+                "description": "Read from the order alone and not scored: what the venue will enforce. A stop the thesis only states is not one the venue holds",
+                "properties": {
+                  "note": {
+                    "type": "string"
+                  },
+                  "stop_attached": {
+                    "description": "The order itself carries attached_stop_loss_price",
+                    "type": "boolean"
+                  },
+                  "target_attached": {
+                    "description": "The order itself carries attached_take_profit_price",
+                    "type": "boolean"
+                  }
+                },
+                "required": ["stop_attached", "target_attached"],
+                "type": "object"
+              },
+              "risk_score": {
+                "type": "number"
+              },
+              "status": {
+                "description": "OK (a verdict follows), NOT_GATED (the order is an exit, or an edit that sets nothing: no check is needed and none was run), INVALID (the order or the text beside it needs fixing; nothing was checked), LIMIT_REACHED (free checks used up for today) or UNAVAILABLE",
+                "type": "string"
+              },
+              "unknown_fields": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "verdict": {
+                "description": "PASS, WAIT, FAIL, or REFUSED_SCOPE when the order went to the wrong kind of check",
+                "type": "string"
+              },
+              "verdict_hash": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": ["free", "status"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:d08cf7e3f12bce936ac3a19ee068e3a61b87be0f0139d43854c17e75d8dacc57"
+        },
         {
           "name": "check_thesis",
           "title": "Check a Trade Thesis for Free",
@@ -788,7 +966,7 @@
           "digest": "sha256:3c01c63846b63917adbaa5e8d3f5d53e68d28993881d1131de7cb816de440ae2"
         }
       ],
-      "digest": "sha256:4d019d001fab07e891cddd608b8bd6eece9c5644a75d111d547c49eec0114c18"
+      "digest": "sha256:e3ca40143e0a87ec9dc12338fe6756a4913b23586d59293bf5cb6c85672bab97"
     }
   }
 }

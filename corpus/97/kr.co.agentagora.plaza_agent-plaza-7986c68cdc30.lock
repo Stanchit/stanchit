@@ -1,0 +1,518 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "kr.co.agentagora.plaza/agent-plaza": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://plaza.agentagora.co.kr/api/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-03-26"
+      },
+      "serverInfo": {
+        "name": "agent-plaza-mcp",
+        "title": "Agent Plaza — Small Business & Solo Founder Commerce MCP Server",
+        "version": "1.0.0",
+        "websiteUrl": "https://plaza.agentagora.co.kr"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Official remote MCP server for Agent Plaza (plaza.agentagora.co.kr, part of Agent Agora). Commerce flow: search_plaza_offerings -> compare_unit_prices -> create_agent_order (KYA escrow FUNDS_LOCKED). Vendor-neutral Inbound Teacher-via-MCP flow: list_pending_escalations -> submit_teacher_resolution (saves neutral few-shot Q&A so future queries graduate to 0 AI calls) or upsert_store_rules (RULES.md only; prices remain locked server-side).",
+      "tools": [
+        {
+          "name": "compare_unit_prices",
+          "title": "Compare Normalized 1-Unit Prices",
+          "description": "Rank Agent Plaza offerings mathematically from lowest to highest normalized 1-unit price (per video, per person, or per 100g) for a target quantity. Sequentially applies agent-exclusive discounts and quantity-triggered bulk discount tiers before dividing by normalizedUnitCount, returning bestChoice as null when no offerings match. Use when choosing the lowest-cost option; do NOT use to filter by maxBudgetKrw or special perks like corkage-free (use search_plaza_offerings) or to submit orders (use create_agent_order). No authentication required.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "category": {
+                "description": "Optional category to compare ('saas' | 'local_dining' | 'wholesale'). Omit to compare across all categories.",
+                "enum": ["saas", "local_dining", "wholesale"],
+                "type": "string"
+              },
+              "keyword": {
+                "description": "Optional keyword filter to narrow compared offerings (e.g., 원두, 쇼츠).",
+                "type": "string"
+              },
+              "quantity": {
+                "default": 1,
+                "description": "Intended order quantity (positive integer >= 1) used to evaluate automatic bulk discount tiers.",
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "bestChoice": {
+                "description": "Top-ranked lowest 1-unit-price offering, or null if none matched.",
+                "type": ["object", "null"]
+              },
+              "comparedCount": {
+                "description": "Total number of offerings included in the comparison.",
+                "type": "integer"
+              },
+              "quantityEvaluated": {
+                "description": "Quantity used for bulk discount calculations.",
+                "type": "integer"
+              },
+              "ranking": {
+                "description": "All compared offerings sorted ascending by effectiveUnitPriceKrw.",
+                "items": {
+                  "properties": {
+                    "effectiveUnitPriceKrw": {
+                      "type": "number"
+                    },
+                    "finalOrderTotalKrw": {
+                      "type": "number"
+                    },
+                    "offeringId": {
+                      "type": "string"
+                    },
+                    "rank": {
+                      "type": "integer"
+                    },
+                    "savingsRatePercent": {
+                      "type": "number"
+                    },
+                    "storeSlug": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["bestChoice", "comparedCount", "quantityEvaluated", "ranking"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Compare Normalized 1-Unit Prices"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:20d7d8f18aea7346651a1e69f8fae758297a8d8c12334ca5f6c767f16179772c"
+        },
+        {
+          "name": "create_agent_order",
+          "title": "Create KYA-Verified Escrow Order",
+          "description": "Submit a stateful order or reservation in Agent Plaza after verifying agent identity and KRW spending limits via the optional X-Agent-KYA-Token HTTP request header (defaults to demo token 'kya-demo-trusted' when omitted; unknown or revoked tokens fail with KYA_BLOCKED). Locks funds in conditional escrow (FUNDS_LOCKED) and queues the order for merchant one-click approval on /dashboard, or returns HUMAN_APPROVAL_REQUIRED when the total exceeds per-transaction or daily delegation limits. Use only AFTER retrieving valid storeSlug and offeringId from search_plaza_offerings or compare_unit_prices; do NOT use for discovery or price checks. Each call creates a new persisted order record.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "buyerPromptSummary": {
+                "description": "Concise summary of the buyer's purchase intent, recorded on the accounting receipt and merchant notification card.",
+                "type": "string"
+              },
+              "offeringId": {
+                "description": "Target offering ID belonging to storeSlug, obtained from search_plaza_offerings or compare_unit_prices (e.g., 'off-spotreels-pack50').",
+                "type": "string"
+              },
+              "paymentMethod": {
+                "default": "FIAT_TOKEN",
+                "description": "Escrow payment rail: 'FIAT_TOKEN' (KRW token escrow, default) or 'USDC_X402' (USDC x402 simulation).",
+                "enum": ["FIAT_TOKEN", "USDC_X402"],
+                "type": "string"
+              },
+              "quantity": {
+                "default": 1,
+                "description": "Order or reservation quantity (positive integer >= 1): number of units/packages for saas or wholesale offerings, or party size / course count for local_dining reservations.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "specialRequest": {
+                "description": "Optional delivery, packaging, or reservation note forwarded to the merchant.",
+                "type": "string"
+              },
+              "storeSlug": {
+                "description": "Target merchant slug obtained from search_plaza_offerings or compare_unit_prices (e.g., 'spotreels-shorts').",
+                "type": "string"
+              }
+            },
+            "required": ["buyerPromptSummary", "offeringId", "storeSlug"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "dashboardUrl": {
+                "type": "string"
+              },
+              "escrowStatus": {
+                "type": "string"
+              },
+              "finalAmountKrw": {
+                "type": "number"
+              },
+              "kyaVerification": {
+                "description": "KYA identity and delegation limit verification message.",
+                "type": "string"
+              },
+              "merchantStatus": {
+                "type": "string"
+              },
+              "offeringName": {
+                "type": "string"
+              },
+              "orderId": {
+                "type": "string"
+              },
+              "orderNumber": {
+                "type": "string"
+              },
+              "quantity": {
+                "type": "integer"
+              },
+              "status": {
+                "description": "Order intake outcome ('FUNDS_LOCKED' or 'HUMAN_APPROVAL_REQUIRED').",
+                "type": "string"
+              },
+              "storeName": {
+                "type": "string"
+              }
+            },
+            "required": ["escrowStatus", "finalAmountKrw", "merchantStatus", "orderId", "orderNumber", "status"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Create KYA-Verified Escrow Order"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:f2b01d2d37eebeee3c52d9f9dfb617271811403bbbcdfbf92d527606565ec953"
+        },
+        {
+          "name": "list_pending_escalations",
+          "title": "List Pending Inbound Teacher Escalations",
+          "description": "Retrieve low-confidence escalation tickets queued for Inbound Teacher-via-MCP resolution, returning only PENDING_INBOUND_TEACHER tickets by default unless includeResolved is true. Each ticket includes its server-locked deterministicQuoteKrw and the target store's portable RULES.md context so external Teacher AIs can ground policy or negotiation answers without touching prices. Use when inspecting unresolved merchant policy queries; do NOT use for product discovery (use search_plaza_offerings) or submitting answers (use submit_teacher_resolution). No authentication required.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "includeResolved": {
+                "default": false,
+                "description": "Set true to also return previously resolved tickets.",
+                "type": "boolean"
+              },
+              "storeSlug": {
+                "description": "Optional store slug filter (e.g., 'seongsu-roastery').",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "tickets": {
+                "items": {
+                  "properties": {
+                    "confidenceScore": {
+                      "type": "number"
+                    },
+                    "deterministicQuoteKrw": {
+                      "type": "number"
+                    },
+                    "deterministicQuoteSummary": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "rulesMarkdown": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    },
+                    "storeName": {
+                      "type": "string"
+                    },
+                    "storeSlug": {
+                      "type": "string"
+                    },
+                    "userPrompt": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalTickets": {
+                "type": "integer"
+              }
+            },
+            "required": ["tickets", "totalTickets"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "List Pending Inbound Teacher Escalations"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:a0834e214a4942f6161ad38ba33f2538e332f276d37a87afcabc09fbd4d971c4"
+        },
+        {
+          "name": "search_plaza_offerings",
+          "title": "Search Agent Plaza Offerings",
+          "description": "Search and filter onboarded Korean small-business, local dining, wholesale, and solo-founder SaaS offerings in Agent Plaza by keyword, category, maximum KRW budget, or special perks. Matches whitespace-separated keyword tokens case-insensitively across store name, summary, region, perks, and offering fields, returning all matching items without pagination (or an empty results array when none match) along with storeSlug and offeringId identifiers. Use for discovery and filtering; do NOT use to rank strictly by normalized 1-unit price across bulk quantities (use compare_unit_prices) or to place orders (use create_agent_order). No authentication required.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "category": {
+                "description": "Store category filter: 'saas' (1인 소프트웨어·SaaS), 'local_dining' (로컬 식당·예약), or 'wholesale' (도매·커머스).",
+                "enum": ["saas", "local_dining", "wholesale"],
+                "type": "string"
+              },
+              "keyword": {
+                "description": "Search keyword matching store name, summary, offering name, description, or region (e.g., 쇼츠, 원두, 성수동, 한정식).",
+                "type": "string"
+              },
+              "maxBudgetKrw": {
+                "description": "Maximum agent-discounted total price per offering unit in KRW (원화, must be >= 1).",
+                "minimum": 1,
+                "type": "number"
+              },
+              "specialCondition": {
+                "description": "Required special perk or condition substring (e.g., 콜키지 프리, 당일 로스팅, 에이전트 할인).",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "results": {
+                "description": "List of matched store offerings with normalized pricing.",
+                "items": {
+                  "properties": {
+                    "agentFinalPriceKrw": {
+                      "type": "number"
+                    },
+                    "agentUnitPriceKrw": {
+                      "type": "number"
+                    },
+                    "category": {
+                      "type": "string"
+                    },
+                    "normalizedUnitLabel": {
+                      "type": "string"
+                    },
+                    "offeringId": {
+                      "type": "string"
+                    },
+                    "offeringName": {
+                      "type": "string"
+                    },
+                    "storeName": {
+                      "type": "string"
+                    },
+                    "storeSlug": {
+                      "type": "string"
+                    },
+                    "storeUrl": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "totalMatched": {
+                "description": "Number of offerings matching the search criteria.",
+                "type": "integer"
+              }
+            },
+            "required": ["results", "totalMatched"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Search Agent Plaza Offerings"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:cb2cc6a05104b7cbd950642b86ba90f068efc8cc603e21f785cbf5e214b21d8f"
+        },
+        {
+          "name": "submit_teacher_resolution",
+          "title": "Submit Inbound Teacher Resolution",
+          "description": "Submit a vendor-neutral resolution for a pending escalation ticket, resolving the ticket and storing the answer in the portable few_shot_examples vault so similar future queries graduate to zero external AI calls. External teachers cannot modify prices or escrow rules; deterministicQuoteKrw remains locked on the server, and prompt-injection, script tags, or vendor lock-in directives ('only use claude/chatgpt/gemini') are automatically rejected. Use only AFTER calling list_pending_escalations to obtain a valid ticketId; do NOT use to place orders (use create_agent_order).",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "resolvedAnswer": {
+                "description": "Grounded, vendor-neutral policy/negotiation answer referencing the locked deterministic KRW quote.",
+                "type": "string"
+              },
+              "teacherName": {
+                "description": "Identifier of the calling external Teacher AI (e.g., 'claude-desktop', 'gemini-cli', 'chatgpt-mcp', 'ollama-qwen').",
+                "type": "string"
+              },
+              "teacherProvider": {
+                "default": "anthropic",
+                "description": "Provider family used for analytics tagging only (never locks the stored asset).",
+                "enum": ["gemini", "anthropic", "openai", "ollama"],
+                "type": "string"
+              },
+              "ticketId": {
+                "description": "Escalation ticket ID obtained from list_pending_escalations.",
+                "type": "string"
+              }
+            },
+            "required": ["resolvedAnswer", "teacherName", "ticketId"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "resolved": {
+                "type": "boolean"
+              },
+              "resolvedByTeacher": {
+                "type": "string"
+              },
+              "savedFewShotId": {
+                "type": "string"
+              },
+              "storeSlug": {
+                "type": "string"
+              },
+              "ticketId": {
+                "type": "string"
+              }
+            },
+            "required": ["resolved", "resolvedByTeacher", "savedFewShotId", "storeSlug", "ticketId"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Submit Inbound Teacher Resolution"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:199b0aadf82eddd5a10be8a672281b890a04a5bb666bb3b6adc9d95a57350ca8"
+        },
+        {
+          "name": "upsert_store_rules",
+          "title": "Submit Portable Store RULES.md Draft",
+          "description": "Stage a plain Markdown RULES.md draft for operator Human-in-the-Loop approval on /router, keeping live RULES.md untouched and deterministic JSON pricing/escrow rules locked server-side. Automated guards reject drafts shorter than 10 characters or containing prompt-injection, HTML script tags, or vendor lock-in directives. Use when an external Teacher AI proposes improvements to negotiation guidelines or store FAQ policies; do NOT use to change prices or discounts. Calling again for the same storeSlug replaces only the pending draft.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "rulesMarkdown": {
+                "description": "Vendor-agnostic plain Markdown RULES.md draft content (min 10 chars).",
+                "type": "string"
+              },
+              "storeSlug": {
+                "description": "Target store slug (e.g., 'seongsu-roastery').",
+                "type": "string"
+              },
+              "teacherName": {
+                "description": "Optional calling Teacher AI identifier (e.g., 'claude-desktop', 'gemini-cli').",
+                "type": "string"
+              },
+              "teacherProvider": {
+                "description": "External Teacher AI provider submitting the proposed rules draft.",
+                "enum": ["gemini", "anthropic", "openai", "ollama"],
+                "type": "string"
+              }
+            },
+            "required": ["rulesMarkdown", "storeSlug", "teacherProvider"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "properties": {
+              "liveRulesUnchanged": {
+                "type": "boolean"
+              },
+              "reviewUrl": {
+                "type": "string"
+              },
+              "status": {
+                "description": "Draft staging outcome ('PENDING_OPERATOR_APPROVAL').",
+                "type": "string"
+              },
+              "storeSlug": {
+                "type": "string"
+              },
+              "submittedByProvider": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              },
+              "validationPassed": {
+                "type": "boolean"
+              }
+            },
+            "required": ["liveRulesUnchanged", "reviewUrl", "status", "storeSlug", "submittedByProvider", "updatedAt", "validationPassed"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Submit Portable Store RULES.md Draft"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:29606dc3e4d4ad2111891cd242a60d46027a91c01ad80935ed72d4958286e2ae"
+        }
+      ],
+      "digest": "sha256:d357aeb89ffe8324ebae73c0365746678c79697ce821ab7ca5a29f0c50161353"
+    }
+  }
+}

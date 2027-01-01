@@ -18,12 +18,12 @@
       },
       "serverInfo": {
         "name": "kerfproof",
-        "version": "1.1.0"
+        "version": "1.2.0"
       },
       "capabilities": {
         "tools": {}
       },
-      "instructions": "KerfProof checks and repairs 2D cut files for laser, plasma and waterjet cutting. It reads DXF, SVG, vector PDF cut outlines and flat sheet-metal STEP (simple bends are in beta) and exports a verified DXF in millimetres. Fixed geometry code does the work; no language model writes coordinates.\n\nUse it when a cutting service or CAM program rejects a file, when a file has open contours, duplicate lines, splines, bend lines among the cuts or the wrong size, or to check a file before cutting or quoting. Other tools suit other jobs: drawing or editing a design, DWG or STL files, tracing photos or scans, nesting, G-code and machine settings.\n\nOrder and cost:\n1. diagnose_file: free, no account. Lists the problems and returns a job_id.\n2. Optional, free, needs a sign-in: preview_file shows the repaired part; compare_print (beta) compares a PDF print's sizes with the file.\n3. clean_file: 1 credit, returns the repaired DXF. Credits are $3 for one, $9 for 5 or $25 for 20, bought by a person at https://kerfproof.com/#pricing. A new Google or Microsoft sign-in includes one free file. A file that is refused or fails verification isn't charged. Because it spends a credit, the user should agree first.\n\nIf scale_locked is false, the file doesn't say its units. Only the user can supply the real size, so ask instead of guessing. To try it without a file, diagnose_file accepts sample='bracket'.",
+      "instructions": "KerfProof checks and repairs 2D cut files for laser, plasma and waterjet cutting. It reads DXF, SVG, vector PDF cut outlines and flat sheet-metal STEP (simple bends are in beta) and exports a verified DXF in millimetres. Fixed geometry code does the work; no language model writes coordinates.\n\nUse it when a cutting service or CAM program rejects a file, when a file has open contours, duplicate lines, splines, bend lines among the cuts or the wrong size, or to check a file before cutting or quoting. Other tools suit other jobs: drawing or editing a design, DWG or STL files, tracing photos or scans, nesting, G-code and machine settings.\n\nOrder and cost:\n1. diagnose_file: free, no account. Lists the problems and returns a job_id.\n2. Optional, free, needs a sign-in: preview_file shows the repaired part; compare_print (beta) compares a vector PDF print's shapes and dimensions with the cut file.\n3. clean_file: 1 credit, returns the repaired DXF. Credits are $3 for one, $9 for 5 or $25 for 20, bought by a person at https://kerfproof.com/#pricing. A new Google or Microsoft sign-in includes one free file. A file that is refused or fails verification isn't charged. Because it spends a credit, the user should agree first.\n\nIf scale_locked is false, the file doesn't say its units. Only the user can supply the real size, so ask instead of guessing. To try it without a file, diagnose_file accepts sample='bracket'.",
       "tools": [
         {
           "name": "clean_file",
@@ -249,8 +249,8 @@
         },
         {
           "name": "compare_print",
-          "title": "Compare a print's sizes with the file (free, beta)",
-          "description": "Beta. Compare the sizes printed on a part's drawing (its print) with the cut file, to catch wrong units, wrong scale or a different revision. Free; needs a Google or Microsoft sign-in or an earlier purchase, and shares preview_file's 30 a day.\n\nUse it when the user has both the cut file and its print. Diagnose the cut file first, then send its job_id with the print as a vector PDF, or as dimensions already read from it.\n\nReturns a verdict and the printed sizes that matched. size_and_units_agree covers size and units only: holes and slots still need checking against the print. Never treat inconclusive or revision_mismatch as agreement. It doesn't export a file, read scanned prints or approve a part.\n\nNext: if it returns suggested_scale_factor, show it to the user. Once they confirm, call again with confirm_scale_factor, then pass it as scale_factor to preview_file or clean_file.",
+          "title": "Compare a print's shapes and sizes with the file (free)",
+          "description": "Compare a part's drawing (its print) with the cut file by direct 2D shape overlay and printed dimensions, catching missing, extra, moved or wrong-size features, wrong units, wrong scale or revision mismatches. Free; needs a Google or Microsoft sign-in or an earlier purchase, and shares preview_file's 30 a day.\n\nDiagnose the cut file first, then send its job_id with the print as a vector PDF (runs full shape_check + dimension check), or as print_callouts JSON (sizes and units only).\n\nReturns verdict (dimension check) and shape_check (differs, nothing found, needs_confirmation or can't tell, plus measured differences in mm, advisories, detection floor and optional overlay PNG). Never treat can't tell, inconclusive, needs_confirmation or revision_mismatch as agreement. Never exports a file or reads scanned prints.\n\nNext: if confirmation_options or suggested_scale_factor is returned, ask the user to confirm units/scale, then re-run.",
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
@@ -259,6 +259,11 @@
                 "exclusiveMinimum": 0,
                 "maximum": 100000,
                 "type": "number"
+              },
+              "cut_units": {
+                "description": "The cut file's units, if the cut file doesn't state them and the user confirms them.",
+                "enum": ["mm", "in"],
+                "type": "string"
               },
               "expected_rev": {
                 "description": "Revision on the purchase order, compared with the print's title block and file names.",
@@ -270,9 +275,19 @@
                 "maxLength": 2000,
                 "type": "string"
               },
+              "include_overlay": {
+                "description": "Set true to also return a visual diff overlay PNG image for shape_check (default false on MCP).",
+                "type": "boolean"
+              },
               "job_id": {
                 "description": "The job_id diagnose_file returned for the cut file.",
                 "type": "string"
+              },
+              "max_blind_spot_mm": {
+                "description": "Largest allowed detection blind spot in mm for shape_check (default 0.5).",
+                "exclusiveMinimum": 0,
+                "maximum": 5,
+                "type": "number"
               },
               "part_outline": {
                 "description": "Which outline is the edge of the part. Only needed after ERR_PART_OUTLINE_UNCLEAR, and only the user can say. 0 = the outermost outline, cut everything as drawn; 1 = leave out the one outline around the part (a page border); 2 = leave out two, and so on. The choices and their sizes are in diagnostics.outline_options.",
@@ -300,7 +315,7 @@
                 "type": "integer"
               },
               "print_units": {
-                "description": "The print's units, if the print doesn't state them and the user does.",
+                "description": "The print's units, if the print doesn't state them and the user confirms them.",
                 "enum": ["mm", "in"],
                 "type": "string"
               },
@@ -343,6 +358,10 @@
                 "description": "Set only after a confirmed scale factor was sent back.",
                 "type": ["object", "null"]
               },
+              "shape_check": {
+                "description": "Measured 2D PDF-vs-cut-file shape overlay result (differs, nothing found, needs_confirmation, or can't tell) with differences, advisories, detection floor, and optional overlay PNG.",
+                "type": ["object", "null"]
+              },
               "suggested_scale_factor": {
                 "description": "Evidence only: show it to the user before using it.",
                 "type": ["number", "null"]
@@ -359,7 +378,7 @@
             "idempotentHint": true,
             "openWorldHint": false,
             "readOnlyHint": true,
-            "title": "Compare a print's sizes with the file (free, beta)"
+            "title": "Compare a print's shapes and sizes with the file (free)"
           },
           "behavior": {
             "destructive": false,
@@ -367,7 +386,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:ff9c198dea12bfdca8e073dcde7ced4e7d01dad85e319ff3426f2665c0dc08c5"
+          "digest": "sha256:850b54ed0a11944d0322204463908c8a49eba6c5c2dddaae347f181a0fd28961"
         },
         {
           "name": "diagnose_file",
@@ -725,7 +744,7 @@
           "digest": "sha256:76446d269476ef0721f5ebb4b99e359998d36043f160276236469d0ef6397263"
         }
       ],
-      "digest": "sha256:0ad39387d0c4bc67c9d5ce5e87295091b29a478ea2f1b0c3b74f3d7cb1e8e052"
+      "digest": "sha256:aecaa97fcc9bdc612ec9ec473e4aafd3088bd52818025be0c2f20163cde60c12"
     }
   }
 }

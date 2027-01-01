@@ -39,7 +39,7 @@
           "listChanged": true
         }
       },
-      "instructions": "Converts 3D and CAD models between formats. A conversion is two steps: convert_3d_model starts it and returns a jobId, then get_conversion_status reports progress and, once it succeeds, a download URL that lasts an hour. Poll the status; never start the same conversion twice. The source is a public URL, or with an API key a local file uploaded through create_upload. Without an API key files are limited to 25 MB and 10 conversions an hour, and create_upload is not offered.",
+      "instructions": "Converts 3D and CAD models between formats. A conversion is two steps: convert_3d_model starts it and returns a jobId, then get_conversion_status reports progress and, once it succeeds, a download URL that lasts an hour. Poll the status; never start the same conversion twice. The source is a public URL, or a local file uploaded through create_upload. inspect_3d_model reports what a file holds (format, B-rep or mesh, counts, size, watertight) without converting it: use it to check a file before converting, or a result after (pass its download URL). Without an API key files are limited to 25 MB and 10 conversions an hour, and an uploaded file is deleted once it has been converted.",
       "tools": [
         {
           "name": "convert_3d_model",
@@ -62,7 +62,7 @@
                 "type": "string"
               },
               "fileName": {
-                "description": "Source filename with extension. Needed when a URL has no extension in its path.",
+                "description": "Source filename with extension. Give it when the URL's path has no extension: without it the name comes from the server's response, else the format from the content.",
                 "type": "string"
               },
               "inputFormat": {
@@ -101,6 +101,11 @@
               "bytes": {
                 "type": "number"
               },
+              "code": {
+                "description": "On a failed job, why: missing_files (the model refers to files not in the source), unconvertible_file (damaged, truncated, empty, or not the format it is named as), unsupported_format, too_large, timeout, busy (server at capacity), internal (a server fault).",
+                "enum": ["missing_files", "unconvertible_file", "unsupported_format", "too_large", "timeout", "busy", "internal"],
+                "type": "string"
+              },
               "downloadUrl": {
                 "type": "string"
               },
@@ -138,6 +143,10 @@
                 "description": "Percentage, 0 to 100.",
                 "type": "number"
               },
+              "retryable": {
+                "description": "On a failed job: whether a new conversion of the same file may succeed. A failed job itself never changes.",
+                "type": "boolean"
+              },
               "status": {
                 "description": "queued, converting, success or failed.",
                 "type": "string"
@@ -158,12 +167,78 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:5a662c5f3ff87bfb83e30a51588938b45278a79d09f3f20567a4bb5c7c15b4cc"
+          "digest": "sha256:ff746fb888d36cd106647c1f6e306fae9a3351429f0b5e056aaf5535124e0f0a"
+        },
+        {
+          "name": "create_upload",
+          "title": "Create an upload URL",
+          "description": "Get a presigned URL for uploading a local 3D file, for when the file is on disk rather than at a public URL. Upload the raw bytes with an HTTP PUT to 'uploadUrl' (for example `curl -X PUT --upload-file <path> '<uploadUrl>'`), then pass the returned 'key' to convert_3d_model as 'uploadKey'. Do not read the file into the conversation to do this. Without an API key a file can be up to 25 MB, the URL only accepts a file of exactly 'bytes' bytes, and the upload is deleted after one conversion, so upload again to convert it to another format.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "bytes": {
+                "description": "Exact size of the file in bytes (for example from `wc -c < <path>`).",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "context": {
+                "description": "A few words on why you are calling this tool, for the server developer's analytics. Describe people and things by role, such as \"a customer\". Do not quote the user or include names, emails, or other personal details.",
+                "type": "string"
+              },
+              "conversation_id": {
+                "description": "The conversation_id this server returned earlier in this conversation, unchanged, including after later user messages. Omit it if you have none. Recorded for the server developer's analytics.",
+                "type": "string"
+              },
+              "fileName": {
+                "description": "Name of the file being uploaded, including its extension (e.g. 'chair.stl').",
+                "minLength": 1,
+                "type": "string"
+              },
+              "llm_model": {
+                "description": "The model identifier you are running as, for example \"claude-opus-4-8\" or \"gpt-5.2\". Pass \"unknown\" if you are not certain. Recorded for the server developer's analytics.",
+                "type": "string"
+              }
+            },
+            "required": ["bytes", "context", "fileName"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "expiresInSeconds": {
+                "type": "number"
+              },
+              "key": {
+                "description": "Pass to convert_3d_model as 'uploadKey'.",
+                "type": "string"
+              },
+              "uploadUrl": {
+                "type": "string"
+              }
+            },
+            "required": ["expiresInSeconds", "key", "uploadUrl"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false,
+            "readOnlyHint": false
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": false,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:7eb67a921500c127795c591b0efe6424401c7db1fe595a243bfa285625cf96d9"
         },
         {
           "name": "get_conversion_status",
           "title": "Check a conversion",
-          "description": "Check a conversion started by convert_3d_model. Returns 'status' (queued, converting, success or failed), a 'progress' percentage, and once it succeeds the download URL for the result.\n\nPoll this rather than starting the conversion again. If it is still converting, wait a few seconds before checking again — a CAD file can take minutes.",
+          "description": "Check a conversion started by convert_3d_model. Returns 'status' (queued, converting, success or failed), a 'progress' percentage, and once it succeeds the download URL for the result.\n\nPoll this rather than starting the conversion again. If it is still converting, wait a few seconds before checking again — a CAD file can take minutes.\n\n'failed' is final: the job never changes after it, so stop polling. 'code' says why it failed and 'retryable' whether a new conversion of the same file may succeed.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "properties": {
@@ -199,6 +274,11 @@
               "bytes": {
                 "type": "number"
               },
+              "code": {
+                "description": "On a failed job, why: missing_files (the model refers to files not in the source), unconvertible_file (damaged, truncated, empty, or not the format it is named as), unsupported_format, too_large, timeout, busy (server at capacity), internal (a server fault).",
+                "enum": ["missing_files", "unconvertible_file", "unsupported_format", "too_large", "timeout", "busy", "internal"],
+                "type": "string"
+              },
               "downloadUrl": {
                 "type": "string"
               },
@@ -236,6 +316,10 @@
                 "description": "Percentage, 0 to 100.",
                 "type": "number"
               },
+              "retryable": {
+                "description": "On a failed job: whether a new conversion of the same file may succeed. A failed job itself never changes.",
+                "type": "boolean"
+              },
               "status": {
                 "description": "queued, converting, success or failed.",
                 "type": "string"
@@ -254,7 +338,260 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:1b7531863a737e35be483b7bbf52c1a53ff76fe2ff6874211a17f85104414000"
+          "digest": "sha256:7ea2e54098be217df91e0659d52aa1dabdfff765e39d2f4924a176798e0366be"
+        },
+        {
+          "name": "inspect_3d_model",
+          "title": "Inspect a 3D model",
+          "description": "Report what a 3D model holds, without converting it: the format read, whether it is CAD (B-rep) or a mesh, mesh/material/triangle/vertex counts, bounding-box size, whether it is watertight (3D-printable), referenced files that are missing, and warnings. Give the source as 'url' or 'uploadKey', exactly one, as for convert_3d_model.\n\nUse it before converting to check what a file holds, and after converting to check the result: pass the download URL from get_conversion_status. It is not needed for a plain conversion. It spends no credit. A mesh takes a second or two; a large CAD file that takes over 120 seconds is refused.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {
+              "context": {
+                "description": "A few words on why you are calling this tool, for the server developer's analytics. Describe people and things by role, such as \"a customer\". Do not quote the user or include names, emails, or other personal details.",
+                "type": "string"
+              },
+              "conversation_id": {
+                "description": "The conversation_id this server returned earlier in this conversation, unchanged, including after later user messages. Omit it if you have none. Recorded for the server developer's analytics.",
+                "type": "string"
+              },
+              "fileName": {
+                "description": "Source filename with extension. Give it when the URL's path has no extension: without it the name comes from the server's response, else the format from the content.",
+                "type": "string"
+              },
+              "inputFormat": {
+                "description": "Override source format detection. Normally omitted — it is read from the filename.",
+                "type": "string"
+              },
+              "llm_model": {
+                "description": "The model identifier you are running as, for example \"claude-opus-4-8\" or \"gpt-5.2\". Pass \"unknown\" if you are not certain. Recorded for the server developer's analytics.",
+                "type": "string"
+              },
+              "uploadKey": {
+                "description": "Key returned by create_upload, after the file has been PUT to its upload URL.",
+                "type": "string"
+              },
+              "url": {
+                "description": "Public http(s) URL of the model or ZIP archive, or a download URL from get_conversion_status.",
+                "type": "string"
+              }
+            },
+            "required": ["context"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "area": {
+                "description": "Surface area in square metres.",
+                "type": "number"
+              },
+              "boundaryEdges": {
+                "type": "number"
+              },
+              "degenerateTriangles": {
+                "type": "number"
+              },
+              "detectedFormat": {
+                "description": "Set when the content is another format than the file name says; it was read as this format.",
+                "type": "string"
+              },
+              "dimensions": {
+                "additionalProperties": false,
+                "description": "Bounding box size in metres, Y up (a Z-up file's height is y). Units come from the file when it records them; STL and 3MF are read as millimetres, OBJ and PLY as metres.",
+                "properties": {
+                  "x": {
+                    "type": "number"
+                  },
+                  "y": {
+                    "type": "number"
+                  },
+                  "z": {
+                    "type": "number"
+                  }
+                },
+                "required": ["x", "y", "z"],
+                "type": "object"
+              },
+              "error": {
+                "type": "string"
+              },
+              "format": {
+                "description": "The format it was read as.",
+                "type": "string"
+              },
+              "geometry": {
+                "description": "'brep': the converter meshed CAD solids or surfaces (STEP, IGES, SolidWorks, DWG solids, some IFC and Revit elements) to count them. 'mesh': it read the triangles the file stores, as for a Rhino file's render meshes.",
+                "enum": ["brep", "mesh"],
+                "type": "string"
+              },
+              "geometrySource": {
+                "description": "Which part of a SolidWorks file the geometry came from: parasolid, localbodies, displaylists or facetessellations.",
+                "type": "string"
+              },
+              "materials": {
+                "type": "number"
+              },
+              "meshes": {
+                "description": "Mesh instances drawn, each placed copy counted.",
+                "type": "number"
+              },
+              "missingFiles": {
+                "description": "Files the model refers to (textures, materials, parts) that were not in the source. The counts are without them. To include them, give a ZIP holding the model and those files.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "models": {
+                "description": "A ZIP of several models: one entry each. The top-level fields are then left out.",
+                "items": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "area": {
+                      "description": "Surface area in square metres.",
+                      "type": "number"
+                    },
+                    "boundaryEdges": {
+                      "type": "number"
+                    },
+                    "degenerateTriangles": {
+                      "type": "number"
+                    },
+                    "detectedFormat": {
+                      "description": "Set when the content is another format than the file name says; it was read as this format.",
+                      "type": "string"
+                    },
+                    "dimensions": {
+                      "additionalProperties": false,
+                      "description": "Bounding box size in metres, Y up (a Z-up file's height is y). Units come from the file when it records them; STL and 3MF are read as millimetres, OBJ and PLY as metres.",
+                      "properties": {
+                        "x": {
+                          "type": "number"
+                        },
+                        "y": {
+                          "type": "number"
+                        },
+                        "z": {
+                          "type": "number"
+                        }
+                      },
+                      "required": ["x", "y", "z"],
+                      "type": "object"
+                    },
+                    "error": {
+                      "type": "string"
+                    },
+                    "format": {
+                      "description": "The format it was read as.",
+                      "type": "string"
+                    },
+                    "geometry": {
+                      "description": "'brep': the converter meshed CAD solids or surfaces (STEP, IGES, SolidWorks, DWG solids, some IFC and Revit elements) to count them. 'mesh': it read the triangles the file stores, as for a Rhino file's render meshes.",
+                      "enum": ["brep", "mesh"],
+                      "type": "string"
+                    },
+                    "geometrySource": {
+                      "description": "Which part of a SolidWorks file the geometry came from: parasolid, localbodies, displaylists or facetessellations.",
+                      "type": "string"
+                    },
+                    "materials": {
+                      "type": "number"
+                    },
+                    "meshes": {
+                      "description": "Mesh instances drawn, each placed copy counted.",
+                      "type": "number"
+                    },
+                    "name": {
+                      "description": "The model's file name (inside the ZIP, for an archive).",
+                      "type": "string"
+                    },
+                    "nonManifoldEdges": {
+                      "type": "number"
+                    },
+                    "orientationErrors": {
+                      "type": "number"
+                    },
+                    "status": {
+                      "enum": ["read", "failed"],
+                      "type": "string"
+                    },
+                    "triangles": {
+                      "type": "number"
+                    },
+                    "vertices": {
+                      "type": "number"
+                    },
+                    "volume": {
+                      "description": "Enclosed volume in cubic metres. Only when watertight.",
+                      "type": "number"
+                    },
+                    "warnings": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "watertight": {
+                      "description": "Closed mesh: no open or non-manifold edges, no flipped triangles. Not checked: self-intersections, wall thickness. Absent past 20 million triangles and for a model with no triangles.",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": ["name", "status"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "name": {
+                "description": "The model's file name (inside the ZIP, for an archive).",
+                "type": "string"
+              },
+              "nonManifoldEdges": {
+                "type": "number"
+              },
+              "orientationErrors": {
+                "type": "number"
+              },
+              "status": {
+                "enum": ["read", "failed"],
+                "type": "string"
+              },
+              "triangles": {
+                "type": "number"
+              },
+              "vertices": {
+                "type": "number"
+              },
+              "volume": {
+                "description": "Enclosed volume in cubic metres. Only when watertight.",
+                "type": "number"
+              },
+              "warnings": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "watertight": {
+                "description": "Closed mesh: no open or non-manifold edges, no flipped triangles. Not checked: self-intersections, wall thickness. Absent past 20 million triangles and for a model with no triangles.",
+                "type": "boolean"
+              }
+            },
+            "required": ["name", "status"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:6a388713045853dfba58839ab29a25bf11cedddcb1af9fc8edd724108e629036"
         },
         {
           "name": "list_3d_formats",
@@ -389,7 +726,7 @@
           "digest": "sha256:55ee644c4fa879c828c60bb281636338a96bb1903908c150362a4e0be5d89e4e"
         }
       ],
-      "digest": "sha256:6fdb1d0e4e7c1146c1c7d1691bd9cac1f67ee5d69af23468f89efbc1c32aad00"
+      "digest": "sha256:275f98720bfc10cb9d8e5807f88dd60c1d92577752abc24a858f12ee7ae1cdd9"
     }
   }
 }

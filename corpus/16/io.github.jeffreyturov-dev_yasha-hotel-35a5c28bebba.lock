@@ -26,8 +26,46 @@
       },
       "tools": [
         {
+          "name": "cancel_booking",
+          "description": "Cancel an eligible UNCONFIRMED booking request using its manage_url token and a NEW idempotency key distinct from create_booking. Side effect: cancels the pending PaymentIntent authorization when present; never refunds a confirmed booking. Allowed only for pending_payment, pending_review or payment_failed; confirmed/refunded/refused requests return conflict and require reception. Same cancellation key + same payload replays; a second different key is serialized and must be reconciled before retry. booking_token is the token query parameter from manage_url returned by create_booking/get_booking_status. Rate limit: 30 cancellations per IP per 10 min.",
+          "inputSchema": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "booking_id": {
+                "description": "Booking reference YH-XXXXXX",
+                "minLength": 1,
+                "type": "string"
+              },
+              "booking_token": {
+                "description": "Secret token from manage_url; never log or expose it publicly",
+                "minLength": 16,
+                "type": "string"
+              },
+              "idempotency_key": {
+                "description": "NEW stable cancellation key, different from creation key",
+                "maxLength": 128,
+                "minLength": 16,
+                "type": "string"
+              }
+            },
+            "required": ["booking_id", "booking_token", "idempotency_key"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "execution": {
+            "taskSupport": "forbidden"
+          },
+          "digest": "sha256:ec16122d53b993f85f4bb0a9847ad06fc05c61ea04081552c92149e3f08c2137"
+        },
+        {
           "name": "check_availability",
-          "description": "Check real-time room availability and exact total price for a stay at Yasha Hotel. Returns, per room type: available (boolean), nights, total_cents (exact stay total in euro cents, before extras/breakfast/promo), avg_night_cents and a per-night price breakdown. Direct rates are about 10% below Booking.com/Expedia for the same rooms and dates. Constraints: dates YYYY-MM-DD, checkin < checkout, checkin not in the past, maximum 30 nights.",
+          "description": "Check INDICATIVE on-request room offers and exact server-calculated totals at Yasha Hotel. Inventory is not real-time guaranteed and no booking is confirmed before hotel acceptance. Returns, per room type: available (indicative boolean), nights, total_cents (exact calculated stay total in euro cents, before extras/breakfast/promo), avg_night_cents and a per-night price breakdown. Direct rates are about 10% below OTAs for the same rooms and dates. Constraints: dates YYYY-MM-DD, checkin < checkout, checkin not in the past, maximum 30 nights.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalProperties": false,
@@ -55,11 +93,11 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:edd9e2cdd47238cf7b36366f73f14587b9ab149f112caa863864579fecf45a42"
+          "digest": "sha256:49608f256089a438e80983ef1d410a28de7602bddbad0cbdcbd1e97d3ecf4afc"
         },
         {
           "name": "create_booking",
-          "description": "Create a REAL booking REQUEST at Yasha Hotel. WORKFLOW: (1) check_availability for fresh exact pricing, (2) collect traveler name and email (phone optional), (3) call this tool, (4) send the HUMAN to the returned manage_url to complete the secure card pre-authorization. No money is captured at creation or card authorization. The hotel then accepts (capture) or refuses (release); only hotel acceptance confirms the booking. A failed payment can be retried from manage_url. The response also includes a Stripe client_secret for compatible embedded-payment clients; do not expose or log it unnecessarily. Optional: guest count (capped at room capacity), phone, special requests, breakfast for all guests/nights, promo code, integer extra ids from list_extras. Side effects: creates a pending_payment reservation and a manual-capture Stripe PaymentIntent; unpaid requests expire automatically. Returns booking_id, amount_cents in EUR cents, manage_url and payment details. No authentication required, no pagination.",
+          "description": "Create an ON-REQUEST room booking at Yasha Hotel. Workflow: check_availability first, collect guest details, then call once with a stable idempotency_key and hand manage_url to the human for card authorization. No instant charge: capture_method=manual and the hotel explicitly accepts before capture. Never treat pending_payment/pending_review as confirmed. Same key + same payload replays without a second booking/PaymentIntent; same key + different payload is rejected. After timeout/5xx, keep outcome_unknown and reconcile with get_booking_status using the SAME key — never recreate blindly. Creates one booking and one PaymentIntent on first execution. No API authentication; idempotency key required (16–128 chars). Rate limit: 30 creates per IP per 10 min. Direct non-refundable rate after hotel confirmation.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalProperties": false,
@@ -86,7 +124,7 @@
                 "type": "array"
               },
               "guest_email": {
-                "description": "Traveler email (booking confirmation is sent here)",
+                "description": "Traveler email for booking confirmation",
                 "format": "email",
                 "type": "string"
               },
@@ -96,7 +134,7 @@
                 "type": "string"
               },
               "guest_phone": {
-                "description": "Traveler phone, optional",
+                "description": "Traveler phone, international format",
                 "type": "string"
               },
               "guests": {
@@ -104,8 +142,14 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "idempotency_key": {
+                "description": "REQUIRED stable unique key for this exact request; reuse only with identical payload",
+                "maxLength": 128,
+                "minLength": 16,
+                "type": "string"
+              },
               "promo_code": {
-                "description": "Promo code (validate first with validate_promo_code)",
+                "description": "Promo code validated with validate_promo_code",
                 "type": "string"
               },
               "room_id": {
@@ -117,7 +161,7 @@
                 "type": "string"
               }
             },
-            "required": ["checkin", "checkout", "guest_email", "guest_name", "room_id"],
+            "required": ["checkin", "checkout", "guest_email", "guest_name", "idempotency_key", "room_id"],
             "type": "object"
           },
           "behavior": {
@@ -129,22 +173,27 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:ee0e459e2d27e5f052ad708683e734e17af0a62b67fec6510cde0f4a1b2e1ee8"
+          "digest": "sha256:5cd9c534ab4c8d61dfeb0a9a57f621fb83c6346fd44a250b3f6b90b139922a28"
         },
         {
           "name": "get_booking_status",
-          "description": "Get the minimal public status of a Yasha Hotel booking created with create_booking. Possible states: pending_payment (human must pay), pending_review (card pre-authorized, hotel decision pending), confirmed (hotel accepted and payment captured), payment_failed (retry from manage_url), expired/refused/cancelled/refunded. Poll after the human completes payment; pending_review is NOT a confirmed booking. Returns no personal data. No authentication required, no pagination.",
+          "description": "Read booking/payment status without changes. Use booking_id for normal status, or the original idempotency_key to reconcile an uncertain create_booking after timeout/5xx. Returns canonical status, total_cents, currency and payment_status. pending_payment/pending_review are NOT confirmed; requires_capture is NOT captured. Use cancel_booking instead for cancellation. No authentication; rate limits 120 key lookups or 240 id lookups per IP per 10 min.",
           "inputSchema": {
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalProperties": false,
             "properties": {
               "booking_id": {
-                "description": "Booking reference returned by create_booking",
+                "description": "Booking reference YH-XXXXXX",
                 "minLength": 1,
+                "type": "string"
+              },
+              "idempotency_key": {
+                "description": "Original create_booking key; preferred after uncertain create",
+                "maxLength": 128,
+                "minLength": 16,
                 "type": "string"
               }
             },
-            "required": ["booking_id"],
             "type": "object"
           },
           "behavior": {
@@ -156,7 +205,7 @@
           "execution": {
             "taskSupport": "forbidden"
           },
-          "digest": "sha256:fbb5deaf82760b91570994bea49211d448d8c0a6a8735e1be8bc339a5c8b636f"
+          "digest": "sha256:362ca83dfca2f107e7b30441ffeb37e1bbf84ee623ca269240c4125839dca1cf"
         },
         {
           "name": "get_price_calendar",
@@ -274,7 +323,7 @@
           "digest": "sha256:0ac82bc8eb41c0c896bb90f8c841ab6ce0b0be52acab5cdce45e9ffb22f7dc28"
         }
       ],
-      "digest": "sha256:3d764ca2b5c5fc0e5d51d4411c87a01b11e1ffbfa6ce94b5166a4842e9c747ac"
+      "digest": "sha256:246f1a4d479e0d58325bc6f00747f3f30b51c35c337f8390fdfbf910abbae59b"
     }
   }
 }

@@ -19,8 +19,8 @@
       "serverInfo": {
         "name": "crossref-mcp-server",
         "title": "crossref-mcp-server",
-        "version": "0.7.0",
-        "description": "Resolve DOIs, search 190M+ scholarly works, fetch references, and look up publishers via the Crossref REST API. STDIO or Streamable HTTP."
+        "version": "0.7.1",
+        "description": "Resolve DOIs, search 190M+ Crossref works, fetch references, format citations, and look up journals, funders, and publishers via MCP. STDIO or Streamable HTTP."
       },
       "capabilities": {
         "extensions": {
@@ -40,7 +40,7 @@
           "listChanged": true
         }
       },
-      "instructions": "Use the `crossref_*` tools for scholarly metadata from the Crossref REST API. Works are keyed by DOI (`10.NNNN/suffix`), journals by ISSN, funders by a Funder Registry ID (`100000001`) or its full DOI (`10.13039/100000001`). Typical flow: `crossref_search_works` finds a DOI, then `crossref_get_work` for the full record, `crossref_get_references` for outgoing citations, or `crossref_format_citations` for BibTeX, RIS, or CSL-styled bibliographies; `crossref_search_journals` and `crossref_search_funders` cover venues and funders. No incoming citations (use OpenAlex). Offset pages of works can repeat or skip some, whatever the sort; only a cursor walk reads a whole list, past ~10K included: `cursor=\"*\"` with `sort=\"created\"` on `crossref_search_works` (with a query term and no `sort` it runs by relevance and can repeat or skip a record at a page boundary), `works_cursor=\"*\"` on the works lists of `crossref_search_journals` / `crossref_search_funders` (newest-registered first; offset pages run newest-published first). The journal and funder name searches themselves take `offset` only. Each response names its own ceiling and continuation, and a cursor walk ends on the page that omits its continuation token — an empty page never carries one.",
+      "instructions": "Use the `crossref_*` tools for scholarly metadata from the Crossref REST API. Works are keyed by DOI (`10.NNNN/suffix`), journals by ISSN, funders by a Funder Registry ID (`100000001`) or its full DOI (`10.13039/100000001`), publishers by a numeric member ID. Typical flow: `crossref_search_works` finds a DOI, then `crossref_get_work` for the full record, `crossref_get_references` for outgoing citations, or `crossref_format_citations` for BibTeX, RIS, or CSL-styled bibliographies. To read or screen up to 100 known DOIs in one call, list them in the `doi` filter of `crossref_search_works` with `rows` set to their number; `updatedBy` on a row names its retractions and corrections. `crossref_search_journals` and `crossref_search_funders` cover venues and funders, `crossref_get_member` a publisher by name or by the `memberId` its works carry, and `crossref_get_prefix` the registrant of a DOI prefix. No incoming citations (use OpenAlex). Offset pages of works can repeat or skip some, whatever the sort; only a cursor walk reads a whole list, past ~10K included: `cursor=\"*\"` with `sort=\"created\"` on `crossref_search_works`, `works_cursor=\"*\"` on the works lists of the journal and funder tools. A walk ends on the page that omits its continuation token. The crossref-guide skill (skill://crossref-guide/SKILL.md) carries the checks for confirming a citation match, filter syntax, publisher and prefix questions, and what a missing field proves.",
       "tools": [
         {
           "name": "crossref_format_citations",
@@ -283,20 +283,27 @@
         },
         {
           "name": "crossref_get_member",
-          "title": "Get Member by ID",
-          "description": "Resolves a Crossref member ID to its publisher/organization record: primary name, alternate imprint names, owned DOI prefixes, registered DOI counts, a per-work-type breakdown, and per-category metadata deposit coverage. Members are the organizations that register DOIs with Crossref, so this answers \"what does this publisher publish, and how completely do they deposit metadata?\" The member that holds a DOI now is the memberId crossref_get_work or crossref_search_works returns for it — pass that ID here. crossref_get_prefix returns the member a DOI prefix record names, the prefix's registrant, which for a transferred title is a former publisher rather than the DOI's current one.",
+          "title": "Get Member",
+          "description": "Returns the Crossref record of a publisher, or any other organization that registers DOIs: its names, DOI prefixes, DOI counts by work type, and metadata coverage: of its works with an issued date, the share deposited with abstracts, references, ORCIDs, funders, licenses, and similar. work_type adds the coverage of one type of work, such as journal-article. Pass member_id or query, not both. For the publisher of a known DOI, pass the memberId crossref_get_work or crossref_search_works returns for it. query finds a publisher by name; when several match, the call fails and lists each with its member ID and DOI count.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "member_id": {
-                "description": "Crossref member ID — a positive integer, e.g. 297 (Springer) or 340 (PLOS). A DOI's current member is the memberId crossref_get_work returns for it.",
+                "description": "Crossref member ID — a positive integer, e.g. 297 (Springer) or 340 (PLOS). A DOI's current member is the memberId crossref_get_work returns for it. Leave out when query is set.",
                 "exclusiveMinimum": 0,
                 "maximum": 9007199254740991,
                 "type": "integer"
+              },
+              "query": {
+                "description": "Publisher name, e.g. \"Public Library of Science\". Every word must begin a word of the name the publisher registered with Crossref; its imprints and brands are not searched (Taylor & Francis is registered as \"Informa UK Limited\"). Accents must match. A name that matches nothing as typed is tried again respelled (apostrophes, symbols such as \"&\" or the \"and\" typed for one, dotted initials), and notice names the spelling that matched: check primaryName on the record returned. Leave out when member_id is set.",
+                "type": "string"
+              },
+              "work_type": {
+                "description": "Work type to also return coverage for, e.g. \"journal-article\", \"book-chapter\", or \"posted-content\" (preprints). worksByType lists the types a member has. The overall figures mix every type, so a publisher that also runs a preprint server or a book list needs this for its journals.",
+                "type": "string"
               }
             },
-            "required": ["member_id"],
             "type": "object"
           },
           "outputSchema": {
@@ -316,31 +323,31 @@
             "properties": {
               "counts": {
                 "additionalProperties": false,
-                "description": "Registered DOI counts",
+                "description": "Counts of the works with an issued date the member holds now. A title it sold is counted under the member that took it over.",
                 "properties": {
                   "backfileDois": {
-                    "description": "DOIs registered in the backfile (older) window",
+                    "description": "Works issued earlier",
                     "type": "number"
                   },
                   "currentDois": {
-                    "description": "DOIs registered in the current (recent) window",
+                    "description": "Works issued this year or in the two before it, whenever they were registered",
                     "type": "number"
                   },
                   "totalDois": {
-                    "description": "Total DOIs registered by this member (current + backfile)",
+                    "description": "Works with an issued date (current + backfile). Components such as figures and supplements have none, so worksByType, which counts every record, can add up to far more.",
                     "type": "number"
                   }
                 },
                 "type": "object"
               },
               "coverage": {
-                "description": "Per-category metadata deposit coverage — each a 0–1 fraction split into current (recent) and backfile (older) DOIs. Signals how completely this publisher deposits references, abstracts, ORCIDs, funders, licenses, and similar metadata.",
+                "description": "Per-category metadata deposit coverage over every work type — each a 0–1 share of the works with an issued date, split into current (recent) and backfile (older) ones. Signals how completely this publisher deposits references, abstracts, ORCIDs, funders, licenses, and similar metadata. A window with no works reports every share as 0, so read each beside currentDois and backfileDois.",
                 "items": {
                   "additionalProperties": false,
                   "description": "Metadata deposit coverage for one category",
                   "properties": {
                     "backfile": {
-                      "description": "Coverage fraction (0–1) among backfile (older) DOIs",
+                      "description": "Share (0–1) of the works issued earlier",
                       "type": "number"
                     },
                     "category": {
@@ -348,7 +355,7 @@
                       "type": "string"
                     },
                     "current": {
-                      "description": "Coverage fraction (0–1) among current (recent) DOIs",
+                      "description": "Share (0–1) of the works issued this year or in the two before it",
                       "type": "number"
                     }
                   },
@@ -379,8 +386,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Crossref limited the rate of requests, and the limit did not clear in time to answer. `upstream_unavailable`: Crossref could not be reached, or failed to serve the request. `malformed_response`: Crossref answered with a body that is not valid JSON, or in a shape this server does not read. `request_timeout`: Crossref did not answer in time, or a call that needs several lookups ran out of time before the last one answered. `member_not_found`: No Crossref member exists for the given ID. Other values are possible when a failure originates below the handler.",
-                        "examples": ["rate_limited", "upstream_unavailable", "malformed_response", "request_timeout", "member_not_found"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Crossref limited the rate of requests, and the limit did not clear in time to answer. `upstream_unavailable`: Crossref could not be reached, or failed to serve the request. `malformed_response`: Crossref answered with a body that is not valid JSON, or in a shape this server does not read. `request_timeout`: Crossref did not answer in time, or a call that needs several lookups ran out of time before the last one answered. `invalid_parameter`: A value was refused: a filter value of the wrong type or form, or a journal, funder, or publisher query with no letter or digit. Also when Crossref refused the request without a readable reason. `request_too_long`: The request was too long for Crossref to accept, as one with a very long query or a filter listing many values can be. `one_input_required`: Neither member_id nor a non-blank query was given, or both were. `member_not_found`: No Crossref member has the given ID, or none is registered under the given name. `ambiguous_member`: The name matched more than one member. Other values are possible when a failure originates below the handler.",
+                        "examples": ["rate_limited", "upstream_unavailable", "malformed_response", "request_timeout", "invalid_parameter", "request_too_long", "one_input_required", "member_not_found", "ambiguous_member"],
                         "type": "string"
                       },
                       "recovery": {
@@ -424,6 +431,10 @@
                 },
                 "type": "array"
               },
+              "notice": {
+                "description": "Which respelling of query found the member, any other spelling Crossref gave no answer for, under which another may be registered, and the registered name when it is not the one searched for. Then that Crossref has no works under the member now, and where those of a sold or merged publisher are. Then why work_type returned no typeCoverage, with the work types Crossref reports for the member, or that the type it named leaves out the articles. Absent when none applies.",
+                "type": "string"
+              },
               "prefixes": {
                 "description": "DOI prefixes owned by this member, e.g. \"10.1038\"",
                 "items": {
@@ -435,14 +446,54 @@
                 "description": "Primary publisher/organization name",
                 "type": "string"
               },
+              "typeCoverage": {
+                "additionalProperties": false,
+                "description": "Coverage of the type named in work_type. Absent without work_type, and when Crossref reports none of that type for the member, which notice says.",
+                "properties": {
+                  "coverage": {
+                    "description": "One entry per category, sorted by category name",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "Metadata deposit coverage for one category",
+                      "properties": {
+                        "all": {
+                          "description": "Share (0–1) of every work of the type, those with no issued date included",
+                          "type": "number"
+                        },
+                        "backfile": {
+                          "description": "Share (0–1) of the works issued earlier",
+                          "type": "number"
+                        },
+                        "category": {
+                          "description": "Metadata deposit category, e.g. \"references\", \"abstracts\", \"orcids\", \"funders\", \"licenses\", \"affiliations\"",
+                          "type": "string"
+                        },
+                        "current": {
+                          "description": "Share (0–1) of the works issued this year or in the two before it",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["category"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "type": {
+                    "description": "Crossref work type the shares are for, e.g. \"journal-article\"",
+                    "type": "string"
+                  }
+                },
+                "required": ["coverage", "type"],
+                "type": "object"
+              },
               "worksByType": {
-                "description": "DOI counts broken down by work type (all DOIs), sorted by count descending",
+                "description": "Work counts by type over every record, those with no issued date included, sorted by count descending",
                 "items": {
                   "additionalProperties": false,
                   "description": "DOI count for one work type",
                   "properties": {
                     "count": {
-                      "description": "Number of DOIs of this type registered by the member",
+                      "description": "Number of works of this type registered by the member",
                       "type": "number"
                     },
                     "type": {
@@ -468,12 +519,12 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:0bd58495c5f9fc5b93ce1e35e6e93f2754f2bf17315f085ae803a8ad6e3076a8"
+          "digest": "sha256:d3792a173634c481b2ed672a7b51e47a5919cfa657017b77a9e62cd97ba4d824"
         },
         {
           "name": "crossref_get_prefix",
           "title": "Get Prefix Owner",
-          "description": "Resolves a DOI prefix — the registrant portion of a DOI, e.g. \"10.1038\" — to the Crossref member its prefix record names: the publisher name and numeric member ID. That member is the prefix's registrant, so for a title transferred to another publisher it is not the member holding the DOI now — crossref_get_work's memberId names that one. The Crossref prefix record carries only these three facts (no counts, coverage, or flags); the returned memberId chains directly into crossref_get_member for the full publisher record.",
+          "description": "Resolves a DOI prefix — the registrant portion of a DOI, e.g. \"10.1038\" — to the Crossref member its prefix record names: the publisher name and numeric member ID. That member is the prefix's registrant, so for a title transferred to another publisher it is not the member holding the DOI now — crossref_get_work's memberId names that one. The prefix record holds nothing else (no counts, coverage, or flags); pass memberId to crossref_get_member for the full publisher record.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -571,7 +622,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:44324727e01ac07f3d9d4c030de9bd11496c52ec188c54171dedeb6b6e9fd688"
+          "digest": "sha256:66eb2cce6083c3a91127ed125f28265deb62c4fbe2ca05c83239e24578d1ff60"
         },
         {
           "name": "crossref_get_references",
@@ -738,7 +789,7 @@
                       "type": "string"
                     },
                     "unstructured": {
-                      "description": "Citation string as deposited by the publisher, with formatting markup and structured-citation tags removed. Angle-bracketed text that is not recognizable as markup — a cited URL, a Miller index, a DOI fragment — is left exactly as deposited, and so is a link whose href holds an address the text it wraps does not already carry.",
+                      "description": "Citation string as deposited by the publisher, with formatting markup and structured-citation tags removed. Angle-bracketed text that is not recognizable as markup — a cited URL, a Miller index, a DOI fragment — is left exactly as deposited. A link whose text leaves out its address is followed by that address in parentheses.",
                       "type": "string"
                     },
                     "volume": {
@@ -779,12 +830,12 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:d9caf9e712137ea4e86b4cfab441285c27f356babed0488878ce1ab1fee2d892"
+          "digest": "sha256:ff61962d100464f3e5f8e5b51fd5138e8e5bc35d51c15a66d0d51172f906e45e"
         },
         {
           "name": "crossref_get_work",
           "title": "Get Work by DOI",
-          "description": "Resolves a DOI to its full Crossref metadata record: title and original title (titles and subtitles list every one when the work deposits several, usually one per language), authors, editors, translators, affiliations, abstract (when deposited), journal or container with the volume, issue, pages, and article number that locate the work in it, ISSNs and ISBNs, edition number, publisher and its location, publication date, when the DOI was registered (created) and its metadata last deposited (deposited), type, license, full-text links, and funder acknowledgements. Where the record deposits them it also carries the conference event of a proceedings paper (event), the approval date that dissertations and most standards deposit in place of a publication date (approved, never read into published), the institutions a record names (the awarding institution of a thesis, the server of a preprint, the laboratories behind a report) and the degree of a thesis, and the subtype and group title of posted content such as a preprint. The author list is paged: authorCount is the full deposited total, offset and limit select the page (25 authors by default), and when authors remain the response carries a nextOffset to pass back as offset — large-collaboration papers deposit thousands. A grant, which deposits no title or abstract, carries its award number (award), award start, and projects: titles, descriptions, lead and co-lead investigators, investigators, amounts, dates, and funding, each funder with its Funder Registry DOI or ROR. Its investigators are paged by offset and limit the way authors are, across its projects in deposited order, with investigatorCount the full total; lead and co-lead investigators come back whole. A peer review carries review — its stage, type, running number, revision round, recommendation, competing-interest statement, and language, where deposited. Post-publication updates are relayed as Crossref records them: updatedBy names each correction, retraction, expression of concern, or new version issued against this work, with its notice DOI and whether the publisher or Retraction Watch recorded it, and updateTo names the works this record is itself a notice for. An absent updatedBy does not mean the work was never updated — coverage depends on those deposits. relations lists related identifiers, such as a preprint and its published version, grouped by relation type; only the Crossref-registered DOIs among them resolve through crossref_get_work. The record of a preprint can leave out its published version, so a posted-content record of subtype preprint also carries publishedVersions: the works whose own records name it in has-preprint, each with its DOI, type, and titles. clinicalTrialNumbers lists the trial registrations the work names, each with its registry where deposited, and assertions the Crossmark entries its publisher attaches — received, revised, and accepted dates, ethics and competing-interest statements, peer-review details — both returned whole in deposited order; an absent clinicalTrialNumbers does not mean the work reports no trial. memberId is the Crossref member that holds the DOI now — pass it to crossref_get_member for the publisher record and its deposit coverage; the prefix of the DOI names the member that registered the prefix, which for a transferred title is a former publisher. Outgoing references are reported as a count in referencesCount; the reference entries themselves come from crossref_get_references. The isReferencedByCount field reports the total incoming citation count from Crossref; the citing works themselves are not available through Crossref — use OpenAlex for citation graphs.",
+          "description": "Resolves a DOI to its full Crossref record: titles, authors with ORCIDs and affiliations, editors, reviewers and thesis chairs (contributors), abstract or a dataset’s description, journal or book with volume, issue, and pages, dates, type, publisher, licenses, full-text links, funders, and related identifiers, each where the publisher deposited it. Also covers grants (award, projects, investigators), peer reviews, theses, and conference papers. updatedBy names each retraction, correction, or other update Crossref records against the work; an absent one does not prove there was none, since coverage depends on deposits. For a preprint, publishedVersions names the articles whose records link to it, even when its own record does not. Authors, and a grant’s investigators, are paged 25 at a time by offset and limit. memberId is the publisher holding the DOI now, which crossref_get_member describes. References come back as a count only: crossref_get_references returns the entries. isReferencedByCount counts citing works, which Crossref does not list (use OpenAlex). To read up to 100 known DOIs at once, use the doi filter of crossref_search_works with rows set to their number.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -828,7 +879,7 @@
             ],
             "properties": {
               "abstract": {
-                "description": "Abstract when deposited by the publisher. Many records lack abstracts, and one whose deposit holds no text is omitted the same way. Publishers deposit it as JATS XML, so this is the text of that deposit on one line, with markup removed and character references decoded; each section heading of a structured abstract is followed by a colon (\"Objectives: …\") unless it already ends in a period, colon, question mark, or exclamation mark, a heading whose section holds no text (a figure-only \"Graphical Abstract\") is dropped, the \"Abstract\" heading a deposit opens with is dropped, and the items of one list are joined by \"; \" unless an item already ends in a period, comma, semicolon, colon, question mark, or exclamation mark; in a table, \"||\" opens each row and closes the table and \"|\" separates cells (\"|| | Control | Treated || Age | 61 | 64 ||\"), an empty cell or a position a spanning cell covers keeping its place before a later value; numeric JATS superscripts retain caret notation (10^{16}, GeV^2), a link keeps its tag only where its href holds an address the text it wraps does not already carry, and each formula appears once — MathML as the TeX annotation it carries, otherwise written out linearly (x_i, A^{−1}, √(m), (a+b)/c), and TeX deposited beside MathML in whichever notation comes first.",
+                "description": "Abstract when deposited by the publisher. Many records lack abstracts, and one whose deposit holds no text is omitted the same way. Publishers deposit it as JATS XML, so this is the text of that deposit on one line, with markup removed and character references decoded; each section heading of a structured abstract is followed by a colon (\"Objectives: …\") unless it already ends in a period, colon, question mark, or exclamation mark, a heading whose section holds no text (a figure-only \"Graphical Abstract\") is dropped, the \"Abstract\" heading a deposit opens with is dropped, and the items of one list are joined by \"; \" unless an item already ends in a period, comma, semicolon, colon, question mark, or exclamation mark; in a table, \"||\" opens each row and closes the table and \"|\" separates cells (\"|| | Control | Treated || Age | 61 | 64 ||\"), an empty cell or a position a spanning cell covers keeping its place before a later value; numeric JATS superscripts retain caret notation (10^{16}, GeV^2), a link whose text leaves out its address is followed by that address in parentheses, and each formula appears once — MathML as the TeX annotation it carries, otherwise written out linearly (x_i, A^{−1}, √(m), (a+b)/c), and TeX deposited beside MathML in whichever notation comes first.",
                 "type": "string"
               },
               "aliases": {
@@ -906,7 +957,7 @@
                 "type": "number"
               },
               "authors": {
-                "description": "Page of the author and contributor list, bounded by limit. Omitted when the record deposits no author field at all.",
+                "description": "Page of the author list, bounded by limit. Omitted when the record deposits no author field at all.",
                 "items": {
                   "additionalProperties": false,
                   "description": "Author or contributor",
@@ -918,11 +969,11 @@
                         "description": "Affiliation",
                         "properties": {
                           "name": {
-                            "description": "Affiliation name as deposited. Absent when the publisher asserted the organization by identifier alone, where ror carries it instead.",
+                            "description": "Name as deposited. Absent when an identifier was deposited alone.",
                             "type": "string"
                           },
                           "ror": {
-                            "description": "ROR identifier for the affiliated organization, when the deposit carries one. It is the whole identity of an affiliation deposited without a name.",
+                            "description": "ROR identifier, when one was deposited",
                             "type": "string"
                           }
                         },
@@ -946,8 +997,19 @@
                       "description": "ORCID identifier URI",
                       "type": "string"
                     },
+                    "roles": {
+                      "description": "Role codes as deposited, e.g. \"reviewer\", \"corresponding-author\", or the CRediT code \"formal-analysis\". One that only names this list, such as \"author\", is left out.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "sequence": {
                       "description": "Author order role (first, additional)",
+                      "type": "string"
+                    },
+                    "suffix": {
+                      "description": "Name suffix as deposited, e.g. \"Jr.\" or \"III\"",
                       "type": "string"
                     }
                   },
@@ -1017,31 +1079,8 @@
                 },
                 "type": "array"
               },
-              "created": {
-                "description": "When Crossref first registered the DOI, a UTC timestamp to the second, e.g. \"2020-09-17T16:48:17Z\". Not a publication date: a work can be registered months before or years after it is published. crossref_search_works sorts on it (sort created) and filters on it (from-created-date, until-created-date), and takes this value as a bound.",
-                "type": "string"
-              },
-              "degree": {
-                "description": "Degree a thesis was submitted for, as deposited, e.g. \"Doutorado em Educação\". Omitted when the record deposits none.",
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "deposited": {
-                "description": "When metadata was last deposited for the DOI, a UTC timestamp to the second. Later than created on a record that was deposited again. crossref_search_works sorts on it (sort deposited) and filters on it (from-deposit-date, until-deposit-date), and takes this value as a bound.",
-                "type": "string"
-              },
-              "doi": {
-                "description": "Canonical DOI",
-                "type": "string"
-              },
-              "editionNumber": {
-                "description": "Edition as deposited: free text, usually a number such as \"2\", sometimes words such as \"PRIMERA EDICIÓN\". Omitted when the record deposits none.",
-                "type": "string"
-              },
-              "editors": {
-                "description": "Editors of the work, or of the book or proceedings containing it, in the entry shape authors use. Returned whole — never paged by offset and limit, and never counted in authorCount. Omitted when the record deposits none.",
+              "contributors": {
+                "description": "People credited in any other role: the reviewer of a peer review, the readers, supervisors, and chairs of a thesis. In the entry shape authors use, with roles saying which. Returned whole and never counted in authorCount. Omitted when the record names none.",
                 "items": {
                   "additionalProperties": false,
                   "description": "Author or contributor",
@@ -1053,11 +1092,11 @@
                         "description": "Affiliation",
                         "properties": {
                           "name": {
-                            "description": "Affiliation name as deposited. Absent when the publisher asserted the organization by identifier alone, where ror carries it instead.",
+                            "description": "Name as deposited. Absent when an identifier was deposited alone.",
                             "type": "string"
                           },
                           "ror": {
-                            "description": "ROR identifier for the affiliated organization, when the deposit carries one. It is the whole identity of an affiliation deposited without a name.",
+                            "description": "ROR identifier, when one was deposited",
                             "type": "string"
                           }
                         },
@@ -1081,8 +1120,107 @@
                       "description": "ORCID identifier URI",
                       "type": "string"
                     },
+                    "roles": {
+                      "description": "Role codes as deposited, e.g. \"reviewer\", \"corresponding-author\", or the CRediT code \"formal-analysis\". One that only names this list, such as \"author\", is left out.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "sequence": {
                       "description": "Author order role (first, additional)",
+                      "type": "string"
+                    },
+                    "suffix": {
+                      "description": "Name suffix as deposited, e.g. \"Jr.\" or \"III\"",
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "created": {
+                "description": "When Crossref first registered the DOI, a UTC timestamp to the second, e.g. \"2020-09-17T16:48:17Z\". Not a publication date: a work can be registered months before or years after it is published. crossref_search_works sorts on it (sort created) and filters on it (from-created-date, until-created-date), and takes this value as a bound.",
+                "type": "string"
+              },
+              "degree": {
+                "description": "Degree a thesis was submitted for, as deposited, e.g. \"Doutorado em Educação\". Omitted when the record deposits none.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "deposited": {
+                "description": "When metadata was last deposited for the DOI, a UTC timestamp to the second. Later than created on a record that was deposited again. crossref_search_works sorts on it (sort deposited) and filters on it (from-deposit-date, until-deposit-date), and takes this value as a bound.",
+                "type": "string"
+              },
+              "description": {
+                "description": "What the record describes, in the depositor’s words. Datasets, databases, and components (supplementary files, figures) deposit it where an article deposits an abstract, and it is never copied into abstract. One line of text, with markup removed and character references decoded. Omitted when the record deposits none.",
+                "type": "string"
+              },
+              "doi": {
+                "description": "Canonical DOI",
+                "type": "string"
+              },
+              "editionNumber": {
+                "description": "Edition as deposited: free text, usually a number such as \"2\", sometimes words such as \"PRIMERA EDICIÓN\". Omitted when the record deposits none.",
+                "type": "string"
+              },
+              "editors": {
+                "description": "Editors of the work, or of the book or proceedings containing it, in the entry shape authors use. Returned whole — never paged by offset and limit, and never counted in authorCount. Omitted when the record deposits none.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Author or contributor",
+                  "properties": {
+                    "affiliation": {
+                      "description": "Institutional affiliations",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "Affiliation",
+                        "properties": {
+                          "name": {
+                            "description": "Name as deposited. Absent when an identifier was deposited alone.",
+                            "type": "string"
+                          },
+                          "ror": {
+                            "description": "ROR identifier, when one was deposited",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "family": {
+                      "description": "Family (last) name",
+                      "type": "string"
+                    },
+                    "given": {
+                      "description": "Given (first) name",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Name when no given/family split is available",
+                      "type": "string"
+                    },
+                    "orcid": {
+                      "description": "ORCID identifier URI",
+                      "type": "string"
+                    },
+                    "roles": {
+                      "description": "Role codes as deposited, e.g. \"reviewer\", \"corresponding-author\", or the CRediT code \"formal-analysis\". One that only names this list, such as \"author\", is left out.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "sequence": {
+                      "description": "Author order role (first, additional)",
+                      "type": "string"
+                    },
+                    "suffix": {
+                      "description": "Name suffix as deposited, e.g. \"Jr.\" or \"III\"",
                       "type": "string"
                     }
                   },
@@ -1998,6 +2136,21 @@
                 "description": "Number of authors — on a grant, investigators — returned in this page.",
                 "type": "number"
               },
+              "standardsBody": {
+                "additionalProperties": false,
+                "description": "Organization or committee behind a standard, which can differ from its publisher. Omitted when the record deposits none.",
+                "properties": {
+                  "acronym": {
+                    "description": "Its acronym, e.g. \"ASTM\"",
+                    "type": "string"
+                  },
+                  "name": {
+                    "description": "Name of the organization or committee",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
               "subtitle": {
                 "description": "Subtitle, the first when the record deposits several (subtitles), or its short title when it deposits none. Omitted when it deposits neither.",
                 "type": "string"
@@ -2037,11 +2190,11 @@
                         "description": "Affiliation",
                         "properties": {
                           "name": {
-                            "description": "Affiliation name as deposited. Absent when the publisher asserted the organization by identifier alone, where ror carries it instead.",
+                            "description": "Name as deposited. Absent when an identifier was deposited alone.",
                             "type": "string"
                           },
                           "ror": {
-                            "description": "ROR identifier for the affiliated organization, when the deposit carries one. It is the whole identity of an affiliation deposited without a name.",
+                            "description": "ROR identifier, when one was deposited",
                             "type": "string"
                           }
                         },
@@ -2065,8 +2218,19 @@
                       "description": "ORCID identifier URI",
                       "type": "string"
                     },
+                    "roles": {
+                      "description": "Role codes as deposited, e.g. \"reviewer\", \"corresponding-author\", or the CRediT code \"formal-analysis\". One that only names this list, such as \"author\", is left out.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "sequence": {
                       "description": "Author order role (first, additional)",
+                      "type": "string"
+                    },
+                    "suffix": {
+                      "description": "Name suffix as deposited, e.g. \"Jr.\" or \"III\"",
                       "type": "string"
                     }
                   },
@@ -2180,6 +2344,21 @@
                 "description": "DOI resolution URL",
                 "type": "string"
               },
+              "version": {
+                "additionalProperties": false,
+                "description": "Which version of a work this record is, deposited mainly on preprints. Omitted when the record deposits none; relations names the other versions where they are deposited.",
+                "properties": {
+                  "language": {
+                    "description": "Language code deposited with the version",
+                    "type": "string"
+                  },
+                  "version": {
+                    "description": "Version as deposited, e.g. \"2\" or \"v1\"",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
               "volume": {
                 "description": "Volume of the container the work appears in",
                 "type": "string"
@@ -2197,12 +2376,12 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:a582a7ca933f4aef065ace8aab891dc6d8b42554f335666ab78c6005a7ca81a9"
+          "digest": "sha256:7ffbd3b81a89774b83d083cfcac54cc271a6e1fcfa04900edb8148f81a0edc0d"
         },
         {
           "name": "crossref_search_funders",
           "title": "Search Funders",
-          "description": "Finds funders registered in the Crossref Funder Registry by name or funder DOI. Provide funder_doi for an exact single-funder lookup — the full DOI (\"10.13039/100000001\"), with or without a doi: or https://doi.org/ prefix, or the bare registry ID (\"100000001\") — or query for name-based search. Name-query results page with offset — the nextOffset enrichment carries the value for the following page, up to offset + rows = 100000. Set include_works to true to also return a page of the most recent works funded by the matched funder; that list pages two ways, in two orders. works_offset is the simple one: newest published first, capped ten times lower at works_offset + rows = 10000, and its pages can repeat or skip works that share a publication date. works_cursor has no ceiling and reaches the whole funded-works list without repeats, newest registered first — ordered by the date each DOI was registered with Crossref: pass works_cursor=\"*\" on the first call, then chain the nextWorksCursor token from each response. The two cannot be combined, and a cursor walk always starts at the most recently registered work — it cannot resume from an offset. This list also counts works funded by the funder's registry descendants, which a crossref_search_works filter on {\"funder\": \"10.13039/<id>\"} does not; a funder_doi lookup returns those descendants' registry IDs as descendants, and the funder's own ID OR'd with each of them in the funder filter ({\"funder\": \"<id>,funder:<descendant>,…\"}) counts the same scope with date, type, or other filters. Both it and that filter count the grant DOIs a funder registers as funded works. Returns funder name, registry ID, country, and alternate names, plus, on a funder_doi lookup, the Funder Registry's own work count for the ID and the same with its descendants (descendantWorksCount), both less grant records. The Funder Registry supersedes entries, and a deprecated one answers to the same names as its successor while carrying only a fraction of its works: such a record carries replacedBy with the superseding registry ID and the response carries a notice naming it. The replacement is never followed automatically — re-run with funder_doi set to that ID to get the current entry.",
+          "description": "Finds funders in the Crossref Funder Registry by funder_doi (one exact funder, \"100000001\" or \"10.13039/100000001\") or by words in the name (query). Returns name, registry ID, country, and alternate names; a funder_doi lookup adds work counts, grants left out, and the IDs of the funders under it (descendants). include_works adds a page of funded works and needs a single match. works_offset pages it newest published first, stops at 10,000, and can repeat or skip works; works_cursor=\"*\" reads the whole list, newest registered first, by chaining nextWorksCursor. The list counts works funded by descendants, which a crossref_search_works funder filter counts only when given their IDs; both count grants. A retired entry carries only part of its successor's works: pass its replacedBy ID as funder_doi.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -2223,7 +2402,7 @@
               },
               "include_works": {
                 "default": false,
-                "description": "When true, also return a page of works funded by the matched funder. Requires an unambiguous funder — pass funder_doi when a name query matches more than one, or one with a different name while another apostrophe spelling matches others. Covers works that name the funder by Funder Registry ID; one that names it only by ROR is not included. crossref_search_works finds those with filter {\"ror-id\": \"<ROR>\"}, taking the ROR that crossref_get_work returns in funders[].ror, but that filter also matches author affiliations, so its total is not a funding count. Adding \"has-funder-ror-id\": \"true\" narrows that filter without separating the two.",
+                "description": "When true, also return a page of works funded by the matched funder. Requires an unambiguous funder — pass funder_doi when a name query matches more than one, or one with a different name while another apostrophe spelling matches others. Covers works that name the funder by Funder Registry ID; one that names it only by ROR is not included. crossref_search_works finds those with filter {\"ror-id\": \"<ROR>\"}, taking the ROR that crossref_get_work returns in funders[].ror, but that filter also matches author affiliations, so its total is not a funding count.",
                 "type": "boolean"
               },
               "offset": {
@@ -2287,7 +2466,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Crossref limited the rate of requests, and the limit did not clear in time to answer. `upstream_unavailable`: Crossref could not be reached, or failed to serve the request. `malformed_response`: Crossref answered with a body that is not valid JSON, or in a shape this server does not read. `request_timeout`: Crossref did not answer in time, or a call that needs several lookups ran out of time before the last one answered. `invalid_cursor`: Crossref did not recognize the cursor token. `invalid_parameter`: A value was refused: a filter value of the wrong type or form, or a journal or funder query with no letter or digit. Also when Crossref refused the request without a readable reason. `request_too_long`: The request was too long for Crossref to accept, as one with a very long query or a filter listing many values can be. `funder_not_found`: No funder in the Crossref Funder Registry has the ID. `ambiguous_funder`: include_works is true but the name query matched more than one funder, or one with a different name while another apostrophe spelling of the query matched others, making the target ambiguous. `offset_too_large`: offset is at or past the 100000-record ceiling Crossref puts on offset + rows on funder name search, so no funder page starts there. `works_offset_too_large`: works_offset is at or past the 10000-record ceiling Crossref puts on works_offset + rows on a funded-works list, so no works page starts there. `works_cursor_offset_conflict`: include_works is true and works_cursor was supplied alongside a works_offset above zero. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Crossref limited the rate of requests, and the limit did not clear in time to answer. `upstream_unavailable`: Crossref could not be reached, or failed to serve the request. `malformed_response`: Crossref answered with a body that is not valid JSON, or in a shape this server does not read. `request_timeout`: Crossref did not answer in time, or a call that needs several lookups ran out of time before the last one answered. `invalid_cursor`: Crossref did not recognize the cursor token. `invalid_parameter`: A value was refused: a filter value of the wrong type or form, or a journal, funder, or publisher query with no letter or digit. Also when Crossref refused the request without a readable reason. `request_too_long`: The request was too long for Crossref to accept, as one with a very long query or a filter listing many values can be. `funder_not_found`: No funder in the Crossref Funder Registry has the ID. `ambiguous_funder`: include_works is true but the name query matched more than one funder, or one with a different name while another apostrophe spelling of the query matched others, making the target ambiguous. `offset_too_large`: offset is at or past the 100000-record ceiling Crossref puts on offset + rows on funder name search, so no funder page starts there. `works_offset_too_large`: works_offset is at or past the 10000-record ceiling Crossref puts on works_offset + rows on a funded-works list, so no works page starts there. `works_cursor_offset_conflict`: include_works is true and works_cursor was supplied alongside a works_offset above zero. Other values are possible when a failure originates below the handler.",
                         "examples": ["rate_limited", "upstream_unavailable", "malformed_response", "request_timeout", "invalid_cursor", "invalid_parameter", "request_too_long", "funder_not_found", "ambiguous_funder", "offset_too_large", "works_offset_too_large", "works_cursor_offset_conflict"],
                         "type": "string"
                       },
@@ -2318,7 +2497,7 @@
                 "type": "object"
               },
               "fundedWorks": {
-                "description": "Page of works funded by the matched funder, newest first — by publication date on an offset page, by Crossref registration date on a works_cursor page. Covers works that name the funder by Funder Registry ID; one that names it only by ROR is not included. crossref_search_works finds those with filter {\"ror-id\": \"<ROR>\"}, taking the ROR that crossref_get_work returns in funders[].ror, but that filter also matches author affiliations, so its total is not a funding count. Only present when include_works is true.",
+                "description": "Page of works funded by the matched funder, newest first — by publication date on an offset page, by Crossref registration date on a works_cursor page. Only present when include_works is true.",
                 "items": {
                   "additionalProperties": false,
                   "description": "Work summary",
@@ -2376,7 +2555,7 @@
                 "type": "array"
               },
               "fundedWorksTotal": {
-                "description": "Total of the matched funder's funded-works list when include_works is true: works funded by it or its registry descendants, grant records included — every grant DOI the funder and its descendants register counts as a funded work. A funder_doi lookup's descendantWorksCount is this total less those grant records. To count that scope without grants under other filters, OR the funder's ID with its descendants in a crossref_search_works funder filter with rows: 0, then subtract from totalResults the Grant count of facets {\"type-name\": \"*\"} or the totalResults of the same call with \"type\": \"grant\" added to the filter. Covers works that name the funder by Funder Registry ID; one that names it only by ROR is not included. crossref_search_works finds those with filter {\"ror-id\": \"<ROR>\"}, taking the ROR that crossref_get_work returns in funders[].ror, but that filter also matches author affiliations, so its total is not a funding count. Adding \"has-funder-ror-id\": \"true\" narrows that filter without separating the two.",
+                "description": "Total of the matched funder's funded-works list when include_works is true: works funded by it or its registry descendants, grant records included — every grant DOI the funder and its descendants register counts as a funded work. A funder_doi lookup's descendantWorksCount is this total less those grant records. To count that scope without grants under other filters, OR the funder's ID with its descendants in a crossref_search_works funder filter with rows: 0, then subtract from totalResults the Grant count of facets {\"type-name\": \"*\"} or the totalResults of the same call with \"type\": \"grant\" added to the filter. Reads registry IDs alone, as worksCount does.",
                 "type": "number"
               },
               "funderCount": {
@@ -2401,7 +2580,7 @@
                       "type": "string"
                     },
                     "descendantWorksCount": {
-                      "description": "The Funder Registry record's work count across this funder and its registry descendants, less grant records: the funded-works list's total (fundedWorksTotal, with include_works) minus the grant records that list counts. Covers works that name the funder by Funder Registry ID; one that names it only by ROR is not included. crossref_search_works finds those with filter {\"ror-id\": \"<ROR>\"}, taking the ROR that crossref_get_work returns in funders[].ror, but that filter also matches author affiliations, so its total is not a funding count. Returned on a funder_doi lookup; name-query rows omit it.",
+                      "description": "The Funder Registry record's work count across this funder and its registry descendants, less grant records: the funded-works list's total (fundedWorksTotal, with include_works) minus the grant records that list counts. Reads registry IDs alone, as worksCount does. Returned on a funder_doi lookup; name-query rows omit it.",
                       "type": "number"
                     },
                     "descendants": {
@@ -2479,12 +2658,12 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:e6d89937fb48cee15b41e4f2b97a2ed923b1ba2c9e44ef87aac7beb94e0c25a2"
+          "digest": "sha256:49e875d31ac7267f599e20ce5be7c72db8ba1f816c4d05d91e1572760ccc273d"
         },
         {
           "name": "crossref_search_journals",
           "title": "Search Journals",
-          "description": "Finds Crossref journal records by ISSN or title query. Provide issn for an exact single-journal lookup, or query for title-based search returning up to rows results. Title-query results page with offset — the nextOffset enrichment carries the value for the following page, up to offset + rows = 100000. Set include_works to true to also return a page of the matched journal's most recent works — the works deposited under any of its ISSNs, whichever one you passed; that list pages two ways, in two orders. works_offset is the simple one: newest published first, capped ten times lower at works_offset + rows = 10000, and its pages can repeat or skip works that share a publication date. works_cursor has no ceiling and reaches the whole works list without repeats, newest registered first — ordered by the date each DOI was registered with Crossref: pass works_cursor=\"*\" on the first call, then chain the nextWorksCursor token from each response. The two cannot be combined, and a cursor walk always starts at the most recently registered work — it cannot resume from an offset. Returns journal metadata: title, publisher, ISSNs with their print or electronic form, DOI counts (total, current, backfile), and per-category metadata deposit coverage — how completely the journal deposits abstracts, references, ORCIDs, funders, licenses, and similar metadata. An issn lookup also returns DOI counts by issued year.",
+          "description": "Finds journals in Crossref by issn (one exact journal) or by words in the title (query). Returns title, publisher, ISSNs, DOI counts, and metadata coverage: of the works with an issued date, the share deposited with abstracts, references, ORCIDs, funders, licenses, and similar. An issn lookup adds DOI counts by year. include_works adds a page of the journal's latest works, under any of its ISSNs, and needs a single match. works_offset pages it newest published first, stops at 10,000, and can repeat or skip works; works_cursor=\"*\" reads the whole list, newest registered first, by chaining nextWorksCursor. The list takes no filters: for a date range or type, use crossref_search_works with an issn filter.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -2569,7 +2748,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Crossref limited the rate of requests, and the limit did not clear in time to answer. `upstream_unavailable`: Crossref could not be reached, or failed to serve the request. `malformed_response`: Crossref answered with a body that is not valid JSON, or in a shape this server does not read. `request_timeout`: Crossref did not answer in time, or a call that needs several lookups ran out of time before the last one answered. `invalid_cursor`: Crossref did not recognize the cursor token. `invalid_parameter`: A value was refused: a filter value of the wrong type or form, or a journal or funder query with no letter or digit. Also when Crossref refused the request without a readable reason. `request_too_long`: The request was too long for Crossref to accept, as one with a very long query or a filter listing many values can be. `issn_not_found`: No journal in Crossref is registered under the ISSN. `ambiguous_journal`: include_works is true but the title query matched more than one journal, or one with a different title while another apostrophe spelling of the query matched others, making the target ambiguous. `offset_too_large`: offset is at or past the 100000-record ceiling Crossref puts on offset + rows on journal title search, so no journal page starts there. `works_offset_too_large`: works_offset is at or past the 10000-record ceiling Crossref puts on works_offset + rows on a journal works list, so no works page starts there. `works_cursor_offset_conflict`: include_works is true and works_cursor was supplied alongside a works_offset above zero. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Crossref limited the rate of requests, and the limit did not clear in time to answer. `upstream_unavailable`: Crossref could not be reached, or failed to serve the request. `malformed_response`: Crossref answered with a body that is not valid JSON, or in a shape this server does not read. `request_timeout`: Crossref did not answer in time, or a call that needs several lookups ran out of time before the last one answered. `invalid_cursor`: Crossref did not recognize the cursor token. `invalid_parameter`: A value was refused: a filter value of the wrong type or form, or a journal, funder, or publisher query with no letter or digit. Also when Crossref refused the request without a readable reason. `request_too_long`: The request was too long for Crossref to accept, as one with a very long query or a filter listing many values can be. `issn_not_found`: No journal in Crossref is registered under the ISSN. `ambiguous_journal`: include_works is true but the title query matched more than one journal, or one with a different title while another apostrophe spelling of the query matched others, making the target ambiguous. `offset_too_large`: offset is at or past the 100000-record ceiling Crossref puts on offset + rows on journal title search, so no journal page starts there. `works_offset_too_large`: works_offset is at or past the 10000-record ceiling Crossref puts on works_offset + rows on a journal works list, so no works page starts there. `works_cursor_offset_conflict`: include_works is true and works_cursor was supplied alongside a works_offset above zero. Other values are possible when a failure originates below the handler.",
                         "examples": ["rate_limited", "upstream_unavailable", "malformed_response", "request_timeout", "invalid_cursor", "invalid_parameter", "request_too_long", "issn_not_found", "ambiguous_journal", "offset_too_large", "works_offset_too_large", "works_cursor_offset_conflict"],
                         "type": "string"
                       },
@@ -2614,13 +2793,13 @@
                       "type": "number"
                     },
                     "coverage": {
-                      "description": "Per-category metadata deposit coverage for this journal — each a 0–1 fraction split into current and backfile DOIs. Signals how completely the journal deposits abstracts, references, ORCIDs, funders, licenses, and similar metadata. A window with no DOIs reports every fraction as 0, so read each fraction beside currentDois and backfileDois.",
+                      "description": "Per-category metadata deposit coverage for this journal — each a 0–1 share of the works with an issued date, split into current and backfile ones. Signals how completely the journal deposits abstracts, references, ORCIDs, funders, licenses, and similar metadata. A window with no DOIs reports every fraction as 0, so read each fraction beside currentDois and backfileDois.",
                       "items": {
                         "additionalProperties": false,
                         "description": "Metadata deposit coverage for one category",
                         "properties": {
                           "backfile": {
-                            "description": "Coverage fraction (0–1) among backfile (older) DOIs",
+                            "description": "Share (0–1) of the works issued earlier",
                             "type": "number"
                           },
                           "category": {
@@ -2628,7 +2807,7 @@
                             "type": "string"
                           },
                           "current": {
-                            "description": "Coverage fraction (0–1) among current (recent) DOIs",
+                            "description": "Share (0–1) of the works issued this year or in the two before it",
                             "type": "number"
                           }
                         },
@@ -2668,10 +2847,6 @@
                       },
                       "type": "array"
                     },
-                    "issnL": {
-                      "description": "Linking ISSN (ISSN-L). Crossref journal records do not carry one, so this is normally absent; issnTypes says which ISSN is print and which electronic.",
-                      "type": "string"
-                    },
                     "issnTypes": {
                       "description": "Each ISSN with its form — print or electronic",
                       "items": {
@@ -2701,7 +2876,7 @@
                       "type": "string"
                     },
                     "totalDois": {
-                      "description": "Total registered DOIs in this journal",
+                      "description": "Works in this journal with an issued date (current + backfile)",
                       "type": "number"
                     }
                   },
@@ -2804,19 +2979,24 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:c6f20aedf78307e7ef227724cb9c6072ccbd38b9e15c3c16ba0cf4886a1802e2"
+          "digest": "sha256:a9eb718529eb354f63c27c97b4f2dd328e4a88d4ff3ef6a68c0714e7538b8041"
         },
         {
           "name": "crossref_search_works",
           "title": "Search Works",
-          "description": "Searches the Crossref works index by free text and/or structured filters. The generic query matches loosely across all fields; scope precisely with the field-specific parameters queryTitle, queryAuthor, and queryContainerTitle, or resolve a known citation to its DOI with queryBibliographic — all combine with each other and with query. Use the filter parameter for structured filtering (object with hyphen-separated Crossref keys). Sort options: relevance, score, is-referenced-by-count, references-count, published, published-print, published-online, deposited, indexed, created, updated. Each work returns at most authorLimit authors, and as many editors (25 of each by default), with authorCount and editorCount the full deposited totals, since a single page of large-collaboration papers can carry tens of thousands of author entries; for any DOI whose list was cut, crossref_get_work pages the whole author list and returns every editor. These come back only when fields names them, in the shapes crossref_get_work uses: funding acknowledgements with their award numbers (funder), license terms (license), registered full-text links (link), clinical trial registrations (clinical-trial-number), Crossmark assertions such as article history and ethics statements (assertion), related identifiers such as preprints, versions, and reviews (relation), registration times (created), and last-deposit times (deposited). Post-publication updates ride each work as Crossref records them: updatedBy names each correction, retraction, expression of concern, or new version issued against it, and updateTo the works it is itself a notice for — an absent updatedBy does not mean the work was never updated. Set facets to count the matching works per value of a field — per publication year, publisher, type, funder, affiliation, ORCID, and more — over the whole match set in the same call; rows: 0 returns the counts alone. Offset-based paging is capped at ~10K results, and its pages can repeat or skip works; to read every match once, or past the cap, use cursor=\"*\" with sort=\"created\", then pass the nextCursor value from each response to continue. A walk with a query term and no sort runs by relevance, one with filters only in Crossref registration order. The walk ends on the page where nextCursor is absent — that page also carries a notice saying the list is exhausted.",
+          "description": "Searches the Crossref works index by free text, structured filters, or both. query matches loosely across all fields; queryTitle, queryAuthor, queryContributor, queryAffiliation, and queryContainerTitle each match one, queryBibliographic resolves a whole citation to its DOI, and all combine. A text query ranks by relevance and matches works holding any of its words, so its total does not count relevant works: list and count with filter. Its doi key reads up to 100 known DOIs in one call, with rows set to their number. updatedBy on a work names each retraction, correction, or other update Crossref records against it; an absent one does not prove there was none. facets counts the matches per publication year, publisher, type, funder, affiliation, and more; rows: 0 returns the counts alone. Each work names its authors, editors, and contributors (peer reviewers, thesis chairs), each list cut at authorLimit beside its full total; authorDetails adds ORCIDs and affiliations, and crossref_get_work returns the rest. Only when fields names them, a work also carries funding acknowledgements with their award numbers (funder), license terms (license), registered full-text links (link), clinical trial registrations (clinical-trial-number), Crossmark assertions such as article history and ethics statements (assertion), related identifiers such as preprints, versions, and reviews (relation), registration times (created), and last-deposit times (deposited). Offset pages stop at ~10K and can repeat or skip works. To read every match once, use cursor=\"*\" with sort=\"created\" and chain nextCursor until a response omits it.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
+              "authorDetails": {
+                "default": false,
+                "description": "Also return the ORCID, affiliations, and roles deposited for each author, editor, and contributor, as crossref_get_work does. It tells namesakes apart and shows which author is at an institution, and can make a page of names alone up to five times larger. authorLimit still cuts each list. No effect when fields selects none of author, editor, contributor, and chair.",
+                "type": "boolean"
+              },
               "authorLimit": {
                 "default": 25,
-                "description": "Maximum number of authors, and of editors, to return per work (1–500 per call, default 25; a larger value applies 500 and says so in notice). Ordinary records fit under the default; large-collaboration papers deposit thousands, and a page of them is large enough to exhaust a client context. Each work reports its full deposited totals as authorCount and editorCount — call crossref_get_work with that work doi for what this cap left out: it pages the authors and returns every editor.",
+                "description": "Maximum number of authors, of editors, and of contributors to return per work (1–500 per call, default 25; a larger value applies 500 and says so in notice). Ordinary records fit under the default; large-collaboration papers deposit thousands, and a page of them is large enough to exhaust a client context. Each work reports its full deposited totals as authorCount, editorCount, and contributorCount — call crossref_get_work with that work doi for what this cap left out: it pages the authors and returns every editor and contributor.",
                 "maximum": 9007199254740991,
                 "minimum": 1,
                 "type": "integer"
@@ -2849,19 +3029,19 @@
                   ],
                   "description": "\"*\" for up to 1000 values, or a number of values; a number above 1000 is applied as 1000"
                 },
-                "description": "Value counts over the whole match set — the records totalResults counts, not just this page — keyed by facet name, each set to \"*\" or a number of values. Crossref returns the values with the highest counts, at most 1000 per facet; a facet whose values reach its limit may have more, and notice names it. category-name counts only works registered through 2024, and the category-name filter matches nothing. Example: {\"published\":\"*\",\"publisher-name\":10} counts works per publication year and for the 10 publishers with the most. Pair with rows: 0 for the counts alone.",
+                "description": "Value counts over the whole match set — the records totalResults counts, not just this page — keyed by facet name, each set to \"*\" or a number of values. The names: affiliation, license, container-title, publisher-name, link-application, orcid, update-type, published, funder-name, archive, type-name, relation-type, ror-id, issn, source, journal-issue, category-name, assertion, assertion-group, journal-volume, funder-doi; type is read as type-name, and publisher as publisher-name. Crossref returns the values with the highest counts, at most 1000 per facet; a facet whose values reach its limit may have more, and notice names it. category-name counts only works registered through 2024, and the category-name filter matches nothing. Example: {\"published\":\"*\",\"publisher-name\":10} counts works per publication year and for the 10 publishers with the most. Pair with rows: 0 for the counts alone.",
                 "propertyNames": {
                   "description": "Crossref facet name",
-                  "enum": ["affiliation", "license", "container-title", "publisher-name", "link-application", "orcid", "update-type", "published", "funder-name", "archive", "type-name", "relation-type", "ror-id", "issn", "source", "journal-issue", "category-name", "assertion", "assertion-group", "journal-volume", "funder-doi"],
+                  "enum": ["affiliation", "license", "container-title", "publisher-name", "link-application", "orcid", "update-type", "published", "funder-name", "archive", "type-name", "relation-type", "ror-id", "issn", "source", "journal-issue", "category-name", "assertion", "assertion-group", "journal-volume", "funder-doi", "type", "publisher"],
                   "type": "string"
                 },
                 "type": "object"
               },
               "fields": {
-                "description": "Fields to return (reduces payload). Names are case-sensitive, and each fills the output after its arrow: DOI → doi, title → title and titles, subtitle → subtitle and subtitles, original-title → originalTitle, type → type, author → authors and authorCount, editor → editors and editorCount, published / published-print / published-online → published, approved → approved, container-title → containerTitle and containerTitles, event → event, publisher → publisher, member → memberId, is-referenced-by-count → isReferencedByCount, references-count → referencesCount, score → score, abstract → abstract, volume → volume, issue → issue, page → page, article-number → articleNumber, ISSN → issn, ISBN → isbn, updated-by → updatedBy, update-to → updateTo, funder → funders and funderCount, license → licenses, link → links, clinical-trial-number → clinicalTrialNumbers, assertion → assertions, relation → relations, created → created, deposited → deposited. Omitted or empty, every name but funder, license, link, clinical-trial-number, assertion, relation, created, and deposited is selected; those are returned only when named here. A work's funders are capped at funderLimit, with funderCount the deposited total. A grant record carries no funders: its funder sits under its project, a field a works list cannot select. A selected field absent from a work means the record deposits none or a blank one, or, for original-title, one that repeats title; a work carries titles and subtitles only where it deposits two or more. DOI is always returned whether or not it is listed here, so every result stays resolvable by crossref_get_work, which also returns the fields this list does not cover (institutions, grant projects, peer-review details, and the rest of the record).",
+                "description": "Fields to return (reduces payload). Each name fills the output after its arrow: DOI → doi, title → title and titles, subtitle → subtitle and subtitles, original-title → originalTitle, type → type, author → authors and authorCount, editor → editors and editorCount, contributor / chair → contributors and contributorCount, published / published-print / published-online → published, approved → approved, container-title → containerTitle and containerTitles, event → event, publisher → publisher, member → memberId, is-referenced-by-count → isReferencedByCount, references-count → referencesCount, score → score, abstract → abstract, volume → volume, issue → issue, page → page, article-number → articleNumber, ISSN → issn, ISBN → isbn, updated-by → updatedBy, update-to → updateTo, funder → funders and funderCount, license → licenses, link → links, clinical-trial-number → clinicalTrialNumbers, assertion → assertions, relation → relations, created → created, deposited → deposited. Omitted or empty, every name but funder, license, link, clinical-trial-number, assertion, relation, created, and deposited is selected; those are returned only when named here. A work's funders are capped at funderLimit, with funderCount the deposited total. A grant record carries no funders: its funder sits under its project, a field a works list cannot select. A selected field absent from a work means the record deposits none or a blank one, or, for original-title, one that repeats title; a work carries titles and subtitles only where it deposits two or more. DOI is always returned whether or not it is listed here, so every result stays resolvable by crossref_get_work, which also returns the fields this list does not cover (institutions, grant projects, peer-review details, and the rest of the record).",
                 "items": {
                   "description": "Crossref select name",
-                  "enum": ["DOI", "title", "subtitle", "original-title", "type", "author", "editor", "published", "published-print", "published-online", "approved", "container-title", "event", "publisher", "member", "is-referenced-by-count", "references-count", "score", "abstract", "volume", "issue", "page", "article-number", "ISSN", "ISBN", "updated-by", "update-to", "funder", "license", "link", "clinical-trial-number", "assertion", "relation", "created", "deposited"],
+                  "enum": ["DOI", "title", "subtitle", "original-title", "type", "author", "editor", "contributor", "chair", "published", "published-print", "published-online", "approved", "container-title", "event", "publisher", "member", "is-referenced-by-count", "references-count", "score", "abstract", "volume", "issue", "page", "article-number", "ISSN", "ISBN", "updated-by", "update-to", "funder", "license", "link", "clinical-trial-number", "assertion", "relation", "created", "deposited"],
                   "type": "string"
                 },
                 "type": "array"
@@ -2870,7 +3050,7 @@
                 "additionalProperties": {
                   "type": "string"
                 },
-                "description": "Structured filter object using Crossref hyphen-separated keys, e.g. {\"type\":\"journal-article\",\"has-abstract\":\"true\",\"from-pub-date\":\"2023-01-01\"}. All values must be strings; boolean flag keys (has-abstract, has-references, has-full-text) take \"true\" or \"false\". A comma ends a value and starts the next filter, so no value can contain one; to match either of two values, repeat the key right after the comma: {\"type\":\"journal-article,type:book\"}. One call holds 100 DOIs in a doi filter, or 70 in the long 10.1002/(sici)… form. An aliased DOI matches no row in a doi filter; crossref_get_work resolves it to its prime record. container-title and group-title match the whole title exactly, letter case included; for a journal title matched loosely, filter on issn or pass queryContainerTitle. funder matches only works that name the funder by its Funder Registry ID. A work that names it by ROR alone is found with ror-id and the ROR of the organization, which crossref_get_work returns in funders[].ror; ror-id also matches author affiliations, so its total is not a funding count, and adding has-funder-ror-id \"true\" narrows it without separating the two. A from-…-date or until-…-date bound takes a date or a UTC time (2025-06-01T10:00:00Z, the form created and deposited come back in). Dissertations, and most standards, deposit their date as an approval date rather than a publication date, which the pub-date filters (from-pub-date, until-pub-date) do not read — bound them by date with from-approved-date and until-approved-date.",
+                "description": "Crossref filters as an object of hyphenated keys and string values, e.g. {\"type\":\"journal-article\",\"issn\":\"0028-0836\",\"from-pub-date\":\"2023-01-01\"}; flags such as has-abstract take \"true\" or \"false\". A comma ends a value and starts the next filter, so no value can contain one; to match either of two values, repeat the key right after the comma: {\"type\":\"journal-article,type:book\"}. One call holds 100 DOIs in a doi filter, or 70 in the long 10.1002/(sici)… form: set rows to their number, and notice names any that matched no record. An aliased DOI matches no row in a doi filter; crossref_get_work resolves it to its prime record. container-title and group-title match the whole title exactly, letter case included; for a journal title matched loosely, filter on issn or pass queryContainerTitle. funder matches only works that name the funder by its Funder Registry ID. ror-id finds the ones that name it by ROR alone, given the ROR crossref_get_work returns in funders[].ror, but also matches author affiliations, so its total is not a funding count; adding has-funder-ror-id \"true\" narrows it without separating the two. A from-…-date or until-…-date bound takes a date or a UTC time (2025-06-01T10:00:00Z, the form created and deposited come back in). Dissertations and most standards deposit an approval date and no publication date: bound them with from-approved-date and until-approved-date.",
                 "propertyNames": {
                   "type": "string"
                 },
@@ -2907,6 +3087,10 @@
                 "description": "Free-text search query, e.g. \"CRISPR gene editing\" or \"climate change adaptation\"",
                 "type": "string"
               },
+              "queryAffiliation": {
+                "description": "Match against the affiliations of the people a work credits, editors and chairs as well as authors, as the publisher wrote them, e.g. \"University of Washington\". Any word of the name matches, and any one of those people can be the one it matches, so beside queryAuthor it only narrows namesakes: set authorDetails to see whose affiliation it is. Works that deposit none never match. For one institution exactly, filter on ror-id.",
+                "type": "string"
+              },
               "queryAuthor": {
                 "description": "Match against author names only, e.g. \"Charles R. Harris\".",
                 "type": "string"
@@ -2917,6 +3101,10 @@
               },
               "queryContainerTitle": {
                 "description": "Match against the container title (journal or book name) only, e.g. \"Nature\".",
+                "type": "string"
+              },
+              "queryContributor": {
+                "description": "Match against the names of everyone a work credits: authors, editors, peer reviewers, thesis chairs and readers, grant investigators. Use it for anyone but an author, whom queryAuthor alone finds, e.g. \"Saralar\" with filter {\"type\":\"peer-review\"}.",
                 "type": "string"
               },
               "queryTitle": {
@@ -2963,7 +3151,7 @@
             ],
             "properties": {
               "cap": {
-                "description": "The per-work cap applied to the author and editor lists on this page. Absent when neither was cut on any work.",
+                "description": "The per-work cap applied to the author, editor, and contributor lists on this page. Absent when it cut none.",
                 "type": "number"
               },
               "error": {
@@ -2980,7 +3168,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Crossref limited the rate of requests, and the limit did not clear in time to answer. `upstream_unavailable`: Crossref could not be reached, or failed to serve the request. `malformed_response`: Crossref answered with a body that is not valid JSON, or in a shape this server does not read. `request_timeout`: Crossref did not answer in time, or a call that needs several lookups ran out of time before the last one answered. `unknown_filter`: Crossref does not recognize a filter key. `sort_cursor_conflict`: A publication-date sort (published, published-print, published-online) was combined with cursor paging, which Crossref refuses. `invalid_cursor`: Crossref did not recognize the cursor token. `invalid_parameter`: A value was refused: a filter value of the wrong type or form, or a journal or funder query with no letter or digit. Also when Crossref refused the request without a readable reason. `request_too_long`: The request was too long for Crossref to accept, as one with a very long query or a filter listing many values can be. `page_too_large`: The page was too large for Crossref to assemble, which a page within the rows cap can be when its works carry long author lists. `cursor_offset_conflict`: Both cursor and offset were supplied in the same request. `offset_too_large`: The requested offset is at or past the ~10K limit Crossref puts on offset + rows, so no page of any size starts there. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `rate_limited`: Crossref limited the rate of requests, and the limit did not clear in time to answer. `upstream_unavailable`: Crossref could not be reached, or failed to serve the request. `malformed_response`: Crossref answered with a body that is not valid JSON, or in a shape this server does not read. `request_timeout`: Crossref did not answer in time, or a call that needs several lookups ran out of time before the last one answered. `unknown_filter`: Crossref does not recognize a filter key. `sort_cursor_conflict`: A publication-date sort (published, published-print, published-online) was combined with cursor paging, which Crossref refuses. `invalid_cursor`: Crossref did not recognize the cursor token. `invalid_parameter`: A value was refused: a filter value of the wrong type or form, or a journal, funder, or publisher query with no letter or digit. Also when Crossref refused the request without a readable reason. `request_too_long`: The request was too long for Crossref to accept, as one with a very long query or a filter listing many values can be. `page_too_large`: The page was too large for Crossref to assemble, which a page within the rows cap can be when its works carry long author lists. `cursor_offset_conflict`: Both cursor and offset were supplied in the same request. `offset_too_large`: The requested offset is at or past the ~10K limit Crossref puts on offset + rows, so no page of any size starts there. Other values are possible when a failure originates below the handler.",
                         "examples": ["rate_limited", "upstream_unavailable", "malformed_response", "request_timeout", "unknown_filter", "sort_cursor_conflict", "invalid_cursor", "invalid_parameter", "request_too_long", "page_too_large", "cursor_offset_conflict", "offset_too_large"],
                         "type": "string"
                       },
@@ -3017,7 +3205,7 @@
                   "description": "One facet",
                   "properties": {
                     "name": {
-                      "description": "Facet name, as requested",
+                      "description": "Facet name: type-name for one requested as type, publisher-name for publisher",
                       "enum": ["affiliation", "license", "container-title", "publisher-name", "link-application", "orcid", "update-type", "published", "funder-name", "archive", "type-name", "relation-type", "ror-id", "issn", "source", "journal-issue", "category-name", "assertion", "assertion-group", "journal-volume", "funder-doi"],
                       "type": "string"
                     },
@@ -3032,7 +3220,7 @@
                             "type": "number"
                           },
                           "value": {
-                            "description": "The value as Crossref indexes it — a year for published, a name for publisher-name or affiliation, an ORCID or ROR URL for orcid or ror-id",
+                            "description": "The value as Crossref indexes it — a year for published, a name for publisher-name or affiliation, an ORCID or ROR URL for orcid or ror-id, and for type-name a label such as \"Conference Paper\", which the type-name filter takes and the type filter does not",
                             "type": "string"
                           }
                         },
@@ -3052,7 +3240,7 @@
                 "type": "string"
               },
               "notice": {
-                "description": "Guidance on an empty page, naming which of its three causes applies: a query nothing matched (with how exactly a container-title or group-title filter matches, when one was set), an offset past the end of a list that did match, or a cursor walk that has reached the end of the list. A rows: 0 page names only the first, and beside a cursor says that the page does not advance the walk. On a page carrying records, present when authorLimit cut at least one work's author or editor list or funderLimit one work's funder list, naming how many and the route to the rest; when a grant row lacks the title a selection of both type and title asked for, naming crossref_get_work as the route to it; or when every query term and filter value was supplied blank, so the page lists the whole index unfiltered. On any page, present when rows, or an authorLimit or funderLimit the selection reads, was above its per-call cap, naming the value requested and the cap applied — for rows under a fields selection naming abstract or assertion, also that one naming neither takes rows up to 1000; on an offset page with records remaining, also the offset that continues after the records returned. On an offset page where offset + rows would pass the ~10K offset ceiling, present naming the rows requested and the rows that fit and were applied, and, when records remain past the ceiling, cursor as the route to them. Present when a facets count was above 1000, naming the count requested and the 1000 applied, and when a facet returned as many values as its limit, naming the facet and the route to the values it may have left out. Present when a long filter was matched only as typed. A page needing more than one caveat carries them all in this one string.",
+                "description": "What a caller has to know about this page, every caveat in one string: why an empty page is empty (nothing matched, an offset past the end, or a finished cursor walk); which DOIs of a doi filter matched no record; which lists or facets were cut and how to read the rest; a size input above its cap and the value applied; a page cut at the ~10K offset ceiling and the route past it; a grant row without its title; a filter matched only as typed; or a search whose every term was blank, which lists the whole index. Absent when none applies.",
                 "type": "string"
               },
               "returned": {
@@ -3064,7 +3252,7 @@
                 "type": "number"
               },
               "truncated": {
-                "description": "True when at least one work on this page had its author or editor list cut by authorLimit. Absent when every work on the page carries both lists as deposited.",
+                "description": "True when authorLimit cut the author, editor, or contributor list of at least one work on this page. Absent when it cut none.",
                 "type": "boolean"
               },
               "works": {
@@ -3074,7 +3262,7 @@
                   "description": "Work summary",
                   "properties": {
                     "abstract": {
-                      "description": "Abstract when deposited by the publisher. Many records lack abstracts, and one whose deposit holds no text is omitted the same way. Publishers deposit it as JATS XML, so this is the text of that deposit on one line, with markup removed and character references decoded; each section heading of a structured abstract is followed by a colon (\"Objectives: …\") unless it already ends in a period, colon, question mark, or exclamation mark, a heading whose section holds no text (a figure-only \"Graphical Abstract\") is dropped, the \"Abstract\" heading a deposit opens with is dropped, and the items of one list are joined by \"; \" unless an item already ends in a period, comma, semicolon, colon, question mark, or exclamation mark; in a table, \"||\" opens each row and closes the table and \"|\" separates cells (\"|| | Control | Treated || Age | 61 | 64 ||\"), an empty cell or a position a spanning cell covers keeping its place before a later value; numeric JATS superscripts retain caret notation (10^{16}, GeV^2), a link keeps its tag only where its href holds an address the text it wraps does not already carry, and each formula appears once — MathML as the TeX annotation it carries, otherwise written out linearly (x_i, A^{−1}, √(m), (a+b)/c), and TeX deposited beside MathML in whichever notation comes first.",
+                      "description": "Abstract when deposited by the publisher. Many records lack abstracts, and one whose deposit holds no text is omitted the same way. Publishers deposit it as JATS XML, so this is the text of that deposit on one line, with markup removed and character references decoded; each section heading of a structured abstract is followed by a colon (\"Objectives: …\") unless it already ends in a period, colon, question mark, or exclamation mark, a heading whose section holds no text (a figure-only \"Graphical Abstract\") is dropped, the \"Abstract\" heading a deposit opens with is dropped, and the items of one list are joined by \"; \" unless an item already ends in a period, comma, semicolon, colon, question mark, or exclamation mark; in a table, \"||\" opens each row and closes the table and \"|\" separates cells (\"|| | Control | Treated || Age | 61 | 64 ||\"), an empty cell or a position a spanning cell covers keeping its place before a later value; numeric JATS superscripts retain caret notation (10^{16}, GeV^2), a link whose text leaves out its address is followed by that address in parentheses, and each formula appears once — MathML as the TeX annotation it carries, otherwise written out linearly (x_i, A^{−1}, √(m), (a+b)/c), and TeX deposited beside MathML in whichever notation comes first.",
                       "type": "string"
                     },
                     "approved": {
@@ -3145,21 +3333,55 @@
                       "type": "number"
                     },
                     "authors": {
-                      "description": "Author list for this work, capped at authorLimit. Omitted when the record deposits no author field.",
+                      "description": "Author list for this work, capped at authorLimit: names, and with authorDetails the orcid, affiliation, and roles deposited for each. Omitted when the record deposits no author field.",
                       "items": {
                         "additionalProperties": false,
                         "description": "Author",
                         "properties": {
+                          "affiliation": {
+                            "description": "Institutional affiliations",
+                            "items": {
+                              "additionalProperties": false,
+                              "description": "Affiliation",
+                              "properties": {
+                                "name": {
+                                  "description": "Name as deposited. Absent when an identifier was deposited alone.",
+                                  "type": "string"
+                                },
+                                "ror": {
+                                  "description": "ROR identifier, when one was deposited",
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
                           "family": {
-                            "description": "Family name",
+                            "description": "Family (last) name",
                             "type": "string"
                           },
                           "given": {
-                            "description": "Given name",
+                            "description": "Given (first) name",
                             "type": "string"
                           },
                           "name": {
                             "description": "Name when no given/family split is available",
+                            "type": "string"
+                          },
+                          "orcid": {
+                            "description": "ORCID identifier URI",
+                            "type": "string"
+                          },
+                          "roles": {
+                            "description": "Role codes as deposited, e.g. \"reviewer\", \"corresponding-author\", or the CRediT code \"formal-analysis\". One that only names this list, such as \"author\", is left out.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "suffix": {
+                            "description": "Name suffix as deposited, e.g. \"Jr.\" or \"III\"",
                             "type": "string"
                           }
                         },
@@ -3202,6 +3424,67 @@
                       },
                       "type": "array"
                     },
+                    "contributorCount": {
+                      "description": "Total number of contributors, before the authorLimit cap; crossref_get_work returns them all.",
+                      "type": "number"
+                    },
+                    "contributors": {
+                      "description": "People credited in any other role: the reviewer of a peer review, the readers, supervisors, and chairs of a thesis, the chairs of a conference. Translators are the exception: crossref_get_work alone returns them. Roles are always returned; authorLimit caps the list and authorDetails adds orcid and affiliation, as for the authors. Omitted when the record names none.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "Contributor",
+                        "properties": {
+                          "affiliation": {
+                            "description": "Institutional affiliations",
+                            "items": {
+                              "additionalProperties": false,
+                              "description": "Affiliation",
+                              "properties": {
+                                "name": {
+                                  "description": "Name as deposited. Absent when an identifier was deposited alone.",
+                                  "type": "string"
+                                },
+                                "ror": {
+                                  "description": "ROR identifier, when one was deposited",
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
+                          "family": {
+                            "description": "Family (last) name",
+                            "type": "string"
+                          },
+                          "given": {
+                            "description": "Given (first) name",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "Name when no given/family split is available",
+                            "type": "string"
+                          },
+                          "orcid": {
+                            "description": "ORCID identifier URI",
+                            "type": "string"
+                          },
+                          "roles": {
+                            "description": "Role codes as deposited, e.g. \"reviewer\", \"corresponding-author\", or the CRediT code \"formal-analysis\". One that only names this list, such as \"author\", is left out.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "suffix": {
+                            "description": "Name suffix as deposited, e.g. \"Jr.\" or \"III\"",
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "created": {
                       "description": "When Crossref first registered the DOI, a UTC timestamp to the second, e.g. \"2020-09-17T16:48:17Z\". Not a publication date: a work can be registered months before or years after it is published. crossref_search_works sorts on it (sort created) and filters on it (from-created-date, until-created-date), and takes this value as a bound. Present only when fields names created.",
                       "type": "string"
@@ -3219,21 +3502,55 @@
                       "type": "number"
                     },
                     "editors": {
-                      "description": "Editors of the work, or of the book or proceedings containing it, capped at authorLimit like the authors. Omitted when the record deposits none.",
+                      "description": "Editors of the work, or of the book or proceedings containing it, capped at authorLimit and detailed by authorDetails like the authors. Omitted when the record deposits none.",
                       "items": {
                         "additionalProperties": false,
                         "description": "Editor",
                         "properties": {
+                          "affiliation": {
+                            "description": "Institutional affiliations",
+                            "items": {
+                              "additionalProperties": false,
+                              "description": "Affiliation",
+                              "properties": {
+                                "name": {
+                                  "description": "Name as deposited. Absent when an identifier was deposited alone.",
+                                  "type": "string"
+                                },
+                                "ror": {
+                                  "description": "ROR identifier, when one was deposited",
+                                  "type": "string"
+                                }
+                              },
+                              "type": "object"
+                            },
+                            "type": "array"
+                          },
                           "family": {
-                            "description": "Family name",
+                            "description": "Family (last) name",
                             "type": "string"
                           },
                           "given": {
-                            "description": "Given name",
+                            "description": "Given (first) name",
                             "type": "string"
                           },
                           "name": {
                             "description": "Name when no given/family split is available",
+                            "type": "string"
+                          },
+                          "orcid": {
+                            "description": "ORCID identifier URI",
+                            "type": "string"
+                          },
+                          "roles": {
+                            "description": "Role codes as deposited, e.g. \"reviewer\", \"corresponding-author\", or the CRediT code \"formal-analysis\". One that only names this list, such as \"author\", is left out.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "suffix": {
+                            "description": "Name suffix as deposited, e.g. \"Jr.\" or \"III\"",
                             "type": "string"
                           }
                         },
@@ -3627,7 +3944,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:92fdc540c8170a9b667df317f6bbba7068e16ce363fc6751488938a4c3124f91"
+          "digest": "sha256:922347defa05da5adb6119b9e0e4187898bdbf139ecfbad0626c952b44e6ea7b"
         }
       ],
       "resources": [
@@ -3646,7 +3963,7 @@
           "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
         }
       ],
-      "digest": "sha256:fd80038c5789556f81eecfe45d6726cfa5ea1717fa53899c3321d59cb3f626b5"
+      "digest": "sha256:45b1fcdb86aa07b9f263023dca2620f912d1658282dc93e6afa2cb0d57234126"
     }
   }
 }

@@ -24,7 +24,7 @@
           "listChanged": false
         }
       },
-      "instructions": "Limitseal AI Agent Spend Firewall. Before executing any checkout, payment, or purchase, ALWAYS call authorize_spend first. Use a new idempotencyKey for every new purchase, and the same key to retry one. Proceed with payment ONLY when decision is ALLOW. If it also says replayed: true, the purchase was already authorized: do not pay it twice. If decision is REQUIRE_APPROVAL, pause checkout and call wait_for_approval(approvalId) so you wait automatically for human approval and immediately receive ALLOW + holdId once APPROVED. If decision is DENY, abort checkout immediately. After an ALLOW payment succeeds, call capture_hold; if it fails or is canceled, call release_hold.",
+      "instructions": "Limitseal AI Agent Spend Firewall. Before executing any checkout, payment, or purchase, ALWAYS call authorize_spend first. Use a new idempotencyKey for every new purchase, and the same key to retry one. Proceed with payment ONLY when decision is ALLOW. If it also says replayed: true, the purchase was already authorized: do not pay it twice. If decision is REQUIRE_APPROVAL, pause checkout and call wait_for_approval(approvalId) so you wait automatically for human approval and immediately receive ALLOW + holdId once APPROVED. If decision is DENY, abort checkout immediately. After an ALLOW payment succeeds, call capture_hold; if it is declined or canceled and no money moved, call release_hold. If a payment times out or returns no clear result, treat it as \"maybe paid\". Do not call release_hold and do not pay again with a new key. Check the merchant's order list or the payment provider, then call report_payment_result with what you found: paid, not_paid, or unknown. A not_paid report asks a human to approve a credit. Until it is approved, the amount still counts as spent.",
       "tools": [
         {
           "name": "authorize_spend",
@@ -174,7 +174,7 @@
         },
         {
           "name": "release_hold",
-          "description": "Release an active spend hold if checkout fails, is aborted, or is canceled. The ALLOW receipt stops verifying at once, and the reserved budget returns to the rolling spend window when that receipt expires (within 5 minutes).",
+          "description": "Release an active spend hold when you know that no money moved: the payment was declined, or canceled before it was sent. A timeout is not a failure. If a payment timed out or gave no clear result, do not release: check it, then call report_payment_result. The ALLOW receipt stops verifying at once, and the reserved budget returns to the rolling spend window when that receipt expires (within 5 minutes).",
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
@@ -186,7 +186,7 @@
               },
               "reason": {
                 "default": "checkout_failed",
-                "description": "Short reason for releasing the hold (e.g. 'checkout_failed', 'user_canceled', 'rail_error').",
+                "description": "Why you know that no money moved (e.g. 'card_declined', 'user_canceled', 'never_submitted').",
                 "maxLength": 256,
                 "minLength": 1,
                 "type": "string"
@@ -201,11 +201,57 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:4e93f6dc1113059d82cccebe262484aa775b08e0324d4d09eae13688bf12f782"
+          "digest": "sha256:a11dd3749e4658c499a0ba6f9f52460a54d716a353a6af78f1ebd72d79cd787a"
+        },
+        {
+          "name": "report_payment_result",
+          "description": "Report what became of an allowed payment that timed out or gave no clear result. First check the merchant's order list or the payment provider, then report paid, not_paid, or unknown, and say what you checked. paid: recorded at once. unknown: the amount stays counted as spent. not_paid: a human is asked to approve a credit, and until then the amount still counts as spent. You cannot approve it yourself. Also use this when you released a hold and the payment turns out to be paid.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "amountMinor": {
+                "description": "Only when this is about a part of the payment, in integer minor units of the currency that was authorized. Omit for the whole payment.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "checked": {
+                "description": "Where you looked, e.g. 'order history on example.com' or 'charge list of the payment provider'. No personal data.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              "found": {
+                "description": "What was there, in one or two sentences, e.g. 'No order for this cart in the last hour'. A human reads this before approving a credit, and it is signed into the receipt. No personal data.",
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              "holdId": {
+                "description": "Hold ID returned by an ALLOW decision from authorize_spend.",
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "result": {
+                "description": "What you found: paid (you saw the order or the charge), not_paid (you looked in a place that would show it, and it is not there), or unknown (anything else).",
+                "enum": ["paid", "not_paid", "unknown"],
+                "type": "string"
+              }
+            },
+            "required": ["checked", "found", "holdId", "result"],
+            "type": "object"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": false,
+            "openWorld": true,
+            "readOnly": false
+          },
+          "digest": "sha256:3bd5c4fae37d7f37342f5be6a5547f48015055ed9b08b3fe9a1e8c2736ad843d"
         },
         {
           "name": "verify_receipt",
-          "description": "Check a signed Limitseal receipt. signatureValid says whether Limitseal signed exactly these values (null: could not be checked). status says what the receipt is good for now: only in_force authorizes a payment, once. captured: already reported as paid. expired or released: genuine, not tampered, but it no longer authorizes a payment. record_only: a refusal, a request for approval, an approval or a capture. invalid: changed, or never signed by Limitseal. unknown_key or incomplete: not checked.",
+          "description": "Check a signed Limitseal receipt. signatureValid says whether Limitseal signed exactly these values (null: could not be checked). status says what the receipt is good for now: only in_force authorizes a payment, once. captured: already reported as paid. expired or released: genuine, not tampered, but it no longer authorizes a payment. record_only: a refusal, a request for approval, an approval, a capture, a credit or a debit. invalid: changed, or never signed by Limitseal. unknown_key or incomplete: not checked.",
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
@@ -228,7 +274,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:a4ef6f184ff54c363ea941e21cfa04bba81ada181167dc40dd0991cb5b76b216"
+          "digest": "sha256:fbf994943501f16477b58bbd1fd266a256dc5d5ce8f8955c47c715cf9b421287"
         },
         {
           "name": "wait_for_approval",
@@ -267,7 +313,7 @@
           "digest": "sha256:2130fb90eac26855edb61093f796e9ca4d844d0afdb9e977f5e362267582c18e"
         }
       ],
-      "digest": "sha256:4f4ca52b1b3f37d6f34e4e3ab5b10600aaa751aa07d12363b1b5ab848d1cd4f6"
+      "digest": "sha256:098c4ac6a7857a86413d043a39786cb4535900bba4b25fb79a27da8e3d50af06"
     }
   }
 }

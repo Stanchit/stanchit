@@ -17,25 +17,68 @@
       },
       "serverInfo": {
         "name": "trademark-preflight",
-        "version": "1.0"
+        "version": "24"
       },
       "capabilities": {
         "tools": {}
       },
+      "instructions": "Trademark Preflight is a USPTO trademark search and clearance API: it screens proposed brand, product, app, or company names against a live-crawled copy of the full USPTO register (registered + pending U.S. marks, filings 1884 to today). Use trademark_clearance for ONE candidate name (conflict-density verdict + counts, free, truncated card); trademark_batch_clearance for a 2-10 name shortlist in a single pass; and trademark_status for ONE known serial number. MCP calls are free and strictly read-only; results are conservative screening heuristics, not legal advice. Full detail reports are sold on trademarkpreflight.com, not in-chat.",
       "tools": [
         {
+          "name": "trademark_batch_clearance",
+          "title": "Shortlist Batch",
+          "description": "PURPOSE: Batch trademark search: screen a shortlist of 2 to 10 distinct candidate NAMES in one pass against the live USPTO register (registered + pending US trademarks) and return per-name deterministic verdict bands: conflict density + counts. This is the shortlist variant of trademark_clearance, which handles ONE name; trademark_status handles ONE known serial number - three tools, three granularities. USE WHEN the user is comparing several candidate names side by side before committing (a 2-10 name shortlist), or wants every shortlist candidate screened in a single pass with the same Nice-class filter. DO NOT USE for a single name (use trademark_clearance), a known serial (trademark_status), or a list with more than 10 names (split into batches). Names are de-duplicated case-insensitively before pricing; fewer than 2 distinct names is rejected with guidance back to trademark_clearance. BEHAVIOR: read-only, writes nothing. Via MCP this returns the truncated batch card (per-name density + counts); the full batch report (owners, serials, classes, name_alternatives) runs on the x402 HTTP door with ONE settlement for the entire batch - its live 402 challenge carries the authoritative price ($0.035 USDC per name; a 2-name batch is the minimum). Malformed input is rejected with guidance BEFORE any payment is requested.",
+          "inputSchema": {
+            "properties": {
+              "names": {
+                "description": "REQUIRED. 2 to 10 distinct candidate names as strings, ONE name per element (e.g. [\"Veriroad\", \"Veripath\"]) - no comma-joined mega-strings. INTERACTION: de-duplicated case-insensitively BEFORE validation, so [\"veriroad\", \"Veriroad\"] collapses to 1 distinct name and is rejected with a guidance card pointing back to trademark_clearance instead of a result; more than 10 names must be split into multiple calls. No default.",
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "minItems": 2,
+                "type": "array"
+              },
+              "nice_classes": {
+                "description": "OPTIONAL, default = all 45 Nice classes. Zero-padded 2-digit class-code strings (e.g. \"025\", \"035\"), applied identically to every name in the batch; same LOW-band cap semantics as trademark_clearance. Unknown codes match nothing.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["names"],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:61a51c0d61bb423c899e55a2adc4738e3eb0c55a58e0b3a3e50e7a38199dc77e"
+        },
+        {
           "name": "trademark_clearance",
-          "description": "One-call US trademark clearance: conflict density, exact/near marks, Nice-class overlap, owners, serials, phonetic look-alike family. $0.05/call (x402) when invoked via API; free-tier truncated via web checker.",
+          "title": "Clearance Screen",
+          "description": "PURPOSE: Full-register trademark search and clearance screen: screen a proposed brand/product/app/company NAME against the live USPTO register (registered + pending US trademarks) and return a deterministic clearance report: conflict-density band, exact/near-text matches, phonetic look-alike family, Nice-class overlap, owners, serials, live/dead status, and suggested alternative names. Distinct from trademark_status, which takes a KNOWN USPTO serial number and returns one application/registration's state; this tool takes a name and finds every conflicting mark. USE WHEN the user is choosing, validating, or clearing a name, or asks \"is this name safe/trademarked/available\". DO NOT USE when the user already has a serial number and wants its status (call trademark_status for that), or when they ask for a legal opinion - the report is a conservative screening heuristic, not an attorney clearance. WORKFLOW TIP: screen the name here, then pass any serial found in strong_conflicts to trademark_status for its current prosecution state. BEHAVIOR: strictly read-only, writes nothing. Unpaid calls receive the x402 402 challenge; a paid invocation settles USDC on Base via the x402 rail before the full report is delivered, and the live 402 challenge carries the authoritative per-call price. OUTPUT: JSON with conflict_density (HIGH = closest similarity >= 0.90, MODERATE = 0.75-0.89, LOW = < 0.75, CLEAR = none found), counts, strong_conflicts (mark_text, serial, owner, nice_classes, live/dead), name_alternatives, and corpus_window. Malformed input is rejected with a 400 error BEFORE any payment is requested; never charges for invalid input.",
           "inputSchema": {
             "properties": {
               "jurisdiction": {
-                "default": "US",
+                "description": "OPTIONAL, defaults to \"US\". RESERVED: only the USPTO register is served today - any other value is accepted but ignored by the MCP lane, so do not route EU/UK/WIPO clearance here.",
                 "type": "string"
               },
               "name": {
+                "description": "REQUIRED, no default. ONE candidate name per call, passed as a bare string (e.g. \"Kwikbyte\") - not a question and not a comma-separated list (multi-name text is screened as one literal string, so use trademark_batch_clearance for 2-10 names). Case and punctuation are normalized server-side. CONSTRAINTS: minimum 2 characters - empty or shorter input is rejected immediately with an {\"error\": \"name required\"} card BEFORE any payment is requested; long strings are probed honestly (only the first 8 words are phrase-probed), never silently truncated.",
                 "type": "string"
               },
               "nice_classes": {
+                "description": "OPTIONAL, default = all 45 Nice classes. Zero-padded 2-digit class-code strings: \"009\" = software/electrical, \"025\" = clothing, \"035\" = advertising. INTERACTION: marks outside these classes have their similarity capped to the LOW band (<= 0.70) so they cannot headline the report - an over-narrow filter makes the register look cleaner than it is, so widen the filter before trusting a spotless verdict. Unknown codes simply match nothing.",
                 "items": {
                   "type": "string"
                 },
@@ -45,36 +88,48 @@
             "required": ["name"],
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true
           },
-          "digest": "sha256:ae14add8d267f303adb202a8ddff2593f1966e6097e72ab600cfb8e89ba9de58"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:44fd6c79f635783d4426fc1ac7ad525cdefd62455bec904fe9a9ab1d3f09ce0e"
         },
         {
           "name": "trademark_status",
-          "description": "Serial status lookup by USPTO serial number (local corpus). Free on the open API (capped 3/day/IP); full clearance report via /v1/clearance, per-call x402.",
+          "title": "Serial Status Lookup",
+          "description": "PURPOSE: Trademark status lookup: ONE USPTO application/registration by serial number against the local US trademark register corpus and return its crawled facts (mark text, owner, Nice classes, status label). Distinct from trademark_clearance, which takes a candidate NAME and screens the whole register for conflicts; this tool answers \"what is this specific mark's state\". USE WHEN verifying a serial already cited in a clearance report, or tracking one application's live/dead state. DO NOT USE when the user has a name and no serial (use trademark_clearance) or wants conflicts for a whole register - this is a single-record lookup. WORKFLOW TIP: take a serial from a trademark_clearance report (strong_conflicts array) and look it up here. BEHAVIOR: read-only, no writes, no charge on the open API (capped 3 requests/day/IP, then a friendly cap message). OUTPUT: JSON with found (true/false) plus the crawled fields when found; an unknown serial returns found=false rather than an error. The free MCP card carries serial, status_code, status_date, filing_date and dead; mark_text/owner/nice_classes live in the paid full report.",
           "inputSchema": {
             "properties": {
               "serial": {
+                "description": "REQUIRED, no default. The USPTO application serial number as a plain integer: 8 digits, digits only - strip USPTO display formatting first (\"SN 97/123,456\" or \"97-123456\" -> 97123456). CONSTRAINTS: exact-match lookup against the crawled register, which keys 8-digit serials in the 50,000,003-99,976,676 range (older eras are outside the corpus); there is no wildcard, range, or status filter - one record per call. Do NOT pass a registration number here: registration numbers are a separate namespace and will not retrieve the record. INTERACTIONS: feed it a serial from trademark_clearance's strong_conflicts[].serial to pull that mark's prosecution state; there is no multi-serial batch variant. BEHAVIOR: an omitted or unknown serial returns a found=false card instead of an error (found=false means absent from the crawl window, not proof the mark doesn't exist at USPTO); dead marks are returned normally with dead=true.",
                 "type": "integer"
               }
             },
             "required": ["serial"],
             "type": "object"
           },
-          "behavior": {
-            "destructive": true,
-            "idempotent": false,
-            "openWorld": true,
-            "readOnly": false
+          "annotations": {
+            "destructiveHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": true
           },
-          "digest": "sha256:37f51a89a215dd8d31fc3ed99cdd8db1edf4cc9ce945669f011f7f6dc35e6527"
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:53b04edb86801a60840d18bfa6bf3f428dbd04c9fa8a6de16cb31b670f91586e"
         }
       ],
-      "digest": "sha256:2df136a38cf559ccb9b5a311ab95bc25046ac6a3d6e27fd4e37909e922601f49"
+      "digest": "sha256:252d83560ce9fcc1a179e77778cbe84c5098aebbe0720eadb8961c3a104cb0ba"
     }
   }
 }

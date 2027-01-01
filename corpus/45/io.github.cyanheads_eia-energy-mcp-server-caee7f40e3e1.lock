@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "eia-energy-mcp-server",
         "title": "eia-energy-mcp-server",
-        "version": "0.6.2",
+        "version": "0.7.0",
         "description": "Browse and query the U.S. Energy Information Administration API v2 — electricity, petroleum, natural gas, coal, forecasts, and more via MCP. STDIO or Streamable HTTP."
       },
       "capabilities": {
@@ -45,7 +45,7 @@
         {
           "name": "eia_browse_routes",
           "title": "Browse EIA Routes",
-          "description": "Lists child routes under a given path in the EIA dataset taxonomy. Start with no path to get the 14 top-level categories (electricity, petroleum, natural-gas, steo, aeo, ieo, seds, etc.), then drill into subcategories. Each result includes an isLeaf flag — leaf routes are queryable endpoints; non-leaf routes have children to browse. When isLeaf is true on the browsed path itself, switch to eia_describe_route. The first call after server start waits up to 20s for the route tree to warm, then answers from EIA directly.",
+          "description": "Lists child routes under a given path in the EIA dataset taxonomy. Start with no path to get the 14 top-level categories (electricity, petroleum, natural-gas, steo, aeo, ieo, seds, etc.), then drill into subcategories. Query leaves and browse categories. An [unknown] child has unresolved: true because its metadata request failed. Browse that path directly to retry. When isLeaf is true on the browsed path itself, switch to eia_describe_route. The first call after server start waits up to 20s for the route tree to warm, then answers from EIA directly.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -87,7 +87,7 @@
                       "type": "string"
                     },
                     "isLeaf": {
-                      "description": "True when this child is a queryable leaf route with data.",
+                      "description": "True for a queryable leaf. False means a category unless unresolved is true.",
                       "type": "boolean"
                     },
                     "name": {
@@ -95,8 +95,13 @@
                       "type": "string"
                     },
                     "route": {
-                      "description": "Full route path usable in eia_describe_route or eia_query_route.",
+                      "description": "Full path for browsing, or for eia_describe_route and eia_query_route on a leaf.",
                       "type": "string"
+                    },
+                    "unresolved": {
+                      "const": true,
+                      "description": "The metadata fetch failed, so the child’s type is unknown.",
+                      "type": "boolean"
                     }
                   },
                   "required": ["description", "id", "isLeaf", "name", "route"],
@@ -118,8 +123,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. `route_not_found`: Path does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT) while building the route tree on the first call after server start, on the live fetch of the browsed path a cold call falls back to, or while re-fetching a path the warm could not fetch. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) while building the route tree on the first call after server start, on the live fetch of the browsed path a cold call falls back to, or while re-fetching a path the warm could not fetch. Other values are possible when a failure originates below the handler.",
-                        "examples": ["upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "rate_limited", "upstream_unreachable"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `api_key_rejected`: EIA rejected the server’s key with an API_KEY_* error. `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. `route_not_found`: Path does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT) while building the route tree on the first call after server start, on the live fetch of the browsed path a cold call falls back to, or while re-fetching a path the warm could not fetch. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) while building the route tree on the first call after server start, on the live fetch of the browsed path a cold call falls back to, or while re-fetching a path the warm could not fetch. Other values are possible when a failure originates below the handler.",
+                        "examples": ["api_key_rejected", "upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "rate_limited", "upstream_unreachable"],
                         "type": "string"
                       },
                       "recovery": {
@@ -152,6 +157,10 @@
                 "description": "True when the browsed path itself is a leaf route — no children to drill into; use eia_describe_route instead.",
                 "type": "boolean"
               },
+              "notice": {
+                "description": "Paths whose metadata could not be fetched and how to retry them.",
+                "type": "string"
+              },
               "path": {
                 "description": "The path that was browsed (empty string for root).",
                 "type": "string"
@@ -169,7 +178,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:4bc817c1e11eac9a6eba49e06fc6c457b5048408ba60a6721142056f6a3eb863"
+          "digest": "sha256:536ee8b9ba464e09b8079f2ab0681d5235905df7a7c5e65ac2d5e44bf6700295"
         },
         {
           "name": "eia_dataframe_describe",
@@ -238,6 +247,10 @@
                       },
                       "type": "array"
                     },
+                    "coverage_unknown": {
+                      "description": "True when source coverage could not be established for every input.",
+                      "type": "boolean"
+                    },
                     "created_at": {
                       "description": "ISO 8601 creation timestamp.",
                       "type": "string"
@@ -254,6 +267,34 @@
                       "description": "Canvas table name (df_<id> or register_as).",
                       "type": "string"
                     },
+                    "partial_sources": {
+                      "description": "Partial route inputs inherited by register_as, including through earlier saved queries.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "A route table that held only part of its upstream result.",
+                        "properties": {
+                          "first_row": {
+                            "description": "First staged row, counting from one in the upstream result.",
+                            "type": "number"
+                          },
+                          "last_row": {
+                            "description": "Last staged row, inclusive.",
+                            "type": "number"
+                          },
+                          "name": {
+                            "description": "Original route table name at the time of the SQL query.",
+                            "type": "string"
+                          },
+                          "total": {
+                            "description": "Total matching rows reported by EIA.",
+                            "type": "number"
+                          }
+                        },
+                        "required": ["first_row", "last_row", "name", "total"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
                     "query_params": {
                       "additionalProperties": {},
                       "description": "Input parameters the source tool was called with.",
@@ -269,6 +310,26 @@
                     "source_tool": {
                       "description": "Tool that produced this dataframe.",
                       "type": "string"
+                    },
+                    "staged_range": {
+                      "additionalProperties": false,
+                      "description": "Rows of the original EIA result staged by eia_query_route.",
+                      "properties": {
+                        "first_row": {
+                          "description": "First staged row, counting from one in the upstream result.",
+                          "type": "number"
+                        },
+                        "last_row": {
+                          "description": "Last staged row, inclusive.",
+                          "type": "number"
+                        },
+                        "total": {
+                          "description": "Total matching rows reported by EIA.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["first_row", "last_row", "total"],
+                      "type": "object"
                     },
                     "truncated": {
                       "description": "True when staging stopped before the last matching row. Rows before the requested offset do not count.",
@@ -346,7 +407,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:647803e50ec9c2b647760d45bea833d93401cc5ab2f937ea2c90bce255fdf667"
+          "digest": "sha256:fefa5ca9f359451c32dfd739357d9c62633412bcd5344811c932969910eb9027"
         },
         {
           "name": "eia_dataframe_query",
@@ -418,8 +479,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `denied_function`: SQL calls a denied function, including engine settings, file reads, or SQL built from strings. `multi_statement`: SQL contains more than one statement. `sql_read_only`: SQL names a file instead of a staged table (a quoted path such as 'data.csv'), or the engine refuses it as a write. `canvas_unavailable`: DataCanvas service is not configured for this deployment. `system_catalog_access`: SQL names a denied system catalog — information_schema, pg_catalog, a DuckDB internal metadata view (duckdb_tables, sqlite_master, pg_class, pg_tables, …), or a duckdb_<name>() call — anywhere in the statement outside string literals and comments, a column alias or CTE name included, or register_as is spelled like one. `missing_table`: SQL references a df_<id> table that is not staged — mistyped, already dropped, or past its expiry. `non_select_statement`: The statement is not a single read-only SELECT — writes, DDL, DROP, COPY, PRAGMA, ATTACH, and a PIVOT without an IN list are rejected. `invalid_sql`: DuckDB could not parse or bind the statement — a syntax error, or a column or alias that does not exist on the referenced dataframe. `register_as_clash`: register_as names a dataframe that is already staged for this tenant. Other values are possible when a failure originates below the handler.",
-                        "examples": ["denied_function", "multi_statement", "sql_read_only", "canvas_unavailable", "system_catalog_access", "missing_table", "non_select_statement", "invalid_sql", "register_as_clash"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `denied_function`: SQL calls a denied function, including engine settings, file reads, or SQL built from strings. `multi_statement`: SQL contains more than one statement. `sql_read_only`: SQL names a file instead of a staged table (a quoted path such as 'data.csv'), or the engine refuses it as a write. `canvas_unavailable`: DataCanvas service is not configured for this deployment. `system_catalog_access`: SQL names a denied system catalog — information_schema, pg_catalog, a DuckDB internal metadata view (duckdb_tables, sqlite_master, pg_class, pg_tables, …), or a duckdb_<name>() call — anywhere in the statement outside string literals and comments, a column alias or CTE name included, or register_as is spelled like one. `missing_table`: SQL references a df_<id> table that is not staged — mistyped, already dropped, or past its expiry. `query_out_of_memory`: DuckDB ran out of canvas memory while running the query. `non_select_statement`: The statement is not a single read-only SELECT — writes, DDL, DROP, COPY, PRAGMA, ATTACH, and a PIVOT without an IN list are rejected. `invalid_sql`: DuckDB could not parse or bind the statement — a syntax error, or a column or alias that does not exist on the referenced dataframe. `register_as_clash`: register_as names a dataframe that is already staged for this tenant. Other values are possible when a failure originates below the handler.",
+                        "examples": ["denied_function", "multi_statement", "sql_read_only", "canvas_unavailable", "system_catalog_access", "missing_table", "query_out_of_memory", "non_select_statement", "invalid_sql", "register_as_clash"],
                         "type": "string"
                       },
                       "recovery": {
@@ -457,7 +518,7 @@
                 "type": "string"
               },
               "notice": {
-                "description": "Reports skipped registration for an empty register_as and requested/effective row_limit and preview when clamped, including on short or empty results. When row_limit or preview ended the inline rows, names each bound and how to reach the rows it withheld (raise a bound below its cap, or page a register_as table with LIMIT/OFFSET and no ORDER BY).",
+                "description": "Names partial source tables and their staged ranges, including through register_as, or indicates unknown source coverage. Reports skipped registration for an empty register_as and requested/effective row_limit and preview when clamped, including on short or empty results. When row_limit or preview ended the inline rows, names each bound and how to reach the rows it withheld (raise a bound below its cap, or page a register_as table with LIMIT/OFFSET and no ORDER BY).",
                 "type": "string"
               },
               "registered_as": {
@@ -500,7 +561,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:1af6cfca36283f1e98c3e5d032758e5f14a47d54910d6c6bd478617881ef97f5"
+          "digest": "sha256:e2cc1d94b43a00e45ecaa9c4a818a73326a2d4746c62f82956910a33ac3c3f3f"
         },
         {
           "name": "eia_describe_route",
@@ -511,7 +572,7 @@
             "additionalProperties": false,
             "properties": {
               "facet": {
-                "description": "Restrict the response to one facet by ID (e.g. \"stateid\"). Use with values_offset to page a facet whose values were truncated, or with values_query to find a value in it. Omit or pass \"\" to get every facet.",
+                "description": "Restrict the response to one facet by ID (e.g. \"stateid\"). Use with values_offset to page a facet whose values were truncated, or with values_query to find a value in it. If the search misses, the notice points to matches in other available lists. Omit or pass \"\" to get every facet.",
                 "type": "string"
               },
               "route": {
@@ -621,8 +682,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer the route metadata request or the route-tree build in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. A value list that times out is named in unavailable_facets instead. `route_not_found`: Route does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `route_not_queryable`: Route is a category node with sub-routes, not a queryable leaf. `facet_not_found`: The facet input names an ID the route does not expose. `facet_unavailable`: The facet input names a facet whose value list EIA did not return after retries. `rate_limited`: EIA rate limit hit on the route metadata request, or on the value list the facet input names. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) on the route metadata request or the route-tree build. A value list the facet input names fails as facet_unavailable instead. Other values are possible when a failure originates below the handler.",
-                        "examples": ["upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "route_not_queryable", "facet_not_found", "facet_unavailable", "rate_limited", "upstream_unreachable"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `api_key_rejected`: EIA rejected the server’s key with an API_KEY_* error. `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer the route metadata request or the route-tree build in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. A value list that times out is named in unavailable_facets instead. `route_not_found`: Route does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `route_not_queryable`: Route is a category node with sub-routes, not a queryable leaf. `facet_not_found`: The facet input names an ID the route does not expose. `facet_unavailable`: The facet input names a facet whose value list EIA did not return after retries. `rate_limited`: EIA rate limit hit on the route metadata request, or on the value list the facet input names. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) on the route metadata request or the route-tree build. A value list the facet input names fails as facet_unavailable instead. Other values are possible when a failure originates below the handler.",
+                        "examples": ["api_key_rejected", "upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "route_not_queryable", "facet_not_found", "facet_unavailable", "rate_limited", "upstream_unreachable"],
                         "type": "string"
                       },
                       "recovery": {
@@ -740,7 +801,7 @@
                 "type": "number"
               },
               "notice": {
-                "description": "Default-frequency date-range context, composed with the row field carrying the unit of each data column the route metadata gives no unit, the facet value lists EIA publishes partial, and guidance for a clamped values_limit, exhausted facet windows, a values_query no value matched, unavailable facet values, or cached values served because their refresh failed.",
+                "description": "Default-frequency date-range context, composed with the row field carrying the unit of each data column the route metadata gives no unit, the facet value lists EIA publishes partial, and guidance for a clamped values_limit, exhausted facet windows, values_query misses and matches in other facets, unavailable facet values, or cached values served because their refresh failed.",
                 "type": "string"
               },
               "route": {
@@ -780,12 +841,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:744b2a3c9ba7ab5318a40064fa9cf0259a7c3fd1646b64e9eac18e37397dd65f"
+          "digest": "sha256:9cea5f96b1ce3f125765d5eb711ffe83d2366f253cc74496b3ff935e7467914a"
         },
         {
           "name": "eia_query_route",
           "title": "Query EIA Route Data",
-          "description": "Fetches data from a leaf route with optional facet filters, date range, frequency, and column selection. Use eia_describe_route first to discover valid facet IDs, facet values, column IDs, and frequency codes. Data values are strings in the response (EIA API returns all numeric values as strings, e.g. \"9.13\"); cast to DOUBLE in SQL when arithmetic is needed. Returns a preview inline and stages nothing by default — one upstream request, whatever total says. Pass stage: true to also page past the preview and stage the accumulated set as a DataCanvas table, then pass the returned dataset name to eia_dataframe_describe for its column names and eia_dataframe_query for SQL. Every dataset a tenant stages lands in the same canvas, so tables from different routes cross-join by name with nothing to thread between calls.",
+          "description": "Fetches data from a leaf route with optional facet filters, date range, frequency, and column selection. Use eia_describe_route first to discover valid facet IDs, facet values, column IDs, and frequency codes. Data values are strings in the response (EIA API returns all numeric values as strings, e.g. \"9.13\"); cast to DOUBLE in SQL when arithmetic is needed. Returns a preview inline and stages nothing by default — one data page, whatever total says. Pass stage: true to also page past the preview and stage the accumulated set as a DataCanvas table, then pass the returned dataset name to eia_dataframe_describe for its column names and eia_dataframe_query for SQL. Every dataset a tenant stages lands in the same canvas, so tables from different routes cross-join by name with nothing to thread between calls.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -845,7 +906,7 @@
                 "type": "string"
               },
               "sort": {
-                "description": "Result ordering.",
+                "description": "Result ordering. On routes with a series facet, defaults to period desc then series asc. An explicit sort keeps its order and directions, followed by any missing default keys. If metadata or URI length prevents adding keys, notice explains the paging risk and appliedSort reports only the keys sent.",
                 "items": {
                   "description": "A sort criterion.",
                   "properties": {
@@ -866,7 +927,7 @@
               },
               "stage": {
                 "default": false,
-                "description": "Stage the matching rows as a DataCanvas table for SQL (default false). Off, the call makes one upstream request and returns the preview alone. On, the service pages past the preview up to the staging row cap this server sets and registers the accumulated rows, starting at offset, returning the handle in dataset — several extra upstream requests and seconds of latency on a large route, so turn it on when moving to analysis, not while exploring. Requires the server to have a canvas, which it does unless its operator turned it off; without one nothing is staged whatever this is set to.",
+                "description": "Stage the matching rows as a DataCanvas table for SQL (default false). Off, the call fetches one data page and returns the preview alone. On, the service pages past the preview up to the staging row cap this server sets and registers the accumulated rows, starting at offset, returning the handle in dataset — several extra upstream requests and seconds of latency on a large route, so turn it on when moving to analysis, not while exploring. Requires the server to have a canvas, which it does unless its operator turned it off; without one nothing is staged whatever this is set to.",
                 "type": "boolean"
               },
               "start": {
@@ -936,7 +997,7 @@
                 "type": "number"
               },
               "appliedSort": {
-                "description": "Echo of the result ordering as applied, when a sort was provided — the ordering that decided which rows a capped stage holds.",
+                "description": "Order sent to EIA on every page, including default keys on routes with a series facet. This determines which rows a capped stage holds.",
                 "items": {
                   "additionalProperties": false,
                   "description": "A sort criterion as applied.",
@@ -1000,8 +1061,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. Staging that runs out of time ends early instead, keeping the rows already staged. `route_not_found`: Route does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `route_not_queryable`: Route is a category node with sub-routes, not a queryable leaf. `invalid_facet`: An unknown facet key was used in filters. `invalid_column`: An unknown data column ID was passed in columns. `invalid_frequency`: An unknown frequency code was passed. `invalid_sort`: A sort entry named a column the route does not sort by. `invalid_period`: start or end was not in a period format the route accepts; named a month outside 01–12 or an hour that is not two digits; named a day its month lacks or an hour 24–99 that rolls the bound into another period at the chosen frequency (any such day or hour at daily, hourly, and local-hourly, and any such day at weekly and four-week-average); or lacked its UTC offset at local-hourly frequency. `uri_too_long`: The request URI passed the EIA limit of about 8 KB (HTTP 414) — typically a filter list of several hundred values. `no_data`: EIA returned no rows and start appears to select a later period than end at the effective frequency under a first-period reading of coarse bounds. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT). `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) on the data request, the route metadata request, or the route-tree build. Other values are possible when a failure originates below the handler.",
-                        "examples": ["upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "route_not_queryable", "invalid_facet", "invalid_column", "invalid_frequency", "invalid_sort", "invalid_period", "uri_too_long", "no_data", "rate_limited", "upstream_unreachable"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `api_key_rejected`: EIA rejected the server’s key with an API_KEY_* error. `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time: one attempt passed 45 s, or the call passed its 56 s deadline across retries. Staging that runs out of time ends early instead, keeping the rows already staged. `route_not_found`: Route does not exist in the EIA taxonomy, or names an EIA endpoint rather than a route: a data or facet segment, or a leading seriesid segment. `route_not_queryable`: Route is a category node with sub-routes, not a queryable leaf. `invalid_facet`: An unknown facet key was used in filters. `invalid_column`: An unknown data column ID was passed in columns. `invalid_frequency`: An unknown frequency code was passed. `invalid_sort`: A sort entry named a column the route does not sort by. `invalid_period`: start or end was not in a period format the route accepts; named a month outside 01–12 or an hour that is not two digits; named a day its month lacks or an hour 24–99 that rolls the bound into another period at the chosen frequency (any such day or hour at daily, hourly, and local-hourly, and any such day at weekly and four-week-average); or lacked its UTC offset at local-hourly frequency. `uri_too_long`: The request URI passed the EIA limit of about 8 KB (HTTP 414) — typically a filter list of several hundred values. `no_data`: EIA returned no rows and start appears to select a later period than end at the effective frequency under a first-period reading of coarse bounds. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT). `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) on the data request, the route metadata request, or the route-tree build. Other values are possible when a failure originates below the handler.",
+                        "examples": ["api_key_rejected", "upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "route_not_found", "route_not_queryable", "invalid_facet", "invalid_column", "invalid_frequency", "invalid_sort", "invalid_period", "uri_too_long", "no_data", "rate_limited", "upstream_unreachable"],
                         "type": "string"
                       },
                       "recovery": {
@@ -1035,11 +1096,11 @@
                 "type": "string"
               },
               "next_offset": {
-                "description": "Offset that continues right after the rows in data (offset + returned_count) — pass it as offset for the next page, with no gap or overlap. Present whenever rows remain past this page; absent on the last page.",
+                "description": "Offset that continues right after the rows in data (offset + returned_count) — pass it as offset for the next page, keeping all other query parameters unchanged. Present whenever rows remain past this page; absent on the last page.",
                 "type": "number"
               },
               "notice": {
-                "description": "Composed guidance for empty results or an offset past total, unmatched filter values in complete cached vocabularies, coarse date bounds and inline rows without a history marker whose periods have not ended in UTC, a weekly or four-week-average bound whose hour past 23 EIA read as a later day past a period date, which moves the range by a week (or, with no rows, how EIA read it), and requested/effective length when clamped. Suggestions leave nonempty filters and date bounds unchanged.",
+                "description": "Composed guidance for empty results or an offset past total, unavailable sort keys or URI limits affecting paging, values missing from complete cached vocabularies or from a fully fetched nonempty comparison, coarse date bounds and inline rows without a history marker whose periods have not ended in UTC, a weekly or four-week-average bound whose hour past 23 EIA read as a later day past a period date, which moves the range by a week (or, with no rows, how EIA read it), and requested/effective length when clamped. Suggestions leave nonempty filters and date bounds unchanged.",
                 "type": "string"
               },
               "returnedCount": {
@@ -1079,7 +1140,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:cb7a08a7ef649861785e6c2c157698690a1ba6f4455e6e0888562b5d019fe48a"
+          "digest": "sha256:e421a8b9ea888f02af23f20eb0a938d4c632c6fb308b6310710c847f56f88e70"
         },
         {
           "name": "eia_search_routes",
@@ -1096,8 +1157,15 @@
                 "multipleOf": 1,
                 "type": "number"
               },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based position in the ranked matches. Use next_offset to continue the same query. Warming and newly described facet values can change rankings between calls, even after indexComplete becomes true.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "query": {
-                "description": "Free-text search terms to match against route names and descriptions, or a legacy APIv1 series ID (e.g. \"PET.RWTC.W\": three or more dot-separated segments ending in a frequency code A, Q, M, W, D, H, HL, or 4; any case). Leading and trailing whitespace is ignored, and only the first 256 characters are searched.",
+                "description": "Free-text search terms to match against route names and descriptions, or a legacy APIv1 series ID (e.g. \"PET.RWTC.W\": three or more dot-separated segments ending in a frequency code A, Q, M, W, D, H, HL, or 4; any case). Forecast, projection and outlook wording also searches STEO, AEO and IEO entries by measure. Leading and trailing whitespace is ignored, and only the first 256 characters are searched.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -1113,7 +1181,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["cap", "effectiveQuery", "indexComplete", "results", "shown", "totalIndexed", "truncated"]
+                "required": ["cap", "effectiveQuery", "indexComplete", "offset", "results", "shown", "totalIndexed", "total_matches", "truncated"]
               },
               {
                 "required": ["error"]
@@ -1142,8 +1210,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time while the first call after server start built the route tree. An index pass that times out does not fail the search; it is reported in indexGaps. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT) while building the route tree on the first call after server start. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) while building the route tree on the first call after server start. Other values are possible when a failure originates below the handler.",
-                        "examples": ["upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "rate_limited", "upstream_unreachable"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `api_key_rejected`: EIA rejected the server’s key with an API_KEY_* error. `upstream_invalid_response`: EIA returned an unusable response body or a missing route or data envelope. `upstream_unavailable`: EIA answered with a retryable HTTP service failure. `upstream_timeout`: EIA did not answer in time while the first call after server start built the route tree. An index pass that times out does not fail the search; it is reported in indexGaps. `rate_limited`: EIA rate limit hit (OVER_RATE_LIMIT) while building the route tree on the first call after server start. `upstream_unreachable`: EIA could not be reached (connection refused or reset, DNS failure) while building the route tree on the first call after server start. Other values are possible when a failure originates below the handler.",
+                        "examples": ["api_key_rejected", "upstream_invalid_response", "upstream_unavailable", "upstream_timeout", "rate_limited", "upstream_unreachable"],
                         "type": "string"
                       },
                       "recovery": {
@@ -1183,9 +1251,17 @@
                 },
                 "type": "array"
               },
+              "next_offset": {
+                "description": "Pass as offset with the same query to continue. Present only when more matches follow.",
+                "type": "number"
+              },
               "notice": {
                 "description": "Discloses requested/effective limits when clamped and says when only the start of the query was searched; names a resolved series ID (saying so when EIA reports no rows for it), or says the lookup of a query shaped like one found nothing or failed (the results are then the text search); and gives guidance when no routes matched or more matches exist.",
                 "type": "string"
+              },
+              "offset": {
+                "description": "Requested zero-based starting position in this ranking.",
+                "type": "number"
               },
               "results": {
                 "description": "Ranked matches, best first.",
@@ -1219,7 +1295,7 @@
                       "type": "string"
                     },
                     "isLeaf": {
-                      "description": "True when the route is a queryable leaf; false when it has sub-routes to browse.",
+                      "description": "True for a queryable leaf. False means a category unless unresolved is true.",
                       "type": "boolean"
                     },
                     "name": {
@@ -1233,6 +1309,11 @@
                     "score": {
                       "description": "Match score: 0 = exact, 1 = no match. Lower is better; above 0.72 the match is unreliable. On a multi-term query it is the better of the whole-phrase score and a per-term score that penalizes each query term the entry does not carry. A resolved series ID scores 0.",
                       "type": "number"
+                    },
+                    "unresolved": {
+                      "const": true,
+                      "description": "EIA metadata was unavailable. Browse this route directly to retry classification.",
+                      "type": "boolean"
                     }
                   },
                   "required": ["description", "isLeaf", "name", "route", "score"],
@@ -1248,8 +1329,12 @@
                 "description": "Total entries in the search index: routes, STEO, SEDS, and Monthly Energy Review series names, and the facet values indexed at warm time, plus the facet values of every route described since the server started — so the count grows with describe calls.",
                 "type": "number"
               },
+              "total_matches": {
+                "description": "Matches before paging on the current index. A resolved series ID counts as one match, even if EIA reports no data rows.",
+                "type": "number"
+              },
               "truncated": {
-                "description": "True when more matches exist past the ones returned; false when these are all.",
+                "description": "True when more matches follow this page. Use next_offset to continue.",
                 "type": "boolean"
               }
             },
@@ -1265,7 +1350,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:0d37d57905ff46a97e9508cd215a31ffccd734481e33cbc73e3152e2adb64ee0"
+          "digest": "sha256:a4784cbd1c7e84f815c1db57a42a621bbf827f05aa8a7c8152dfb5219e24a75a"
         }
       ],
       "resources": [
@@ -1284,7 +1369,7 @@
           "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
         }
       ],
-      "digest": "sha256:279a38edb5af8ed90a1029aa1aa9b8bc9652c8ad4b409fd436907ccb9bbfb782"
+      "digest": "sha256:14f55162e9f179ca8caa5b4e387af3a4d9eb4aac344df1fd489fb93ea951fe3c"
     }
   }
 }

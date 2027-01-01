@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "oecd-mcp-server",
         "title": "oecd-mcp-server",
-        "version": "0.8.2",
+        "version": "0.9.0",
         "description": "Search, explore, and query 1,500+ OECD statistical datasets (national accounts, employment, trade, education, health) from the OECD SDMX API via MCP. STDIO or Streamable HTTP."
       },
       "capabilities": {
@@ -40,12 +40,12 @@
           "listChanged": true
         }
       },
-      "instructions": "OECD Statistics MCP server — keyless access to 1,500+ OECD dataflows via SDMX 2.1.\nWorkflow: oecd_list_agencies → oecd_search_datasets → oecd_get_dataset_info → oecd_get_dimension_values (use available_only for codes with data, or pass period bounds for a historical window) → oecd_query_dataset.\nEach coded component carries <ID>_code beside its label; components that hold one value across a result arrive once in constant_columns.\nLarge results (multi-country time-series) spill to DataCanvas, or pass stage: true on oecd_query_dataset to stage any result for SQL; use oecd_dataframe_describe + oecd_dataframe_query for SQL analytics.\nThe oecd-guide skill (skill://oecd-guide/SKILL.md) covers key construction, confirming which series a dataflow carries, and reading results without mixing breakdowns or aggregates.\nAll data is attributed to OECD per their terms of use.",
+      "instructions": "OECD Statistics MCP server — keyless access to 1,500+ OECD dataflows via SDMX 2.1/v2.\nWorkflow: oecd_list_agencies → oecd_search_datasets → oecd_get_dataset_info → oecd_get_dimension_values (use available_only for codes with data, or pass period bounds for a historical window) → oecd_query_dataset.\nUse oecd_get_methodology to read OECD reference metadata (definitions, data sources, series breaks, and projection cut-offs) for a dataflow or key.\nEach coded component carries <ID>_code beside its label; components that hold one value across a result arrive once in constant_columns.\nLarge results (multi-country time-series) spill to DataCanvas, or pass stage: true on oecd_query_dataset to stage any result for SQL; use oecd_dataframe_describe + oecd_dataframe_query for SQL analytics.\nThe oecd-guide skill (skill://oecd-guide/SKILL.md) covers key construction, confirming which series a dataflow carries, and reading results without mixing breakdowns or aggregates.\nAll data is attributed to OECD per their terms of use.",
       "tools": [
         {
           "name": "oecd_dataframe_describe",
           "title": "Oecd Dataframe Describe",
-          "description": "List tables and columns staged on a DataCanvas by oecd_query_dataset (when a result spills or stage: true is set). Call this before oecd_dataframe_query to discover exact table and column names for SQL. Unavailable when the server runs with DataCanvas disabled.",
+          "description": "List tables, query provenance, and columns staged on a DataCanvas by oecd_query_dataset (when a result spills or stage: true is set). Call this before oecd_dataframe_query to discover exact table and column names for SQL. Unavailable when the server runs with DataCanvas disabled.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -160,6 +160,38 @@
                       "description": "Table name — use in SQL FROM clauses.",
                       "type": "string"
                     },
+                    "query": {
+                      "additionalProperties": false,
+                      "description": "OECD query parameters that produced this staged table. Omitted for views or tables not staged by oecd_query_dataset.",
+                      "properties": {
+                        "end_period": {
+                          "description": "End period filter applied to this query, if any.",
+                          "type": "string"
+                        },
+                        "flow_ref": {
+                          "description": "Canonical OECD flow reference that produced this table.",
+                          "type": "string"
+                        },
+                        "key": {
+                          "description": "Normalized SDMX dimension key used to fetch this table.",
+                          "type": "string"
+                        },
+                        "last_n_observations": {
+                          "description": "Most recent N observations per series filter applied to this query, if any.",
+                          "type": "number"
+                        },
+                        "start_period": {
+                          "description": "Start period filter applied to this query, if any.",
+                          "type": "string"
+                        },
+                        "version": {
+                          "description": "Resolved dataflow edition, when known.",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["flow_ref", "key"],
+                      "type": "object"
+                    },
                     "row_count": {
                       "description": "Number of rows in the table.",
                       "type": "number"
@@ -184,7 +216,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:5603dcd94bb3099699cbb9770be37f93b194a6242b63c54061ec7e8f401e64ec"
+          "digest": "sha256:c7b45f08834bda99bfaf4b72be0c43845e416f0521c5188ebacb1db4e1193dca"
         },
         {
           "name": "oecd_dataframe_query",
@@ -321,13 +353,17 @@
         {
           "name": "oecd_get_dataset_info",
           "title": "Oecd Get Dataset Info",
-          "description": "Fetch a dataflow's metadata (name, full description, linked resources), dimensions, their order, and how to construct a query key. Returns per-dimension names, codelist references, and position in the dot-delimited key. Required before calling oecd_query_dataset to understand key structure.",
+          "description": "Fetch a dataflow's metadata (name, full description, linked resources, related dataflows), dimensions, their order, and how to construct a query key. Returns per-dimension names, codelist references, and position in the dot-delimited key. Pass an optional key (or \"all\") to also retrieve available codes and labels for every dimension (inlined up to 20 codes per dimension), time_range, and observation_count in one extra structure request. Required before calling oecd_query_dataset to understand key structure.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "flow_ref": {
                 "description": "Full flow reference, either {agencyID},{dsd_id}@{df_id} — e.g. \"OECD.SDD.NAD,DSD_NAAG@DF_NAAG_I\" — or the bare {agencyID},{df_id} form OECD uses for the few dataflows published without a datastructure prefix. Obtain from oecd_search_datasets.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Optional dot-delimited key in the oecd_query_dataset form, one segment per dimension in position order — empty for a wildcard, \"+\" between codes, or \"all\". When set, fetches available_count and available_codes (inlined when <= 20 codes) for every dimension plus time_range and observation_count in one extra structure request. Blank or whitespace-only is treated as omitted.",
                 "type": "string"
               },
               "version": {
@@ -354,6 +390,10 @@
               }
             ],
             "properties": {
+              "archived": {
+                "description": "True when this dataflow is served from OECD’s archive service (/archive/rest) and is no longer updated by OECD; omitted (never false) on active dataflows.",
+                "type": "boolean"
+              },
               "concept_lookup_failed_for": {
                 "description": "Dimensions affected by a failed concept-name lookup, including time when affected.",
                 "items": {
@@ -401,8 +441,32 @@
                 "description": "Dimensions in ascending position order.",
                 "items": {
                   "additionalProperties": false,
-                  "description": "A dataflow dimension with its key position and codelist reference.",
+                  "description": "A dataflow dimension with its key position, codelist reference, and optional availability.",
                   "properties": {
+                    "available_codes": {
+                      "description": "Available codes and labels in codelist order when key was provided and available_count <= 20 (including [] when 0). Omitted when available_count > 20 — call oecd_get_dimension_values with the same key for those dimensions.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "An available SDMX code and its label for this dimension.",
+                        "properties": {
+                          "id": {
+                            "description": "SDMX code with data — use in the dimension key for oecd_query_dataset.",
+                            "type": "string"
+                          },
+                          "name": {
+                            "description": "Human-readable label for the code — repeats id when the dimension has no codelist or the code is absent from the codelist.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["id", "name"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "available_count": {
+                      "description": "Count of codes with data for this dimension under the supplied key (0 when absent from cubeRegions). Present only when key was provided and availability succeeded.",
+                      "type": "number"
+                    },
                     "codelist_ref": {
                       "description": "Codelist reference in the form {agencyID},{codelistID} — use with oecd_get_dimension_values.",
                       "type": "string"
@@ -439,8 +503,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_flow_ref`: The flow_ref parameter matches neither the {agencyID},{dsd_id}@{df_id} nor the {agencyID},{df_id} format. `dataflow_not_found`: OECD publishes no dataflow under the provided flow_ref, or the dataflow resolves to no datastructure. `rate_limited`: OECD throttled the request rate and was still refusing after the retries, or asked for a wait longer than the call's upstream budget had left. `upstream_timeout`: An OECD request ran past OECD_TIMEOUT_MS, or the call's requests and retries together ran past its upstream budget — 50 seconds, or OECD_TIMEOUT_MS when that is longer. `upstream_unavailable`: OECD returned a server fault or was unreachable once the retries ran out. `upstream_redirect`: The configured OECD host answered with a redirect, which this server never follows. `upstream_error`: OECD refused the request with a status this server does not model — an authorization challenge, a rejection from something sitting in front of the API, a request read as malformed or unprocessable (HTTP 400 or 422), or a method it does not implement (HTTP 501). `upstream_unreadable`: OECD answered with a body this server could not read — not JSON, or JSON whose fields do not have the shape SDMX gives them. Other values are possible when a failure originates below the handler.",
-                        "examples": ["invalid_flow_ref", "dataflow_not_found", "rate_limited", "upstream_timeout", "upstream_unavailable", "upstream_redirect", "upstream_error", "upstream_unreadable"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_flow_ref`: The flow_ref parameter matches neither the {agencyID},{dsd_id}@{df_id} nor the {agencyID},{df_id} format. `invalid_key`: The key holds a character outside the SDMX key set, fewer dot-delimited segments than the dataflow has dimensions, or a non-empty segment past the dimension count. `dataflow_not_found`: OECD publishes no dataflow under the provided flow_ref, or the dataflow resolves to no datastructure. `rate_limited`: OECD throttled the request rate and was still refusing after the retries, or asked for a wait longer than the call's upstream budget had left. `upstream_timeout`: An OECD request ran past OECD_TIMEOUT_MS, or the call's requests and retries together ran past its upstream budget — 50 seconds, or OECD_TIMEOUT_MS when that is longer. `upstream_unavailable`: OECD returned a server fault or was unreachable once the retries ran out. `upstream_redirect`: The configured OECD host answered with a redirect, which this server never follows. `upstream_error`: OECD refused the request with a status this server does not model — an authorization challenge, a rejection from something sitting in front of the API, a request read as malformed or unprocessable (HTTP 400 or 422), or a method it does not implement (HTTP 501). `upstream_unreadable`: OECD answered with a body this server could not read — not JSON, or JSON whose fields do not have the shape SDMX gives them. Other values are possible when a failure originates below the handler.",
+                        "examples": ["invalid_flow_ref", "invalid_key", "dataflow_not_found", "rate_limited", "upstream_timeout", "upstream_unavailable", "upstream_redirect", "upstream_error", "upstream_unreadable"],
                         "type": "string"
                       },
                       "recovery": {
@@ -482,14 +546,38 @@
                 "type": "string"
               },
               "notice": {
-                "description": "Present when a best-effort enrichment (published editions or data last-updated date) could not be read.",
+                "description": "Present when the dataflow is archived (no longer updated by OECD), when a best-effort enrichment (published editions, data last-updated date, related dataflows, or key availability) could not be read, when the key matches no series or pins a case-only code, or when dimensions exceed 20 available codes.",
                 "type": "string"
+              },
+              "observation_count": {
+                "description": "Observations matching the supplied key, as OECD counts them. Present when key was provided, availability succeeded, and OECD reported a count.",
+                "type": "number"
               },
               "published_versions": {
                 "description": "Published editions when the OECD edition catalog could be read.",
                 "items": {
                   "description": "Published dataflow edition.",
                   "type": "string"
+                },
+                "type": "array"
+              },
+              "related_dataflows": {
+                "description": "Companion dataflows linked by OECD RELATED_DATA annotations, in annotation order. Omitted when none exist.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A companion dataflow linked via OECD RELATED_DATA metadata.",
+                  "properties": {
+                    "flow_ref": {
+                      "description": "Full flow reference of the companion dataflow, e.g. \"OECD.CTP.TPS,DSD_REF_OECD@DF_REFSERIES_OECD\".",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable name of the companion dataflow. Omitted only when the best-effort name lookup failed for an explicit-agency link.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["flow_ref"],
+                  "type": "object"
                 },
                 "type": "array"
               },
@@ -538,6 +626,22 @@
                 "required": ["id", "name", "position"],
                 "type": "object"
               },
+              "time_range": {
+                "additionalProperties": false,
+                "description": "Inclusive time range with data under the supplied key. Present when key was provided, availability succeeded, and at least one series matches.",
+                "properties": {
+                  "end": {
+                    "description": "Last day of OECD’s reported coverage, YYYY-MM-DD, inclusive.",
+                    "type": "string"
+                  },
+                  "start": {
+                    "description": "First day of OECD’s reported coverage, YYYY-MM-DD, inclusive.",
+                    "type": "string"
+                  }
+                },
+                "required": ["end", "start"],
+                "type": "object"
+              },
               "version": {
                 "description": "Resolved dataflow edition.",
                 "type": "string"
@@ -556,7 +660,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:7954165812ca3a92e87cea2c95a3f42d91b39a61383b186e802c05d120525107"
+          "digest": "sha256:a99d946a55267880bd63c1deaaee13e1da56dd2801cc5c3157405e7ccf90570c"
         },
         {
           "name": "oecd_get_dimension_values",
@@ -605,7 +709,7 @@
                 "type": "string"
               },
               "query": {
-                "description": "Substring matched against both the code and its label — insensitive to letter case, accents, curly apostrophes, Unicode dashes, and non-breaking spaces, so \"PA\" and \"percent\" each reach \"PA\" / \"Percent per annum\", \"turkiye\" reaches \"Türkiye\", and \"Cote d'Ivoire\" reaches \"Côte d’Ivoire\". Also resolves common country-name aliases (e.g. \"South Korea\" → KOR, \"Turkey\" → TUR, \"UK\" → GBR, \"US\" / \"America\" → USA, \"Czech Republic\" → CZE, \"Holland\" → NLD) when the target code is present in the filtered list. Applied after available_only, key, and parent. Omit to page the full matching list.",
+                "description": "Substring matched against both the code and its label — insensitive to letter case, accents, curly apostrophes, Unicode dashes, and non-breaking spaces, and treats hyphens and whitespace runs as equivalent on labels (so \"out of pocket\" reaches \"Out-of-pocket\", \"PA\" and \"percent\" each reach \"PA\" / \"Percent per annum\", \"turkiye\" reaches \"Türkiye\", and \"Cote d'Ivoire\" reaches \"Côte d’Ivoire\"; code IDs stay exact on hyphens). Also resolves common country-name aliases (e.g. \"South Korea\" → KOR, \"Slovakia\" → SVK, \"Taiwan\" → TWN, \"Vietnam\" → VNM, \"Turkey\" → TUR, \"UK\" / \"Britain\" → GBR, \"US\" / \"America\" → USA, \"Czech Republic\" → CZE, \"Holland\" → NLD, \"Ivory Coast\" → CIV) and rewrites \"Eurozone\" / \"Euro-zone\" / \"Euro zone\" to \"euro area\" when matching codes exist in the filtered list. Applied after available_only, key, and parent. Omit to page the full matching list.",
                 "type": "string"
               },
               "start_period": {
@@ -636,6 +740,10 @@
               }
             ],
             "properties": {
+              "archived": {
+                "description": "True when this dataflow is served from OECD’s archive service (/archive/rest) and is no longer updated by OECD; omitted (never false) on active dataflows.",
+                "type": "boolean"
+              },
               "available_only": {
                 "description": "True when codes holds only the codes with data, as OECD records them. False for the whole codelist, including when availability was asked for and could not be read — the notice then says why.",
                 "type": "boolean"
@@ -725,7 +833,7 @@
                 "type": "string"
               },
               "notice": {
-                "description": "Present when the page needs explaining — a limit above the per-call maximum, availability that could not be read, a key that matches no series or pins a code that matches only by letter case, a dimension with no codelist, a country-name alias matched on query, a parent filter or query that matched nothing, or codes beyond the page. One string when several apply; states how to reach the rest.",
+                "description": "Present when the page needs explaining — a limit above the per-call maximum, an archived dataflow OECD no longer updates, availability that could not be read, a key that matches no series or pins a code that matches only by letter case, a dimension with no codelist, a country-name alias or query rewrite (e.g. \"Eurozone\" → \"euro area\") matched on query, a parent filter or query that matched nothing, or codes beyond the page. One string when several apply; states how to reach the rest.",
                 "type": "string"
               },
               "observation_count": {
@@ -783,12 +891,229 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:44c3c35f7fa08bd64fc2fc17c57a8c207e2b556766ce5a97dc79cf85f53bc74e"
+          "digest": "sha256:ceb9883c26d9728a4ade0a842ff915f2d689fa329c6e5e2b9ca9fa63c06babdd"
+        },
+        {
+          "name": "oecd_get_methodology",
+          "title": "Oecd Get Methodology",
+          "description": "Fetch OECD SDMX reference metadata notes (statistical definitions, data sources, series breaks, projection cut-off dates, coverage, and contacts) published for a dataflow. Filter locally by an oecd_query_dataset dimension key (matching notes whose bound dimensions include the pinned codes or leave them open, including dataset-wide notes) and optionally by topic ID. Results are cached per dataflow so follow-up filters and pages cost zero extra upstream requests, ordered broadest scope first and paged with offset and limit.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "flow_ref": {
+                "description": "Full flow reference — e.g. \"OECD.SDD.TPS,DSD_LFS@DF_IALFS_UNE_M\", or the bare \"OECD.TAD.ARP,DF_AEI2024_DASHBOARD\" form for a dataflow published without a datastructure prefix. Obtain from oecd_search_datasets and pass unchanged.",
+                "type": "string"
+              },
+              "key": {
+                "description": "Optional dot-delimited dimension key in the oecd_query_dataset grammar, one segment per dimension in the order oecd_get_dataset_info gives — empty for a wildcard, \"+\" between codes, or \"all\". Keeps notes whose bound dimensions match the pinned codes or leave those dimensions open (including dataset-wide notes). Blank or whitespace-only is treated as omitted.",
+                "type": "string"
+              },
+              "limit": {
+                "default": 20,
+                "description": "Maximum methodology notes to return. Default 20; a larger value returns at most 200 and says so.",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based index of the first methodology note to return after key and topic filtering and broadest-scope-first sorting, applied before limit. Advance it to page; an offset at or past total returns an empty list.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "topic": {
+                "description": "Optional reference-metadata attribute ID to filter by — e.g. \"QUALITY_ASSMNT\", \"STAT_CONC_DEF\", \"DATA_SOURCE\", \"COMMENT\", \"CONTACT\", or \"REC_USE_LIM\". Matched case-insensitively after key filtering; blank is treated as omitted. Check the returned topics array to see every topic ID available for this dataflow and key.",
+                "type": "string"
+              },
+              "version": {
+                "description": "Published dataflow edition, for example 1.1. Omit to use the latest edition.",
+                "pattern": "^\\d+(?:\\.\\d+)*$",
+                "type": "string"
+              }
+            },
+            "required": ["flow_ref"],
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["flow_ref", "notes", "source", "topics", "total"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "archived": {
+                "description": "True when this dataflow is served from OECD’s archive service (/archive/rest) and is no longer updated by OECD; omitted (never false) on active dataflows.",
+                "type": "boolean"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_flow_ref`: The flow_ref parameter matches neither the {agencyID},{dsd_id}@{df_id} nor the {agencyID},{df_id} format. `dataflow_not_found`: OECD publishes no dataflow under the provided flow_ref or edition, or the dataflow resolves to no datastructure. `invalid_key`: The key holds a character outside the SDMX key set, fewer dot-delimited segments than the dataflow has dimensions, or a non-empty segment past the dimension count. `rate_limited`: OECD throttled the request rate and was still refusing after the retries, or asked for a wait longer than the call's upstream budget had left. `upstream_timeout`: An OECD request ran past OECD_TIMEOUT_MS, or the call's requests and retries together ran past its upstream budget — 50 seconds, or OECD_TIMEOUT_MS when that is longer. `upstream_unavailable`: OECD returned a server fault or was unreachable once the retries ran out. `upstream_redirect`: The configured OECD host answered with a redirect, which this server never follows. `upstream_error`: OECD refused the request with a status this server does not model — an authorization challenge, a rejection from something sitting in front of the API, a request read as malformed or unprocessable (HTTP 400 or 422), or a method it does not implement (HTTP 501). `upstream_unreadable`: OECD answered with a body this server could not read — not JSON, or JSON whose fields do not have the shape SDMX gives them. Other values are possible when a failure originates below the handler.",
+                        "examples": ["invalid_flow_ref", "dataflow_not_found", "invalid_key", "rate_limited", "upstream_timeout", "upstream_unavailable", "upstream_redirect", "upstream_error", "upstream_unreadable"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "flow_ref": {
+                "description": "Canonical flow reference for this dataflow.",
+                "type": "string"
+              },
+              "notes": {
+                "description": "Paged methodology notes matching key and topic, ordered broadest scope first (dataset-wide notes first, then fewest bound dimensions), then by topic and bound codes.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One OECD SDMX reference-metadata note with its scope and topic.",
+                  "properties": {
+                    "applies_to": {
+                      "additionalProperties": {
+                        "additionalProperties": false,
+                        "description": "Dimension coordinate bound by this methodology note.",
+                        "properties": {
+                          "code": {
+                            "description": "Bound SDMX dimension code.",
+                            "type": "string"
+                          },
+                          "label": {
+                            "description": "Human-readable label for the bound code.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["code", "label"],
+                        "type": "object"
+                      },
+                      "description": "Dimensions this note is attached to, keyed by dimension ID in key order. Empty object {} for dataset-wide notes that apply across all dimensions.",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "type": "object"
+                    },
+                    "text": {
+                      "description": "Methodology note body converted from OECD HTML to Markdown, preserving links, paragraphs, lists, and tables.",
+                      "type": "string"
+                    },
+                    "topic": {
+                      "description": "Reference-metadata attribute identifier — e.g. \"QUALITY_ASSMNT\", \"STAT_CONC_DEF\", \"DATA_SOURCE\", or \"COMMENT\".",
+                      "type": "string"
+                    },
+                    "topic_name": {
+                      "description": "Human-readable label for the reference-metadata attribute.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["applies_to", "text", "topic", "topic_name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "notice": {
+                "description": "Present when a requested limit was clamped, the dataflow is archived (no longer updated by OECD), a dot-only key did not match the dimension count, OECD publishes no reference metadata for this dataflow, key or topic matched nothing, or notes remain beyond the returned page.",
+                "type": "string"
+              },
+              "source": {
+                "const": "OECD",
+                "description": "Data source attribution — always \"OECD\".",
+                "type": "string"
+              },
+              "topics": {
+                "description": "Available methodology topics and note counts after key filtering and before topic filtering, ordered by count descending then id ascending.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "Topic count summary computed after key filtering and before topic filtering.",
+                  "properties": {
+                    "count": {
+                      "description": "Number of notes under this topic after key filtering.",
+                      "type": "number"
+                    },
+                    "id": {
+                      "description": "Reference-metadata attribute ID usable as the topic filter.",
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Human-readable attribute name.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["count", "id", "name"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "total": {
+                "description": "Total methodology notes matching after key and topic filtering, before offset and limit.",
+                "type": "number"
+              },
+              "totalCount": {
+                "description": "Total matching methodology notes after key and topic filtering, disclosed when notes remain beyond the returned page.",
+                "type": "number"
+              },
+              "version": {
+                "description": "Resolved dataflow edition, when known.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:ff149b807386405edf124e5cb2fcb80142fb338a9f86fd825f578ccee8494929"
         },
         {
           "name": "oecd_list_agencies",
           "title": "Oecd List Agencies",
-          "description": "List OECD SDMX agencies, the directorate each belongs to, and the number of dataflows each publishes. Use to discover agency IDs before filtering oecd_search_datasets by department.",
+          "description": "List active OECD SDMX agencies, the directorate each belongs to, and the number of active dataflows each publishes. Use to discover agency IDs before filtering oecd_search_datasets by department. OECD’s retired archived dataflows are not counted here — search them via oecd_search_datasets with include_archived: true or agency_id: \"OECD\".",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -913,7 +1238,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:492736f766df1faea15898c1637191821f117e558d4049293039d563049c4e3d"
+          "digest": "sha256:cd9360892060418374990bcc38c81054307ab9223cea6509fc16a8e685929986"
         },
         {
           "name": "oecd_query_dataset",
@@ -978,6 +1303,10 @@
               }
             ],
             "properties": {
+              "archived": {
+                "description": "True when this dataflow is served from OECD’s archive service (/archive/rest) and is no longer updated by OECD; omitted (never false) on active dataflows.",
+                "type": "boolean"
+              },
               "canvas_id": {
                 "description": "Canvas handle for the staged result. Present when DataCanvas is configured and the result was staged (either via stage: true or by spilling past the inline threshold); absent when DataCanvas is off, and absent when it is on and an unstaged result fit inline. Pass to oecd_dataframe_query or oecd_dataframe_describe.",
                 "type": "string"
@@ -1050,7 +1379,7 @@
                 "type": "object"
               },
               "notice": {
-                "description": "Reports any applied latest-N reduction, dot-only key arity mismatch, requested codes absent from the observations, how to query a staged result on DataCanvas, or that staging was skipped because DataCanvas is disabled.",
+                "description": "Reports any applied latest-N reduction, archived dataflow status (no longer updated by OECD), dot-only key arity mismatch, requested codes absent from the observations, how to query a staged result on DataCanvas, or that staging was skipped because DataCanvas is disabled.",
                 "type": "string"
               },
               "query_end_period": {
@@ -1118,19 +1447,24 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:de7be01b54a697edce921b6f17107cc6d3e6699c0970b1b632986d559a4a8b5f"
+          "digest": "sha256:69b9b32a7bf66fc9a8b2ffe44ab2ed23479b307b2377d707c3759d4b11f66b68"
         },
         {
           "name": "oecd_search_datasets",
           "title": "Oecd Search Datasets",
-          "description": "Search OECD dataflows by keyword, theme, or exact dataflow ID, or omit query to list every dataflow in catalog order (optionally scoped to one agency_id). An exact ID query matches flow_ref ({agencyID},{dsd_id}@{df_id} or {agencyID},{df_id}), {dsd_id}@{df_id}, or a {df_id} containing \"_\" ignoring case. Otherwise each whitespace-separated token must match at the start of a word in folded dataflow names or descriptions, with name matches ranked first by fewest uncovered name words. Returns flow_ref identifiers, names, and agency IDs for use with oecd_get_dataset_info.",
+          "description": "Search OECD dataflows by keyword, OECD:OECDCS1 topic, or exact dataflow ID, or omit query to list every dataflow in catalog order (optionally scoped to one agency_id or topic). Set include_archived: true to include OECD’s retired archive dataflows (or pass agency_id: \"OECD\" to search only archived dataflows); archived rows carry archived: true and always rank after current ones. An exact ID query matches flow_ref ({agencyID},{dsd_id}@{df_id} or {agencyID},{df_id}), {dsd_id}@{df_id}, or a {df_id} containing \"_\" ignoring case. Otherwise each whitespace-separated token must match at the start of a word in folded dataflow names or descriptions (never topic names), with name matches ranked first by fewest uncovered name words. Returns flow_ref identifiers, names, agency IDs, and OECD topics for use with oecd_get_dataset_info.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "agency_id": {
-                "description": "Optional agency identifier to restrict the search or listing scope — e.g. \"OECD.SDD.NAD\". Omit query with agency_id to list every dataflow published by that agency. Obtain valid agency IDs from oecd_list_agencies.",
+                "description": "Optional agency identifier to restrict the search or listing scope — e.g. \"OECD.SDD.NAD\" for an active agency, or \"OECD\" (any letter case) to search or list OECD’s archived dataflows directly regardless of include_archived. Omit query with agency_id to list every dataflow published by that agency. Obtain active agency IDs from oecd_list_agencies.",
                 "type": "string"
+              },
+              "include_archived": {
+                "default": false,
+                "description": "Include OECD’s retired archived dataflows (/archive/rest, agency \"OECD\", no longer updated by OECD) alongside active dataflows. Default false so retired editions and non-English archive copies do not crowd active results. Archived rows carry archived: true and always rank after current dataflows across blank listings, exact ID lookups, and keyword searches. Ignored when agency_id is set to an active non-\"OECD\" agency; agency_id: \"OECD\" always reads the archive.",
+                "type": "boolean"
               },
               "limit": {
                 "default": 20,
@@ -1146,7 +1480,11 @@
                 "type": "integer"
               },
               "query": {
-                "description": "Optional keyword, phrase, or exact dataflow ID to search for — e.g. \"GDP\", \"house prices\", \"TiVA\", \"DSD_LFS@DF_IALFS_UNE_M\", or \"DF_IALFS_UNE_M\". Omit or leave blank to list every dataflow in catalog order (all agencies, or only agency_id when set). When the whole trimmed query matches a dataflow flow_ref ({agencyID},{dsd_id}@{df_id} or {agencyID},{df_id}), its {dsd_id}@{df_id}, or a {df_id} containing \"_\", ignoring case, those dataflows are returned directly in catalog order. Otherwise every whitespace-separated token must start a word in the name or description, ignoring case, accents, curly apostrophes, and dash variants (outer double quotes are stripped, and an internal hyphen between word characters matches either \"-\" or a space): \"price\" matches \"Prices\", \"Turkiye\" matches \"Türkiye\", \"house-prices\" matches \"house prices\", and \"tiva\" matches \"(TiVA)\" but not \"activation\". A word starts after any character that is not a letter or digit, or at a lowercase-to-uppercase step (\"markers\" matches \"RioMarkers\"). A token that opens on such a character, like \"&\" or \"-oecd\", matches anywhere it occurs: \"&\" finds \"R&D\".",
+                "description": "Optional keyword, phrase, or exact dataflow ID to search for — e.g. \"GDP\", \"house prices\", \"TiVA\", \"DSD_LFS@DF_IALFS_UNE_M\", or \"DF_IALFS_UNE_M\". Omit or leave blank to list every dataflow in catalog order (all agencies, or only agency_id and/or topic when set). When the whole trimmed query matches a dataflow flow_ref ({agencyID},{dsd_id}@{df_id} or {agencyID},{df_id}), its {dsd_id}@{df_id}, or a {df_id} containing \"_\", ignoring case, those dataflows are returned directly in catalog order. Otherwise every whitespace-separated token must start a word in the name or description (never topic names), ignoring case, accents, curly apostrophes, and dash variants (outer double quotes are stripped, and an internal hyphen between word characters matches either \"-\" or a space): \"price\" matches \"Prices\", \"Turkiye\" matches \"Türkiye\", \"house-prices\" matches \"house prices\", and \"tiva\" matches \"(TiVA)\" but not \"activation\". A word starts after any character that is not a letter or digit, or at a lowercase-to-uppercase step (\"markers\" matches \"RioMarkers\"). A token that opens on such a character, like \"&\" or \"-oecd\", matches anywhere it occurs: \"&\" finds \"R&D\".",
+                "type": "string"
+              },
+              "topic": {
+                "description": "Optional OECD:OECDCS1 topic path or name to restrict the search or listing scope — e.g. \"HEA\", \"HEA.HEA_STA\", or \"Health status\". Matched after Unicode folding (case-, accent-, and dash-insensitive); blank is treated as unset. Selecting a parent topic recursively includes all descendant subtopics, and a repeated topic name (such as \"Pensions\") matches all paths sharing it. Combines with query and agency_id; pass an unknown value to receive the full list of top-level OECD topics.",
                 "type": "string"
               }
             },
@@ -1168,7 +1506,7 @@
             ],
             "properties": {
               "dataflows": {
-                "description": "Dataflows for the requested page, up to the requested limit. When query matches by exact dataflow ID or is omitted or blank, returned in catalog order. Otherwise ranked in three tiers: the name carries every token (ordered by fewest uncovered name words, catalog order breaking ties); the tokens are split across name and description (catalog order); the description alone carries every token (catalog order).",
+                "description": "Dataflows for the requested page, up to the requested limit. When query matches by exact dataflow ID or is omitted or blank, returned in catalog order. Otherwise ranked in three tiers: the name carries every token (ordered by fewest uncovered name words, catalog order breaking ties); the tokens are split across name and description (catalog order); the description alone carries every token (catalog order). Archived rows always follow current rows.",
                 "items": {
                   "additionalProperties": false,
                   "description": "A matching or listed OECD dataflow entry.",
@@ -1176,6 +1514,10 @@
                     "agency_id": {
                       "description": "Publishing agency identifier.",
                       "type": "string"
+                    },
+                    "archived": {
+                      "description": "True for retired dataflows served from OECD’s archive service (/archive/rest), which OECD no longer updates; omitted (never false) on current dataflows.",
+                      "type": "boolean"
                     },
                     "description": {
                       "description": "Plain-text abstract of what the dataset covers, truncated to 240 characters. Matching runs against the full abstract, so a term reported in matched_in may sit past the cut. Absent when OECD publishes no description for the dataflow.",
@@ -1193,6 +1535,26 @@
                     "name": {
                       "description": "Human-readable dataflow name.",
                       "type": "string"
+                    },
+                    "topics": {
+                      "description": "OECD:OECDCS1 topics assigned to this dataflow. Omitted when the dataflow is uncategorized or optional topic metadata was unavailable.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "An OECD:OECDCS1 topic assigned to this dataflow.",
+                        "properties": {
+                          "name": {
+                            "description": "Human-readable OECD topic name — e.g. \"Health status\".",
+                            "type": "string"
+                          },
+                          "path": {
+                            "description": "Dotted OECD:OECDCS1 category path — e.g. \"HEA\" or \"HEA.HEA_STA\".",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["name", "path"],
+                        "type": "object"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": ["agency_id", "flow_ref", "name"],
@@ -1214,8 +1576,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `no_match`: No dataflows matched the search query, or the catalog or requested agency published no dataflows. `agency_not_found`: The supplied agency_id does not exist in the OECD SDMX catalog. `rate_limited`: OECD throttled the request rate and was still refusing after the retries, or asked for a wait longer than the call's upstream budget had left. `upstream_timeout`: An OECD request ran past OECD_TIMEOUT_MS, or the call's requests and retries together ran past its upstream budget — 50 seconds, or OECD_TIMEOUT_MS when that is longer. `upstream_unavailable`: OECD returned a server fault or was unreachable once the retries ran out. `upstream_redirect`: The configured OECD host answered with a redirect, which this server never follows. `upstream_error`: OECD refused the request with a status this server does not model — an authorization challenge, a rejection from something sitting in front of the API, a request read as malformed or unprocessable (HTTP 400 or 422), or a method it does not implement (HTTP 501). `upstream_unreadable`: OECD answered with a body this server could not read — not JSON, or JSON whose fields do not have the shape SDMX gives them. Other values are possible when a failure originates below the handler.",
-                        "examples": ["no_match", "agency_not_found", "rate_limited", "upstream_timeout", "upstream_unavailable", "upstream_redirect", "upstream_error", "upstream_unreadable"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `no_match`: No dataflows matched the search query or topic filter, or the catalog or requested agency published no dataflows. `topic_not_found`: The supplied topic did not match any path or name in the OECD:OECDCS1 category scheme. `agency_not_found`: The supplied agency_id does not exist in the OECD SDMX catalog. `rate_limited`: OECD throttled the request rate and was still refusing after the retries, or asked for a wait longer than the call's upstream budget had left. `upstream_timeout`: An OECD request ran past OECD_TIMEOUT_MS, or the call's requests and retries together ran past its upstream budget — 50 seconds, or OECD_TIMEOUT_MS when that is longer. `upstream_unavailable`: OECD returned a server fault or was unreachable once the retries ran out. `upstream_redirect`: The configured OECD host answered with a redirect, which this server never follows. `upstream_error`: OECD refused the request with a status this server does not model — an authorization challenge, a rejection from something sitting in front of the API, a request read as malformed or unprocessable (HTTP 400 or 422), or a method it does not implement (HTTP 501). `upstream_unreadable`: OECD answered with a body this server could not read — not JSON, or JSON whose fields do not have the shape SDMX gives them. Other values are possible when a failure originates below the handler.",
+                        "examples": ["no_match", "topic_not_found", "agency_not_found", "rate_limited", "upstream_timeout", "upstream_unavailable", "upstream_redirect", "upstream_error", "upstream_unreadable"],
                         "type": "string"
                       },
                       "recovery": {
@@ -1245,7 +1607,7 @@
                 "type": "object"
               },
               "notice": {
-                "description": "Present when a requested limit was above the per-call maximum, naming the limit requested and the one served.",
+                "description": "Present when a requested limit was clamped to the per-call maximum, a topic name matched multiple OECD:OECDCS1 paths, topic filtering excluded uncategorized dataflows in scope, or optional topic metadata was temporarily unavailable.",
                 "type": "string"
               },
               "offset": {
@@ -1266,7 +1628,7 @@
                 "type": "number"
               },
               "total_matches": {
-                "description": "Total dataflows matching the query — or total dataflows in the catalog or agency when query is omitted or blank — before applying offset and limit.",
+                "description": "Total dataflows matching the query — or total dataflows in the catalog, agency, or topic scope when query is omitted or blank — before applying offset and limit.",
                 "type": "number"
               }
             },
@@ -1283,16 +1645,16 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:0113ca46fc875790684966be8aa97644be4c5559a49ad0d68f06c8295efec03a"
+          "digest": "sha256:522f514e83d5e25809025dccb3521545cd7a8ee14522473ea5a1c83ffadd3d83"
         }
       ],
       "resources": [
         {
           "uri": "skill://oecd-guide/SKILL.md",
           "name": "oecd-guide",
-          "description": "Build SDMX keys, confirm which series an OECD dataflow actually carries, and read oecd_* results without mixing units, breakdowns, or country aggregates. Use when calling oecd_* tools for cross-country statistics (GDP, growth, unemployment, labour, education, tax), when a query returns no_results or invalid_key, or when a result spills to SQL.",
+          "description": "Build SDMX keys, check methodology notes and coverage, search OECD topics and archives, and read oecd_* results without mixing units, breakdowns, or country aggregates. Use when calling oecd_* tools for cross-country statistics, when a query returns no_results or invalid_key, or when a result spills to SQL.",
           "mimeType": "text/markdown",
-          "digest": "sha256:a48e27ace0dee35a4495dcb0d24cdaeaf54136d756d9a3ab2360d8494f65a7e4"
+          "digest": "sha256:f51d721434c20180867dc5bd9aa930fe3366c79a4ea33c37e683cf01205b2567"
         }
       ],
       "resourceTemplates": [
@@ -1305,12 +1667,12 @@
           "uriTemplate": "oecd://dataflow/{agency_id}/{flow_id}",
           "name": "oecd-dataflow",
           "title": "oecd-dataflow",
-          "description": "Dimension metadata for the latest edition of a single OECD dataflow. {flow_id} is the combined {dsd_id}@{df_id} string with @ percent-encoded as %40 in the URI, or the bare {df_id} for the few dataflows OECD publishes without a datastructure prefix. Example: oecd://dataflow/OECD.SDD.NAD/DSD_NAAG%40DF_NAAG_I",
+          "description": "Dimension metadata for the latest edition of a single OECD dataflow. {flow_id} is the combined {dsd_id}@{df_id} string with @ percent-encoded as %40 in the URI, or the bare {df_id} for dataflows published without a datastructure prefix (including archived OECD dataflows under agency_id OECD). Examples: oecd://dataflow/OECD.SDD.NAD/DSD_NAAG%40DF_NAAG_I, oecd://dataflow/OECD/DF_EO83_OUTLOOK83",
           "mimeType": "application/json",
-          "digest": "sha256:ead95450137bd95e966f6de38f023c61f3d38cbaf69404a34fec5963741bb2e9"
+          "digest": "sha256:125f8d41f08e79c7ce5507eda576f25e284a6b1a0981420eb8a35cd06505d68e"
         }
       ],
-      "digest": "sha256:a9336aaebad32e348690ce02fcd5a27c5fc67972bdcb57a4a6f309b9d6b210b7"
+      "digest": "sha256:d867f52fc97825db24b2f4df73f40bfa66cb95b583291676673deffbf26fb91c"
     }
   }
 }

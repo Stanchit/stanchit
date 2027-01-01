@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "earthquake-mcp-server",
         "title": "earthquake-mcp-server",
-        "version": "0.6.1",
+        "version": "0.6.2",
         "description": "Search USGS and EMSC seismic data — real-time feeds, event queries, and earthquake counts via MCP. STDIO or Streamable HTTP."
       },
       "capabilities": {
@@ -40,12 +40,12 @@
           "listChanged": true
         }
       },
-      "instructions": "Query keyless USGS ComCat and independent global EMSC SeismicPortal data. earthquake_get_feed covers USGS current activity; earthquake_search_events covers historical/filtered queries, sized with earthquake_count_events. Search returns limit events per page (at most 1,000); continue with nextOffset, including beyond 20,000 matches. earthquake_get_event takes a USGS ID (us6000sznj), USGS event page URL, or EMSC unid (20190706_0000043). USGS events add PAGER, DYFI, ShakeMap, ground-failure, and other products, plus include groups (origins, magnitudes, moment_tensors, arrivals, aftershock_forecast with forecast_version latest/first/all, pager with pager_version latest/first/all, dyfi_places, summary); EMSC events carry neither, and EMSC search discloses unsupported filters in ignoredFilters.",
+      "instructions": "Query keyless USGS ComCat and independent global EMSC SeismicPortal data. earthquake_get_feed covers USGS current activity. Size historical or filtered earthquake_search_events queries with earthquake_count_events or group counts by UTC day, month or year with interval. Search returns limit events per page (at most 1,000). Continue with nextOffset, including beyond 20,000 matches. earthquake_get_event takes a USGS ID (us6000sznj), USGS event page URL or EMSC unid (20190706_0000043). USGS events add PAGER, DYFI, ShakeMap, ground failure, sequence and other products. USGS include groups are origins, magnitudes, moment_tensors, arrivals, aftershock_forecast with forecast_version latest/first/all, pager with pager_version latest/first/all, dyfi_places, summary, city_shaking and shake_alert. EMSC-CSEM supplies separate emsc_felt_reports and opt-in moment_tensors. EMSC search lists unsupported filters in ignoredFilters.",
       "tools": [
         {
           "name": "earthquake_count_events",
           "title": "Count Earthquakes",
-          "description": "Count matches without event records, or size an earthquake_search_events query. Omitting start_time uses 30 days; pass explicit bounds for historical periods. queryEcho reports applied filters/window; ignoredFilters names unsupported EMSC inputs. Circle and independently optional box edges intersect. Both catalogs include non-tectonic events; event_type=\"earthquake\" excludes them on USGS. exceeds_limit marks the 20,000-event single-request threshold, not a retrieval ceiling: search supports offset paging beyond it. max_allowed is 20,000 for USGS, null for EMSC.",
+          "description": "Count matches, size an earthquake_search_events query or group a trend by UTC day, month or year with interval. Omitting start_time uses 30 days; pass explicit bounds for historical periods. queryEcho reports applied filters/window; ignoredFilters names unsupported EMSC inputs. Circle and independently optional box edges intersect. Both catalogs include non-tectonic events; event_type=\"earthquake\" excludes them on USGS. exceeds_limit marks the 20,000-event single-request threshold, not a retrieval ceiling: search supports offset paging beyond it. max_allowed is 20,000 for USGS, null for EMSC.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -63,6 +63,11 @@
               "event_type": {
                 "description": "Filter by upstream event classification, e.g. \"earthquake\" to exclude quarry blasts and explosions from the count, or \"quarry blast\" to count only those; a comma-separated list such as \"earthquake,explosion\" counts any of them. USGS matches case-insensitively and counts zero for an unlisted value; notice names unlisted values on zero counts and unlisted members of a comma-separated list on nonzero counts. Only available from USGS.",
                 "minLength": 1,
+                "type": "string"
+              },
+              "interval": {
+                "description": "Group by UTC calendar period. The first and last periods cover only the requested window. USGS includes the end instant in the last bucket. EMSC excludes it. An extra request reads up to 20,000 origins. A full response leaves the count alone with a notice.",
+                "enum": ["day", "month", "year"],
                 "type": "string"
               },
               "latitude": {
@@ -201,8 +206,28 @@
               }
             ],
             "properties": {
+              "buckets": {
+                "description": "Up to 366 periods in chronological order, returned only for a complete origin query.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One UTC calendar period.",
+                  "properties": {
+                    "count": {
+                      "description": "Number of matching origins in this period, including zero.",
+                      "type": "number"
+                    },
+                    "start": {
+                      "description": "Start of this calendar period in ISO 8601 UTC.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["count", "start"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "count": {
-                "description": "Number of events matching the query.",
+                "description": "Matches in the entire query window, including any periods beyond this page.",
                 "type": "number"
               },
               "error": {
@@ -265,13 +290,17 @@
                 "description": "Upstream single-request threshold: 20000 for USGS; null because EMSC count omits it. Offset paging can retrieve larger sets.",
                 "type": ["number", "null"]
               },
+              "nextStart": {
+                "description": "First period beyond this page. Use as start_time with the same end_time, interval and filters. The next count covers the remaining window.",
+                "type": "string"
+              },
               "notice": {
-                "description": "Reports rolled timestamps and USGS fractional-second truncation. On a count of zero, names supplied event_type, magnitude_type, or product_type values USGS does not list, with likely matches, or for EMSC suggests \"mw\" for \"mww\" or a lowercase magnitude_type spelling. On a nonzero USGS count, names any unlisted members of a comma-separated event_type. Absent when none applies.",
+                "description": "Reports unavailable buckets, rolled timestamps and USGS fractional-second truncation. On a count of zero, names supplied event_type, magnitude_type, or product_type values USGS does not list, with likely matches, or for EMSC suggests \"mw\" for \"mww\" or a lowercase magnitude_type spelling. On a nonzero USGS count, names any unlisted members of a comma-separated event_type. Absent when none applies.",
                 "type": "string"
               },
               "queryEcho": {
                 "additionalProperties": false,
-                "description": "Echo of the effective parameters the count covers, including server-resolved defaults. Read start_time and end_time to know which window the count spans — a filter absent here was not sent upstream.",
+                "description": "Effective filters, time bounds and any requested grouping. A filter absent here was not sent upstream. With interval, an omitted end_time is pinned to the call time.",
                 "properties": {
                   "alert_level": {
                     "description": "Applied minimum PAGER alert; absent for EMSC.",
@@ -283,6 +312,11 @@
                   },
                   "event_type": {
                     "description": "Applied event type; absent for EMSC.",
+                    "type": "string"
+                  },
+                  "interval": {
+                    "description": "Requested UTC grouping, applied locally.",
+                    "enum": ["day", "month", "year"],
                     "type": "string"
                   },
                   "latitude": {
@@ -394,12 +428,12 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:b4af2fcaab9d613fe72d08da8e28ddbad23aad0a6135558b82159d2181741af9"
+          "digest": "sha256:27b9e36f2e7fa94cd56204d559fce28337329004603824a6e73565cd90502ea6"
         },
         {
           "name": "earthquake_get_event",
           "title": "Get Earthquake Event Detail",
-          "description": "Get one event by USGS ID, USGS event page URL, or EMSC ID. For USGS, also returns available PAGER, ShakeMap, DYFI, focal mechanism, ground failure, preferred origin, finite-fault, notice, and observed-impact summaries. Small automatic events often have only origin quality. Large reviewed events usually have more. Use include for additional products. EMSC returns the normalized event and marks requested groups not_published. Get IDs and event URLs from earthquake_get_feed or earthquake_search_events. USGS associated_ids also work.",
+          "description": "Get an event by USGS ID, USGS event page URL or EMSC unid from earthquake_get_feed or earthquake_search_events. USGS associated_ids also work. USGS detail can include PAGER, ShakeMap, DYFI, focal mechanism, ground failure, preferred origin, finite-fault models, sequence, links, notices and observed impacts. Small automatic events often have only origin quality. Large reviewed events usually have more. EMSC can return emsc_felt_reports and opt-in moment_tensors. Use include for additional data.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -415,9 +449,9 @@
                 "type": "string"
               },
               "include": {
-                "description": "Optional USGS groups. Origins, moment tensors, and summary require no extra download; magnitudes and arrivals share a download. Forecasts add a download per version. PAGER estimates add latency for loss and exposure data. DYFI places add a download and can be large on widely felt events. Omit for the default response.",
+                "description": "Omit for the default response. EMSC supports moment_tensors through a separate lookup. For USGS, origins, moment_tensors and summary require no extra download. Magnitudes and arrivals share a download. Forecasts add one per version. PAGER adds loss, exposure and regional context files. Each of dyfi_places, city_shaking and shake_alert can add a download. The two place lists can be large.",
                 "items": {
-                  "enum": ["origins", "magnitudes", "moment_tensors", "arrivals", "aftershock_forecast", "pager", "dyfi_places", "summary"],
+                  "enum": ["origins", "magnitudes", "moment_tensors", "arrivals", "aftershock_forecast", "pager", "dyfi_places", "summary", "city_shaking", "shake_alert"],
                   "type": "string"
                 },
                 "type": "array"
@@ -811,6 +845,62 @@
                 },
                 "type": "array"
               },
+              "city_shaking": {
+                "additionalProperties": false,
+                "description": "All cities in the preferred PAGER model, which can lag ShakeMap. Independent of pager_version. Lists can be large.",
+                "properties": {
+                  "cities": {
+                    "description": "All cities by decreasing MMI, ties in source order.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One PAGER city.",
+                      "properties": {
+                        "country_code": {
+                          "description": "Published country code.",
+                          "type": "string"
+                        },
+                        "is_capital": {
+                          "description": "Whether PAGER flags a regional or national capital.",
+                          "type": "boolean"
+                        },
+                        "latitude": {
+                          "description": "Latitude in decimal degrees.",
+                          "type": "number"
+                        },
+                        "longitude": {
+                          "description": "Longitude in decimal degrees.",
+                          "type": "number"
+                        },
+                        "mmi": {
+                          "description": "Modeled Modified Mercalli intensity at the city.",
+                          "type": "number"
+                        },
+                        "name": {
+                          "description": "City name as published.",
+                          "type": "string"
+                        },
+                        "population": {
+                          "description": "City population, omitted for unknown counts.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["is_capital", "latitude", "longitude", "mmi", "name"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "city_count": {
+                    "description": "Number of rows, including cities with unknown populations.",
+                    "type": "number"
+                  },
+                  "version_updated": {
+                    "description": "Preferred PAGER publication time, ISO 8601 UTC.",
+                    "type": "string"
+                  }
+                },
+                "required": ["cities", "city_count"],
+                "type": "object"
+              },
               "detail": {
                 "additionalProperties": false,
                 "description": "Available USGS analysis product fields. Omitted products or fields do not imply zero impact.",
@@ -842,6 +932,18 @@
                     "additionalProperties": false,
                     "description": "Finite-fault slip model for large events, if available: the first model USGS lists, with any others in other_models.",
                     "properties": {
+                      "magnitude": {
+                        "description": "Magnitude derived from this model, which can differ from the event's preferred magnitude.",
+                        "type": "number"
+                      },
+                      "magnitude_type": {
+                        "description": "Magnitude scale of this model, e.g. Mw.",
+                        "type": "string"
+                      },
+                      "max_slip_m": {
+                        "description": "Peak displacement on one modeled patch in metres. Only shown for products updated from 2019-02-22T00:00:00Z onward because older values can disagree with the model file.",
+                        "type": "number"
+                      },
                       "model_url": {
                         "description": "URL of the finite-fault model file.",
                         "type": "string"
@@ -856,6 +958,18 @@
                               "description": "USGS product code of this model, e.g. \"us6000slss_2\".",
                               "type": "string"
                             },
+                            "magnitude": {
+                              "description": "Magnitude derived from this model, which can differ from the event's preferred magnitude.",
+                              "type": "number"
+                            },
+                            "magnitude_type": {
+                              "description": "Magnitude scale of this model, e.g. Mw.",
+                              "type": "string"
+                            },
+                            "max_slip_m": {
+                              "description": "Peak displacement on one modeled patch in metres. Only shown for products updated from 2019-02-22T00:00:00Z onward because older values can disagree with the model file.",
+                              "type": "number"
+                            },
                             "model_url": {
                               "description": "URL of the finite-fault model file.",
                               "type": "string"
@@ -867,6 +981,10 @@
                             "plane_width_km": {
                               "description": "Width down dip of segment 1's model plane, km: the grid USGS inverted over, larger than the area that slipped.",
                               "type": "number"
+                            },
+                            "review_status": {
+                              "description": "Review state of this model.",
+                              "type": "string"
                             },
                             "segments": {
                               "description": "Fault segments in USGS order, from segment 1 through the last numbered field within both the declared segment count and the number of properties on the model. Empty entries preserve positions with no usable angles or dimensions. Segments can lie end to end or stack down dip, so never sum their lengths or widths.",
@@ -895,6 +1013,10 @@
                               },
                               "type": "array"
                             },
+                            "top_depth_km": {
+                              "description": "Depth to the top of the model grid (Htop) in km. This does not establish how close rupture came to the surface.",
+                              "type": "number"
+                            },
                             "version_updated": {
                               "description": "Selected product publication time, ISO 8601 UTC.",
                               "type": "string"
@@ -911,6 +1033,10 @@
                       "plane_width_km": {
                         "description": "Width down dip of segment 1's model plane, km: the grid USGS inverted over, larger than the area that slipped.",
                         "type": "number"
+                      },
+                      "review_status": {
+                        "description": "Review state of this model.",
+                        "type": "string"
                       },
                       "segments": {
                         "description": "Fault segments in USGS order, from segment 1 through the last numbered field within both the declared segment count and the number of properties on the model. Empty entries preserve positions with no usable angles or dimensions. Segments can lie end to end or stack down dip, so never sum their lengths or widths.",
@@ -938,6 +1064,10 @@
                           "type": "object"
                         },
                         "type": "array"
+                      },
+                      "top_depth_km": {
+                        "description": "Depth to the top of the model grid (Htop) in km. This does not establish how close rupture came to the surface.",
+                        "type": "number"
                       },
                       "version_updated": {
                         "description": "Selected product publication time, ISO 8601 UTC.",
@@ -1080,6 +1210,34 @@
                       }
                     },
                     "type": "object"
+                  },
+                  "links": {
+                    "description": "USGS impact links followed by general links, including historical tsunami bulletins. The product update can differ from the bulletin issue time. Check tsunami.gov for current alerts.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One USGS event link with its product metadata.",
+                      "properties": {
+                        "source": {
+                          "description": "Network that contributed the link.",
+                          "type": "string"
+                        },
+                        "text": {
+                          "description": "Published link label.",
+                          "type": "string"
+                        },
+                        "url": {
+                          "description": "HTTP or HTTPS destination attached to the event.",
+                          "type": "string"
+                        },
+                        "version_updated": {
+                          "description": "Selected product publication time, ISO 8601 UTC.",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["text", "url"],
+                      "type": "object"
+                    },
+                    "type": "array"
                   },
                   "losspager": {
                     "additionalProperties": false,
@@ -1230,8 +1388,28 @@
                   },
                   "observed_impact": {
                     "additionalProperties": false,
-                    "description": "Reported casualties and damage as USGS summarizes them, separate from PAGER's estimates.",
+                    "description": "First nonblank USGS impact statement and any other distinct reports, separate from PAGER's estimates.",
                     "properties": {
+                      "other_statements": {
+                        "description": "Further distinct inline statements in USGS order. Reports may disagree. Compare their update times before quoting figures.",
+                        "items": {
+                          "additionalProperties": false,
+                          "description": "One further reported impact.",
+                          "properties": {
+                            "text": {
+                              "description": "Plain text, trimmed with normalized line endings. In converted HTML, blank lines separate headings and paragraphs. Unordered items start with \"- \" and ordered items with numbers (\"1. \", \"2. \", …). Superscript letters and digits start with \"^\". Link and image URLs follow their text in parentheses.",
+                              "type": "string"
+                            },
+                            "version_updated": {
+                              "description": "Selected product publication time, ISO 8601 UTC.",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["text"],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "text": {
                         "description": "Plain text, trimmed with normalized line endings. In converted HTML, blank lines separate headings and paragraphs. Unordered items start with \"- \" and ordered items with numbers (\"1. \", \"2. \", …). Superscript letters and digits start with \"^\". Link and image URLs follow their text in parentheses.",
                         "type": "string"
@@ -1278,6 +1456,53 @@
                         "type": "string"
                       }
                     }
+                  },
+                  "sequence": {
+                    "additionalProperties": false,
+                    "description": "USGS event sequence. Use each aftershock forecast’s own region and window for forecast comparisons.",
+                    "properties": {
+                      "end": {
+                        "description": "USGS sequence window end, ISO 8601 UTC. Can precede the product update or extend into the future.",
+                        "type": "string"
+                      },
+                      "region": {
+                        "additionalProperties": false,
+                        "description": "USGS catalog search circle for earthquake_count_events and earthquake_search_events. It describes neither rupture extent nor felt area.",
+                        "properties": {
+                          "latitude": {
+                            "description": "Circle center latitude in decimal degrees.",
+                            "type": "number"
+                          },
+                          "longitude": {
+                            "description": "Circle center longitude in decimal degrees.",
+                            "type": "number"
+                          },
+                          "radius_km": {
+                            "description": "Sequence search radius in kilometres.",
+                            "type": "number"
+                          }
+                        },
+                        "required": ["latitude", "longitude", "radius_km"],
+                        "type": "object"
+                      },
+                      "review_status": {
+                        "description": "Review state of the sequence product.",
+                        "type": "string"
+                      },
+                      "start": {
+                        "description": "USGS sequence window start, ISO 8601 UTC. Can precede the mainshock.",
+                        "type": "string"
+                      },
+                      "type": {
+                        "description": "Published sequence type.",
+                        "type": "string"
+                      },
+                      "version_updated": {
+                        "description": "Selected product publication time, ISO 8601 UTC.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
                   },
                   "shakemap": {
                     "additionalProperties": false,
@@ -1477,6 +1702,12 @@
                     "description": "Full GeoJSON detail URL from USGS list responses.",
                     "type": "string"
                   },
+                  "emsc_felt_reports": {
+                    "description": "Felt reports submitted to EMSC-CSEM. Absent for USGS, unlisted events or failed lookups. Neither zero nor absence rules out shaking.",
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
                   "event_certainty": {
                     "description": "EMSC certainty: known (asserted), suspected (unconfirmed), unknown, or unreported. Omitted for USGS or unrecognized EMSC codes.",
                     "enum": ["known", "suspected", "unknown", "unreported"],
@@ -1570,7 +1801,7 @@
                     "type": "string"
                   },
                   "tsunami": {
-                    "description": "USGS tsunami flag: 1 for large oceanic events, 0 otherwise; null if unpublished (EMSC). Not a warning or evidence of a tsunami; check NOAA tsunami.gov for alerts.",
+                    "description": "USGS tsunami flag: 1 for large oceanic events, 0 otherwise, null if unpublished (EMSC). The flag alone establishes neither a warning nor a tsunami. See earthquake_get_event detail.links for historical bulletins and NOAA tsunami.gov for current alerts.",
                     "type": ["number", "null"]
                   },
                   "updated": {
@@ -1580,6 +1811,10 @@
                 },
                 "required": ["alert", "cdi", "depth_km", "felt", "id", "latitude", "longitude", "magnitude", "magnitude_type", "mmi", "place", "significance", "status", "time", "title", "tsunami", "updated"],
                 "type": "object"
+              },
+              "feltReportsUnavailable": {
+                "description": "True when EMSC felt-report counts could not be retrieved for some or all events. Retry for missing counts.",
+                "type": "boolean"
               },
               "magnitudes": {
                 "description": "Magnitude solutions from preferred phase data, in source order.",
@@ -1644,7 +1879,7 @@
                       "type": "number"
                     },
                     "is_preferred": {
-                      "description": "True for the preferred tensor, listed first: the one detail.moment_tensor reads.",
+                      "description": "True for a tensor marked preferred. On USGS the preferred product supplies detail.moment_tensor.",
                       "type": "boolean"
                     },
                     "magnitude": {
@@ -1696,7 +1931,7 @@
                       "type": "object"
                     },
                     "percent_double_couple": {
-                      "description": "Double-couple share as published. Usually a 0–1 fraction. Read values above 1 as percentages.",
+                      "description": "EMSC reports a percentage converted here to a 0–1 fraction. USGS values are as published, usually a 0–1 fraction. Read values above 1 as percentages.",
                       "type": "number"
                     },
                     "review_status": {
@@ -1712,7 +1947,7 @@
                       "type": "string"
                     },
                     "source": {
-                      "description": "Network that filed this moment-tensor product.",
+                      "description": "Filing network on USGS or source catalog on EMSC.",
                       "type": "string"
                     },
                     "version_updated": {
@@ -1819,11 +2054,30 @@
               },
               "pager": {
                 "additionalProperties": false,
-                "description": "PAGER losses and population exposure for latest or first; estimates change with revisions.",
+                "description": "PAGER losses, population exposure and regional context for latest or first. Estimates change with revisions.",
                 "properties": {
                   "alert_level": {
                     "description": "Overall alert for this PAGER version: green, yellow, orange, or red, if published.",
                     "type": "string"
+                  },
+                  "context": {
+                    "additionalProperties": false,
+                    "description": "PAGER regional background, separate from observed impact for this event.",
+                    "properties": {
+                      "building_vulnerability": {
+                        "description": "Regional building vulnerability.",
+                        "type": "string"
+                      },
+                      "past_earthquake": {
+                        "description": "Historical earthquake and exposure context.",
+                        "type": "string"
+                      },
+                      "secondary_hazards": {
+                        "description": "Secondary hazards in past earthquakes.",
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
                   },
                   "economic": {
                     "additionalProperties": false,
@@ -1988,6 +2242,81 @@
                 },
                 "type": "array"
               },
+              "shake_alert": {
+                "additionalProperties": false,
+                "description": "US West Coast ShakeAlert summary. Issuance and estimated warning times cannot establish individual delivery.",
+                "properties": {
+                  "announcement": {
+                    "description": "USGS message announcement and caveats.",
+                    "type": "string"
+                  },
+                  "cities": {
+                    "description": "USGS-selected cities in source order.",
+                    "items": {
+                      "additionalProperties": false,
+                      "description": "One city from the ShakeAlert summary.",
+                      "properties": {
+                        "distance_km": {
+                          "description": "Reported distance in km.",
+                          "type": "number"
+                        },
+                        "mmi": {
+                          "description": "Modified Mercalli intensity from the summary.",
+                          "type": "number"
+                        },
+                        "name": {
+                          "description": "City name.",
+                          "type": "string"
+                        },
+                        "warning_time_s": {
+                          "description": "Estimated warning time in seconds. Zero means no lead time.",
+                          "type": "number"
+                        }
+                      },
+                      "required": ["distance_km", "mmi", "name", "warning_time_s"],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "initial_alert": {
+                    "additionalProperties": false,
+                    "description": "Initial ShakeAlert estimates before subsequent updates.",
+                    "properties": {
+                      "magnitude": {
+                        "description": "Magnitude estimated at the first alert.",
+                        "type": "number"
+                      },
+                      "num_stations": {
+                        "description": "Stations used at the first alert.",
+                        "type": "number"
+                      },
+                      "seconds_after_origin": {
+                        "description": "Seconds from origin to the first alert.",
+                        "type": "number"
+                      }
+                    },
+                    "required": ["magnitude", "seconds_after_origin"],
+                    "type": "object"
+                  },
+                  "phone_alerts": {
+                    "description": "Wireless Emergency Alerts (WEA) distribution report.",
+                    "type": "string"
+                  },
+                  "review_status": {
+                    "description": "Product review status.",
+                    "type": "string"
+                  },
+                  "status": {
+                    "description": "ShakeAlert product status, such as CONFIRMED or MISSED.",
+                    "type": "string"
+                  },
+                  "version_updated": {
+                    "description": "Product publication time, ISO 8601 UTC.",
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
               "summary": {
                 "description": "USGS's written summaries (key points, tectonic summary) in USGS order, if requested and published.",
                 "items": {
@@ -2020,12 +2349,12 @@
                   "properties": {
                     "group": {
                       "description": "The requested group.",
-                      "enum": ["origins", "magnitudes", "moment_tensors", "arrivals", "aftershock_forecast", "pager", "dyfi_places", "summary"],
+                      "enum": ["origins", "magnitudes", "moment_tensors", "arrivals", "aftershock_forecast", "pager", "dyfi_places", "summary", "city_shaking", "shake_alert"],
                       "type": "string"
                     },
                     "reason": {
-                      "description": "not_published: required data is unpublished. fetch_failed: published data could not be retrieved or parsed.",
-                      "enum": ["not_published", "fetch_failed"],
+                      "description": "not_published means required data is unpublished. fetch_failed means retrieval or parsing failed. not_read_from_source means this server does not read the group from this catalog.",
+                      "enum": ["not_published", "fetch_failed", "not_read_from_source"],
                       "type": "string"
                     }
                   },
@@ -2048,7 +2377,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:d9ef78d36232577405fe48bf4e61af73598cc235369fffb09bb05cd541e93b03"
+          "digest": "sha256:e28571f8bd726f302e83ec5c8d843ce9a65a20c77397e8ddfcdf246b577c98eb"
         },
         {
           "name": "earthquake_get_feed",
@@ -2191,6 +2520,12 @@
                       "description": "Full GeoJSON detail URL from USGS list responses.",
                       "type": "string"
                     },
+                    "emsc_felt_reports": {
+                      "description": "Felt reports submitted to EMSC-CSEM. Absent for USGS, unlisted events or failed lookups. Neither zero nor absence rules out shaking.",
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "event_certainty": {
                       "description": "EMSC certainty: known (asserted), suspected (unconfirmed), unknown, or unreported. Omitted for USGS or unrecognized EMSC codes.",
                       "enum": ["known", "suspected", "unknown", "unreported"],
@@ -2284,7 +2619,7 @@
                       "type": "string"
                     },
                     "tsunami": {
-                      "description": "USGS tsunami flag: 1 for large oceanic events, 0 otherwise; null if unpublished (EMSC). Not a warning or evidence of a tsunami; check NOAA tsunami.gov for alerts.",
+                      "description": "USGS tsunami flag: 1 for large oceanic events, 0 otherwise, null if unpublished (EMSC). The flag alone establishes neither a warning nor a tsunami. See earthquake_get_event detail.links for historical bulletins and NOAA tsunami.gov for current alerts.",
                       "type": ["number", "null"]
                     },
                     "updated": {
@@ -2335,12 +2670,12 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:d9cd15a246eb353e06cc3eb22d303cb499710f85052b0c6946980688d4738b54"
+          "digest": "sha256:0a0da6d5e9a72b0b2d1b0a5d1072e11329e9d157d79a146f762692de703a3579"
         },
         {
           "name": "earthquake_search_events",
           "title": "Search Earthquakes",
-          "description": "Search USGS or independent global EMSC seismic catalogs by time, magnitude, depth, area and source-specific filters. Both include non-tectonic events; event_type=\"earthquake\" excludes them on USGS. Circle and independently optional box edges intersect. Unsupported EMSC filters appear in ignoredFilters. Size queries with earthquake_count_events. Returns limit events per call (at most 1,000), fewer only on the last page. Continue with offset=nextOffset and unchanged filters/order. totalCount is the full match total when known; countUnavailable marks a failed count lookup, so the total is unknown. Paging can retrieve matches beyond 20,000.",
+          "description": "Search USGS or independent global EMSC seismic catalogs by time, magnitude, depth, area and source-specific filters. Both include non-tectonic events; event_type=\"earthquake\" excludes them on USGS. Circle and independently optional box edges intersect. EMSC events can include emsc_felt_reports, separate from USGS DYFI. Unsupported EMSC filters appear in ignoredFilters. Size queries with earthquake_count_events. Returns limit events per call (at most 1,000), fewer only on the last page. Continue with offset=nextOffset and unchanged filters/order. totalCount is the full match total when known; countUnavailable marks a failed count lookup, so the total is unknown. Paging can retrieve matches beyond 20,000.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -2611,6 +2946,12 @@
                       "description": "Full GeoJSON detail URL from USGS list responses.",
                       "type": "string"
                     },
+                    "emsc_felt_reports": {
+                      "description": "Felt reports submitted to EMSC-CSEM. Absent for USGS, unlisted events or failed lookups. Neither zero nor absence rules out shaking.",
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "event_certainty": {
                       "description": "EMSC certainty: known (asserted), suspected (unconfirmed), unknown, or unreported. Omitted for USGS or unrecognized EMSC codes.",
                       "enum": ["known", "suspected", "unknown", "unreported"],
@@ -2704,7 +3045,7 @@
                       "type": "string"
                     },
                     "tsunami": {
-                      "description": "USGS tsunami flag: 1 for large oceanic events, 0 otherwise; null if unpublished (EMSC). Not a warning or evidence of a tsunami; check NOAA tsunami.gov for alerts.",
+                      "description": "USGS tsunami flag: 1 for large oceanic events, 0 otherwise, null if unpublished (EMSC). The flag alone establishes neither a warning nor a tsunami. See earthquake_get_event detail.links for historical bulletins and NOAA tsunami.gov for current alerts.",
                       "type": ["number", "null"]
                     },
                     "updated": {
@@ -2716,6 +3057,10 @@
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "feltReportsUnavailable": {
+                "description": "True when EMSC felt-report counts could not be retrieved for some or all events. Retry for missing counts.",
+                "type": "boolean"
               },
               "ignoredFilters": {
                 "description": "USGS-only filters supplied in the input but not sent upstream because source=emsc does not support them. The result set is NOT constrained by these — re-run with source=usgs to apply them. Absent when every supplied filter was applied.",
@@ -2878,7 +3223,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:6c0adc7fce04b4d224abc13e4f65b45fe6c8b0cc95d42c8c04affcce4884776f"
+          "digest": "sha256:e5bf15aa1ffaebac0ee8460f6d4ca033e1b68ad107138a5a6665fbd0fd4d8fd0"
         }
       ],
       "resources": [
@@ -3045,9 +3390,9 @@
         {
           "uri": "skill://earthquake-guide/SKILL.md",
           "name": "earthquake-guide",
-          "description": "Gates and workflows for the earthquake_* tools (USGS ComCat and EMSC). Use to judge how bad a quake was, read USGS aftershock odds, check whether a depth or location holds up, match one event across USGS and EMSC, or count and list events over years or in a region — before concluding from a missing product, a default time window, or magnitudes of different types.",
+          "description": "Use the earthquake_* tools to match events across USGS and EMSC, count trends, assess shaking and reported impacts, interpret finite-fault and tensor solutions, read aftershock forecasts, or check historical ShakeAlert messages and tsunami bulletin links.",
           "mimeType": "text/markdown",
-          "digest": "sha256:6306e4bcd355654a0cd2cfd4e02d6fcece543c8c929fc24d151f4bc394d67cfe"
+          "digest": "sha256:64426287784615a88f5c30c51a001957355fc197d3c3720e8e9f649079267b8f"
         }
       ],
       "resourceTemplates": [
@@ -3055,9 +3400,9 @@
           "uriTemplate": "earthquake://event/{event_id}",
           "name": "earthquake-event",
           "title": "Earthquake Event",
-          "description": "Earthquake event detail by USGS event ID, percent-encoded USGS event page URL (https://earthquake.usgs.gov/earthquakes/eventpage/<id>), or EMSC event ID (e.g. \"20190706_0000043\") as injectable context. Returns the normalized event; a USGS event adds the analysis products only the single-event response holds: PAGER alert, ShakeMap ground motion, DYFI felt reports, focal mechanism from a moment tensor or a standalone focal-mechanism product, ground-failure alerts with aggregate hazard and population exposure estimates, origin quality, finite-fault model plane and segment dimensions, USGS notices, and the observed casualty and damage statement. Groups with no projected field are omitted; EMSC publishes none of them. Use event IDs or USGS event URLs from earthquake_get_feed or earthquake_search_events results.",
+          "description": "Event detail by USGS ID, percent-encoded USGS event page URL (https://earthquake.usgs.gov/earthquakes/eventpage/<id>, optional tab path, query or fragment) or EMSC unid (20190706_0000043). Get IDs or URLs from earthquake_get_feed or earthquake_search_events. EMSC returns the normalized event with available EMSC-CSEM felt reports. USGS can add PAGER alerts, ShakeMap ground motion, DYFI reports, focal mechanism from a moment tensor or standalone product, ground-failure alerts with hazard and population estimates, origin quality, finite-fault planes, segments, peak slip and model depth, sequence bounds, historical event links, notices and distinct observed impact statements. Empty groups are omitted. Use earthquake_get_event for opt-in groups.",
           "mimeType": "application/json",
-          "digest": "sha256:5a790ac5c40c1975b837b27c62d1222bb0391d5400167b88d8af18c8471bc04c"
+          "digest": "sha256:42f90da67daede72c8b1229b9958b6a6af549544d8d2b00698ccba1b8789de06"
         },
         {
           "uriTemplate": "earthquake://feed/{magnitude_tier}/{time_window}",
@@ -3081,7 +3426,7 @@
           "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
         }
       ],
-      "digest": "sha256:825a4f849d8d449047b1643654b94d084a5060f7ad5ee6844966d3a9f291ef34"
+      "digest": "sha256:0c058883f6baf9dd546ee34942f811538ca686d4928d3f082b3a9e9b76e8fcb2"
     }
   }
 }

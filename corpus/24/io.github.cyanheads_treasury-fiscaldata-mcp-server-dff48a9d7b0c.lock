@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "treasury-fiscaldata-mcp-server",
         "title": "treasury-fiscaldata-mcp-server",
-        "version": "0.5.1",
+        "version": "0.6.0",
         "description": "Query US Treasury national debt, interest rates, exchange rates, and fiscal datasets via MCP."
       },
       "capabilities": {
@@ -40,18 +40,18 @@
           "listChanged": true
         }
       },
-      "instructions": "Use the treasury_* tools to query the US Treasury Fiscal Data API — national debt, interest rates, exchange rates, and other fiscal datasets.\nWorkflow: treasury_list_datasets to discover endpoint paths and field names for the curated catalog → treasury_query_dataset for any dataset (including endpoints not in the catalog, if you know the path). Convenience tools: treasury_get_debt / treasury_get_interest_rates / treasury_get_exchange_rates.\nFor large time-series pulls, pass canvas_id to stage the rows as a df_<id> table — read its column schema with treasury_dataframe_describe, then SQL it via treasury_dataframe_query.\nAll API values are strings — including numeric and date fields. Null values appear as the string \"null\".\nExchange rates are official Treasury reporting rates (foreign currency units per 1 USD), not market rates.\nDebt records are published on business days since 1993-04-01 (treasury_get_debt mode=\"date\" falls back to the most recent prior record within 7 days). Interest rate records are end-of-month.",
+      "instructions": "Use treasury_list_datasets to search the bundled US Treasury Fiscal Data directory. Set limit to 10 or less for field names. treasury_query_dataset also accepts unlisted endpoint paths.\ntreasury_get_debt covers business days since 1993-04-01 and looks back up to 7 days for a requested date. For monthly average rates on outstanding debt use treasury_get_interest_rates. For daily nominal or real market par yields use treasury_get_yield_curve.\ntreasury_get_exchange_rates returns quarterly reporting rates in foreign currency units per USD. Use date to apply an effective-date cutoff and check each row's record_date. Use a series for quarter-end history. These rates are unsuitable for spot FX.\nFor SQL, supply canvas_id to request staging. treasury_query_dataset can stage up to five consecutive pages with page_count and limit inline rows with preview. Inspect the returned table name and columns with treasury_dataframe_describe before calling treasury_dataframe_query.\nTreasury values are strings, including dates and numbers. Convert \"null\" to SQL NULL and cast before arithmetic, numeric comparisons, ORDER BY, MIN or MAX.",
       "tools": [
         {
           "name": "treasury_dataframe_describe",
           "title": "Describe Treasury Dataframes",
-          "description": "List DataCanvas dataframes materialized by treasury_query_dataset, treasury_get_debt, treasury_get_interest_rates, and treasury_get_exchange_rates. Each entry surfaces source tool, query parameters, creation/expiry timestamps, row count, and column schema. Use this tool before treasury_dataframe_query to discover table names and column types. Requires CANVAS_PROVIDER_TYPE=duckdb.",
+          "description": "List DataCanvas dataframes materialized by treasury_query_dataset, treasury_get_debt, treasury_get_interest_rates, treasury_get_exchange_rates, treasury_get_yield_curve and treasury_dataframe_query (register_as). Each entry surfaces source tool, query parameters, creation/expiry timestamps, row count, and column schema. Use this tool before treasury_dataframe_query to discover table names and column types. Requires CANVAS_PROVIDER_TYPE=duckdb.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "name": {
-                "description": "Optional dataframe table name (df_XXXXX_XXXXX) to describe a single dataframe. Omit to list all active dataframes.",
+                "description": "Case-insensitive table name from canvas_id or registered_as. Omit to list all active dataframes.",
                 "type": "string"
               }
             },
@@ -73,7 +73,7 @@
             ],
             "properties": {
               "dataframes": {
-                "description": "Active dataframes for this tenant, newest first. Empty when none are registered.",
+                "description": "Active dataframes for this tenant, newest first. Empty when none match.",
                 "items": {
                   "additionalProperties": false,
                   "description": "Provenance and schema for one dataframe.",
@@ -115,7 +115,7 @@
                       "type": "number"
                     },
                     "name": {
-                      "description": "Canvas table name (df_XXXXX_XXXXX).",
+                      "description": "Stored table name, with its original spelling.",
                       "type": "string"
                     },
                     "query_params": {
@@ -187,6 +187,10 @@
                 },
                 "required": ["code", "message"],
                 "type": "object"
+              },
+              "notice": {
+                "description": "Why no tables matched and which names are available.",
+                "type": "string"
               }
             },
             "type": "object"
@@ -202,12 +206,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:1d41eddf257176007cde870e83bf97e7326e947d5b728d2c6a8b20ad93d50d11"
+          "digest": "sha256:a3b7969e558acb1b362b1e1a191eb5e08291ea36e50af527a5ffd4de8541d278"
         },
         {
           "name": "treasury_dataframe_query",
           "title": "Query Treasury Dataframes",
-          "description": "Run a single-statement SELECT against DataCanvas dataframes registered by treasury_query_dataset, treasury_get_debt, treasury_get_interest_rates, and treasury_get_exchange_rates. Read-only: writes, DDL, DROP, COPY, PRAGMA, ATTACH, and external-file table functions are rejected. System catalogs (information_schema, pg_catalog, sqlite_master, duckdb_*) are denied at the bridge layer. Tables staged from Treasury API rows hold every column as VARCHAR — CAST to DECIMAL or DATE for arithmetic and date comparisons; a register_as table keeps the column types its SELECT produced. Use treasury_dataframe_describe to list available table names and column schemas before querying.",
+          "description": "Run a single-statement SELECT against DataCanvas dataframes registered by treasury_query_dataset, treasury_get_debt, treasury_get_interest_rates, treasury_get_exchange_rates and treasury_get_yield_curve. Read-only: writes, DDL, DROP, COPY, PRAGMA, ATTACH, and external-file table functions are rejected. System catalogs (information_schema, pg_catalog, sqlite_master, duckdb_*) are denied at the bridge layer. Tables staged from Treasury API rows hold every column as VARCHAR — CAST to DECIMAL or DATE before arithmetic, numeric or date comparisons, ORDER BY, MIN and MAX. A register_as table keeps the column types its SELECT produced. Use treasury_dataframe_describe to list available table names and column schemas before querying.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -230,7 +234,7 @@
                 "type": "integer"
               },
               "sql": {
-                "description": "Single-statement SELECT against df_<id> tables. Tables staged from Treasury API rows hold every value as VARCHAR (strings), per the API contract — CAST to DECIMAL or DATE for arithmetic and date comparisons; a register_as table keeps the column types its SELECT produced. Example: SELECT record_date, CAST(tot_pub_debt_out_amt AS DECIMAL) AS debt FROM df_xxxxx ORDER BY record_date DESC LIMIT 10.",
+                "description": "Single-statement SELECT against df_<id> tables. Tables staged from Treasury API rows hold every value as VARCHAR (strings), per the API contract — CAST to DECIMAL or DATE before arithmetic, numeric or date comparisons, ORDER BY, MIN and MAX. A register_as table keeps the column types its SELECT produced. Example: SELECT record_date, CAST(tot_pub_debt_out_amt AS DECIMAL(38, 6)) AS debt FROM df_xxxxx ORDER BY record_date DESC LIMIT 10.",
                 "minLength": 1,
                 "type": "string"
               }
@@ -278,8 +282,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `canvas_unavailable`: CANVAS_PROVIDER_TYPE is not set to duckdb. `system_catalog_access`: SQL references a denied DuckDB system catalog or metadata view (information_schema, pg_catalog, sqlite_master, duckdb_*), or register_as names one. `invalid_sql`: SQL is not a SELECT, fails to parse or prepare, references a file path, contains DDL/DML, or uses disallowed table functions. `sql_execution_error`: SQL prepared as a valid SELECT but failed during execution on staged data (e.g., type conversion on \"null\" or non-numeric strings, invalid regex or strptime pattern, numeric overflow, or invalid table-function arguments). `register_as_clash`: register_as names a dataframe table that already exists on this tenant canvas (matched case-insensitively). `missing_table`: A df_<id> table named in the SQL is not on the canvas — its TTL expired, it was dropped, or it was never registered. `invalid_query_bounds`: preview exceeds row_limit, or row_limit exceeds the row ceiling this server allows. Other values are possible when a failure originates below the handler.",
-                        "examples": ["canvas_unavailable", "system_catalog_access", "invalid_sql", "sql_execution_error", "register_as_clash", "missing_table", "invalid_query_bounds"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `canvas_unavailable`: CANVAS_PROVIDER_TYPE is not set to duckdb. `system_catalog_access`: SQL references a denied DuckDB system catalog or metadata view (information_schema, pg_catalog, sqlite_master, duckdb_*), or register_as names one. `invalid_sql`: SQL is not a SELECT, fails to parse or prepare, references a file path, contains DDL/DML, uses disallowed table functions, or produces conflicting output names. `sql_execution_error`: SQL prepared as a valid SELECT but failed during execution on staged data (e.g., type conversion on \"null\" or non-numeric strings, invalid regex or strptime pattern, numeric overflow, or invalid table-function arguments). `query_out_of_memory`: DuckDB cannot complete the query within the shared canvas memory limit. `register_as_clash`: register_as names a dataframe table that already exists on this tenant canvas (matched case-insensitively). `missing_table`: A df_<id> table named in the SQL is not on the canvas — its TTL expired, it was dropped, or it was never registered. `invalid_query_bounds`: preview exceeds row_limit, or row_limit exceeds the row ceiling this server allows. Other values are possible when a failure originates below the handler.",
+                        "examples": ["canvas_unavailable", "system_catalog_access", "invalid_sql", "sql_execution_error", "query_out_of_memory", "register_as_clash", "missing_table", "invalid_query_bounds"],
                         "type": "string"
                       },
                       "recovery": {
@@ -361,12 +365,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:2034db87103beecae1cffa1b70fdb3a5f1760609f6d07bc78f12b50de6cb833b"
+          "digest": "sha256:488c8bae7138e34007ad3d626bdaf84232c362b76de102dedc0c1e2708b03896"
         },
         {
           "name": "treasury_get_debt",
           "title": "Get National Debt",
-          "description": "Fetch national debt (Debt to the Penny) — total public debt outstanding broken into publicly-held debt and intragovernmental holdings. Three modes: \"latest\" returns the most recent business day's record; \"date\" returns the record for a specific date — or, on a weekend, holiday, or unpublished day, the most recent prior record within 7 days (refuses future dates in US Eastern time); \"series\" returns a date range, staging the full result as a DataCanvas table when canvas_id is set or the range matches more than 500 rows — read the table's column schema with treasury_dataframe_describe, then run SQL over it with treasury_dataframe_query. Records go back to 1993-04-01.",
+          "description": "Fetch national debt (Debt to the Penny) — total public debt outstanding broken into publicly-held debt and intragovernmental holdings. Three modes: \"latest\" returns the most recent business day's record; \"date\" returns the record for a specific date — or, on a weekend, holiday, or unpublished day, the most recent prior record within 7 days (refuses future dates in US Eastern time); \"series\" returns a date range, staging the full result as a DataCanvas table when canvas_id is set or the range matches more than 500 rows — read the table's column schema with treasury_dataframe_describe, then run SQL over it with treasury_dataframe_query. Records go back to 1993-04-01. The public/intragovernmental split first appears on 1997-09-30. Both components read \"null\" before then and on some dates through 2005-03-30.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -385,7 +389,7 @@
               },
               "mode": {
                 "default": "latest",
-                "description": "\"latest\" returns the most recent day's record. \"date\" returns the record for a specific date. \"series\" returns a date range — use with start_date and end_date.",
+                "description": "\"latest\" returns the newest record. Supplying date selects \"date\", and either start_date or end_date selects \"series\". Do not mix point dates and ranges.",
                 "enum": ["latest", "date", "series"],
                 "type": "string"
               },
@@ -424,7 +428,7 @@
                 "type": "number"
               },
               "debt_held_public": {
-                "description": "Debt held by the public (external creditors, Fed, foreign governments) in USD.",
+                "description": "Debt held by the public (external creditors, Fed, foreign governments) in USD. The public/intragovernmental split first appears on 1997-09-30. Both components read \"null\" before then and on some dates through 2005-03-30.",
                 "type": "string"
               },
               "error": {
@@ -441,7 +445,7 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `no_data_for_date`: No debt record exists on or within 7 days prior to the requested date (before 1993-04-01 or an empty gap), the requested date is after today in US Eastern time, or date was omitted in mode=date. `invalid_filter`: date, start_date, or end_date is not a valid calendar date in YYYY-MM-DD format, or contains a comma (which the API would read as another filter condition) — refused before any request. `upstream_schema_changed`: The Debt to the Penny endpoint no longer has a field this tool requests, or its response no longer lists a field this tool reads — the API renamed or dropped it. Other values are possible when a failure originates below the handler.",
+                        "description": "Machine-readable failure mode. Declared by this tool: `no_data_for_date`: No debt record exists on or within 7 days prior to the requested date (before 1993-04-01 or an empty gap), the requested date is after today in US Eastern time, or date was omitted in mode=date. `invalid_filter`: Date inputs conflict with the selected mode or each other, or date, start_date, or end_date is not a valid calendar date in YYYY-MM-DD format, or contains a comma (which the API would read as another filter condition) — refused before any request. `upstream_schema_changed`: The Debt to the Penny endpoint no longer has a field this tool requests, or its response no longer lists a field this tool reads — the API renamed or dropped it. Other values are possible when a failure originates below the handler.",
                         "examples": ["no_data_for_date", "invalid_filter", "upstream_schema_changed"],
                         "type": "string"
                       },
@@ -472,7 +476,7 @@
                 "type": "object"
               },
               "intragovernmental_holdings": {
-                "description": "Intragovernmental holdings (debt owed to federal trust funds, Social Security, etc.) in USD.",
+                "description": "Intragovernmental holdings (debt owed to federal trust funds, Social Security, etc.) in USD. The public/intragovernmental split first appears on 1997-09-30. Both components read \"null\" before then and on some dates through 2005-03-30.",
                 "type": "string"
               },
               "notice": {
@@ -494,11 +498,11 @@
                   "description": "One daily debt record.",
                   "properties": {
                     "debt_held_public": {
-                      "description": "Debt held by the public in USD.",
+                      "description": "Debt held by the public in USD. The public/intragovernmental split first appears on 1997-09-30. Both components read \"null\" before then and on some dates through 2005-03-30.",
                       "type": "string"
                     },
                     "intragovernmental_holdings": {
-                      "description": "Intragovernmental holdings in USD.",
+                      "description": "Intragovernmental holdings in USD. The public/intragovernmental split first appears on 1997-09-30. Both components read \"null\" before then and on some dates through 2005-03-30.",
                       "type": "string"
                     },
                     "record_date": {
@@ -544,7 +548,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:dad0377af3a2188d54c4c88ff525858061852d6d0e633c612f383317344270c8"
+          "digest": "sha256:fd87a1a2d119b151820845917c85a00a53e537a00f202a498756f5290b8f9cd7"
         },
         {
           "name": "treasury_get_exchange_rates",
@@ -559,11 +563,15 @@
                 "type": "string"
               },
               "countries": {
-                "description": "Filter to specific countries by exact country name (e.g., [\"Japan\", \"Germany\", \"France\"]). Case-sensitive, matches the \"country\" field. Omit for every country in the quarter (~165).",
+                "description": "Country names such as [\"Japan\", \"Mexico\"]. Exact names take priority, and unique spelling matches are disclosed. Omit for every country in the selected quarter.",
                 "items": {
                   "type": "string"
                 },
                 "type": "array"
+              },
+              "date": {
+                "description": "Optional inclusive effective_date cutoff (YYYY-MM-DD) for latest. Returns published rates, without determining transaction eligibility. Do not combine with a range.",
+                "type": "string"
               },
               "end_date": {
                 "description": "ISO 8601 end date (YYYY-MM-DD) for mode=series.",
@@ -571,7 +579,7 @@
               },
               "mode": {
                 "default": "latest",
-                "description": "\"latest\" returns the most recently published quarter's rates. \"series\" returns a date range of quarterly reports.",
+                "description": "\"latest\" selects the newest quarter, or each requested country’s newest available quarter. A range bound selects \"series\", preserving all amendments.",
                 "enum": ["latest", "series"],
                 "type": "string"
               },
@@ -631,8 +639,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `country_not_found`: One or more requested countries have no records — API returns HTTP 200 with empty data[]; total-count is 0 or fewer countries were returned than requested. `invalid_filter`: A countries entry, start_date, or end_date contains a comma (which the API would read as another filter condition), or start_date/end_date is not a valid calendar date in YYYY-MM-DD format — refused before any request. `upstream_schema_changed`: The exchange-rate endpoint no longer has a field this tool requests, or its response no longer lists a field this tool reads — the API renamed or dropped it. Other values are possible when a failure originates below the handler.",
-                        "examples": ["country_not_found", "invalid_filter", "upstream_schema_changed"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `country_not_found`: None of the requested country names matches Treasury records across history. `no_data_for_date`: The requested date predates the earliest published effective date. `invalid_filter`: Date inputs conflict, or a countries entry, date, start_date, or end_date contains a comma (which the API would read as another filter condition), or date/start_date/end_date is not a valid calendar date in YYYY-MM-DD format — refused before any request. `upstream_schema_changed`: The exchange-rate endpoint no longer has a field this tool requests, or its response no longer lists a field this tool reads — the API renamed or dropped it. Other values are possible when a failure originates below the handler.",
+                        "examples": ["country_not_found", "no_data_for_date", "invalid_filter", "upstream_schema_changed"],
                         "type": "string"
                       },
                       "recovery": {
@@ -738,12 +746,12 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:e4bd05d9d3d8b07273a58a0f6890e1a897c90e1521ee1acae39a7be2034dba8e"
+          "digest": "sha256:51c2292461c7f1c437c7afcbd5756e0524a7a2445b6a155e9d285c939d177b44"
         },
         {
           "name": "treasury_get_interest_rates",
           "title": "Get Treasury Interest Rates",
-          "description": "Average interest rates Treasury pays on its outstanding securities by security type. Answers \"what is the government's cost of borrowing?\" Covers every type Treasury reports — marketable issues, non-marketable series, and the aggregate totals — and which types it reports changes over the years, so omit security_type to see the ones a given period carries. Rates are percentages, not basis points. Updated monthly (end-of-month records). Mode \"latest\" returns the most recent month's rates for all or one security type; \"series\" returns a time history, staging the result as a DataCanvas table when canvas_id is set or the range matches more than 200 rows — read the table's column schema with treasury_dataframe_describe, then run SQL over it with treasury_dataframe_query.",
+          "description": "Average interest rates Treasury pays on its outstanding securities by security type. Use treasury_get_yield_curve for market par yields. Answers \"what is the government's cost of borrowing?\" Covers every type Treasury reports — marketable issues, non-marketable series, and the aggregate totals — and which types it reports changes over the years, so omit security_type to see the ones a given period carries. Rates are percentages, not basis points. Updated monthly (end-of-month records). Mode \"latest\" returns the most recent month's rates for all or one security type; \"series\" returns a time history, staging the result as a DataCanvas table when canvas_id is set or the range matches more than 200 rows — read the table's column schema with treasury_dataframe_describe, then run SQL over it with treasury_dataframe_query.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -758,12 +766,12 @@
               },
               "mode": {
                 "default": "latest",
-                "description": "\"latest\" returns the most recent month's rates. \"series\" returns a time range.",
+                "description": "\"latest\" returns the newest month. Supplying either date bound selects \"series\".",
                 "enum": ["latest", "series"],
                 "type": "string"
               },
               "security_type": {
-                "description": "Filter to one security type, matched exactly against the security_desc field — full case and punctuation, as in \"Treasury Inflation-Protected Securities (TIPS)\". Omit for every type in the period, which is how to read the set of types on offer; the response names them when a filter matches nothing.",
+                "description": "Filter by published security_desc, parenthetical abbreviation (TIPS, FRN), or security_type_desc category (e.g., Marketable). Exact names take priority. A unique spelling match is disclosed. Omit for all types.",
                 "type": "string"
               },
               "start_date": {
@@ -905,23 +913,222 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:fe3e5d7bade2fe4fd94a5014af21e0854cea625ef63dcc0ac060a9d9d86e8642"
+          "digest": "sha256:26af455e837b438acbdab38cdb8a4a9257bb69794dea00565e173f314f8b5a4d"
+        },
+        {
+          "name": "treasury_get_yield_curve",
+          "title": "Get Treasury Yield Curve",
+          "description": "Read daily Treasury par yields from closing market bid prices, in percent by maturity. These differ from auction results and the average coupons on outstanding debt in treasury_get_interest_rates. Get the latest curve, a specific date with up to 7 days of lookback, or a series with the newest 20 observations inline. Stage the full series with canvas_id or automatically above 500 rows.",
+          "inputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "properties": {
+              "canvas_id": {
+                "description": "Any nonblank value requests staging for a series. The server assigns the table name. Requires CANVAS_PROVIDER_TYPE=duckdb.",
+                "type": "string"
+              },
+              "curve": {
+                "default": "nominal",
+                "description": "Nominal Treasury yields from 1990-01-02 or real TIPS yields from 2003-01-02.",
+                "enum": ["nominal", "real"],
+                "type": "string"
+              },
+              "date": {
+                "description": "Observation date (YYYY-MM-DD) through today in US Eastern time. If unpublished, use the closest prior observation within 7 days. Omit range bounds.",
+                "type": "string"
+              },
+              "end_date": {
+                "description": "Inclusive series end (YYYY-MM-DD). Defaults to today in US Eastern time.",
+                "type": "string"
+              },
+              "mode": {
+                "default": "latest",
+                "description": "Latest published curve by default. With latest, date selects date mode and either range bound selects series.",
+                "enum": ["latest", "date", "series"],
+                "type": "string"
+              },
+              "start_date": {
+                "description": "Inclusive series start (YYYY-MM-DD). Defaults to the first published date.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "outputSchema": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "additionalProperties": false,
+            "anyOf": [
+              {
+                "not": {
+                  "required": ["error"]
+                },
+                "required": ["curve", "retrieved_records", "rows", "total_records", "unit"]
+              },
+              {
+                "required": ["error"]
+              }
+            ],
+            "properties": {
+              "canvas_expires_at": {
+                "description": "ISO 8601 expiry fixed at staging.",
+                "type": "string"
+              },
+              "canvas_id": {
+                "description": "Assigned DuckDB table for treasury_dataframe_describe and treasury_dataframe_query.",
+                "type": "string"
+              },
+              "cap": {
+                "description": "Inline preview limit.",
+                "type": "number"
+              },
+              "curve": {
+                "description": "Requested yield curve.",
+                "enum": ["nominal", "real"],
+                "type": "string"
+              },
+              "date": {
+                "description": "Requested date in date mode, before any lookback.",
+                "type": "string"
+              },
+              "end_date": {
+                "description": "Requested inclusive series end when supplied.",
+                "type": "string"
+              },
+              "error": {
+                "additionalProperties": {},
+                "description": "Present when the call failed. Absent on success.",
+                "properties": {
+                  "code": {
+                    "description": "JSON-RPC error code for this failure.",
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "data": {
+                    "additionalProperties": {},
+                    "properties": {
+                      "reason": {
+                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_filter`: A calendar date is invalid or conflicts with the selected mode or range. `no_data_for_date`: Date mode lacks a date, the date is in the future, or no observation exists within the preceding 7 days including the requested date. `invalid_yield_feed`: Treasury returned malformed XML, no usable observations or unexpected values. `missing_yield_feed`: A Treasury feed is missing inside its publication period. Other values are possible when a failure originates below the handler.",
+                        "examples": ["invalid_filter", "no_data_for_date", "invalid_yield_feed", "missing_yield_feed"],
+                        "type": "string"
+                      },
+                      "recovery": {
+                        "additionalProperties": {},
+                        "description": "Actionable next step for the caller.",
+                        "properties": {
+                          "hint": {
+                            "type": "string"
+                          }
+                        },
+                        "required": ["hint"],
+                        "type": "object"
+                      },
+                      "retryable": {
+                        "description": "Whether retrying may succeed.",
+                        "type": "boolean"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "message": {
+                    "description": "Human-readable description of what went wrong.",
+                    "type": "string"
+                  }
+                },
+                "required": ["code", "message"],
+                "type": "object"
+              },
+              "notice": {
+                "description": "Mode inference, prior observation, empty range, preview and staging guidance.",
+                "type": "string"
+              },
+              "retrieved_records": {
+                "description": "Observations fetched before the inline preview limit.",
+                "type": "number"
+              },
+              "rows": {
+                "description": "Newest first, up to 20 rows. Decimal strings preserve Treasury precision. \"null\" means unpublished.",
+                "items": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "description": "Daily curve with BC_* nominal or TC_* real maturity columns.",
+                  "properties": {
+                    "record_date": {
+                      "description": "Treasury observation date (YYYY-MM-DD).",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["record_date"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "shown": {
+                "description": "Number of observations shown inline.",
+                "type": "number"
+              },
+              "start_date": {
+                "description": "Requested inclusive series start when supplied.",
+                "type": "string"
+              },
+              "total_records": {
+                "description": "Number of observations matching the request.",
+                "type": "number"
+              },
+              "truncated": {
+                "description": "True when only a preview is inline.",
+                "type": "boolean"
+              },
+              "unit": {
+                "const": "percent",
+                "description": "Unit for every maturity.",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "idempotentHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:9997e99751af8c2f5b62797c7c41c391604a22603513944c129f933a87e2fc3c"
         },
         {
           "name": "treasury_list_datasets",
           "title": "List Treasury Fiscal Data Datasets",
-          "description": "Browse the curated catalog of US Treasury Fiscal Data API endpoints. Returns endpoint paths, field names, descriptions, and update cadence for each dataset. Use this tool before treasury_query_dataset to discover the correct endpoint path and field names. The catalog is a curated subset of the full API — pass any endpoint path directly to treasury_query_dataset to query datasets not listed here; a field name the endpoint lacks fails with an error that lists every field it has. The catalog covers debt, interest rates, exchange rates, revenue/spending, savings bonds, and securities datasets.",
+          "description": "Browse the bundled US Treasury Fiscal Data directory by category or search. Each entry is an endpoint with a description, update cadence and field count. Use limit 10 or less to see every field on the page. Pass a path directly to treasury_query_dataset even when absent from the directory. An unknown field fails with an error that lists every field the endpoint has.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "category": {
-                "description": "Filter by category. Omit to list all datasets. Options: debt, interest_rates, exchange_rates, revenue_spending, savings_bonds, securities, other.",
+                "description": "Restrict matches to this category. Omit to search all categories.",
                 "enum": ["debt", "interest_rates", "exchange_rates", "revenue_spending", "savings_bonds", "securities", "other"],
                 "type": "string"
               },
+              "limit": {
+                "default": 25,
+                "description": "Endpoints per page. Pages with at most 10 endpoints include full field lists.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Number of matching endpoints to skip, starting at zero.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "search": {
-                "description": "Keyword filter against dataset name and description (case-insensitive substring match). Useful for narrowing results when the category is uncertain.",
+                "description": "Match every word in any order across names, descriptions, endpoint paths and field names and labels. Matches prefixes without regard to case or punctuation. Single letters match whole words.",
                 "type": "string"
               }
             },
@@ -960,8 +1167,12 @@
                       "description": "Endpoint path to pass to treasury_query_dataset (e.g., \"/v2/accounting/od/debt_to_penny\"). Include the leading slash.",
                       "type": "string"
                     },
+                    "field_count": {
+                      "description": "Number of fields available on this endpoint.",
+                      "type": "number"
+                    },
                     "fields": {
-                      "description": "Fields available on this endpoint.",
+                      "description": "All fields on this endpoint, present when the page contains at most 10 entries.",
                       "items": {
                         "additionalProperties": false,
                         "description": "One field available on this endpoint.",
@@ -993,7 +1204,7 @@
                       "type": "string"
                     }
                   },
-                  "required": ["category", "description", "endpoint", "fields", "name", "update_cadence"],
+                  "required": ["category", "description", "endpoint", "field_count", "name", "update_cadence"],
                   "type": "object"
                 },
                 "type": "array"
@@ -1041,8 +1252,16 @@
                 "required": ["code", "message"],
                 "type": "object"
               },
+              "next_offset": {
+                "description": "Offset for the next page, present only when more endpoints match.",
+                "type": "number"
+              },
+              "notice": {
+                "description": "How to retrieve field details, page through matches or refine an empty search.",
+                "type": "string"
+              },
               "total": {
-                "description": "Total matching datasets.",
+                "description": "Total matching endpoints before pagination.",
                 "type": "number"
               }
             },
@@ -1058,26 +1277,26 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:272027662321fb97964ce67e92d6d22027e823ce9ba00d44ad437f8134029395"
+          "digest": "sha256:934a578c92882d178d729c58483df966b87441711d5411d05bb0ca4542870f34"
         },
         {
           "name": "treasury_query_dataset",
           "title": "Query Treasury Fiscal Data Dataset",
-          "description": "Query any Treasury Fiscal Data endpoint by path, field list, filters, sort, and page. Call treasury_list_datasets first to get the correct endpoint path and exact field names; a field name the endpoint lacks fails with an error listing every field it has. Filter syntax: each condition is { field, operator, value } where operator is eq/gt/gte/lt/lte/in (e.g., record_date:gte:2024-01-01). Multiple conditions are ANDed together. All response values are strings per the API contract, including numbers and dates; \"null\" (string) means no value. Supply canvas_id to stage the page result as a DataCanvas table — read its column schema with treasury_dataframe_describe, then run SQL over it with treasury_dataframe_query (requires CANVAS_PROVIDER_TYPE=duckdb on the server).",
+          "description": "Query any Treasury Fiscal Data endpoint by path, field list, filters, sort, and page. Call treasury_list_datasets first to get the correct endpoint path and exact field names; a field name the endpoint lacks fails with an error listing every field it has. Filter syntax: each condition is { field, operator, value } where operator is eq/gt/gte/lt/lte/in (e.g., record_date:gte:2024-01-01). Multiple conditions are ANDed together. All response values are strings per the API contract, including numbers and dates; \"null\" (string) means no value. Supply canvas_id to stage one page or up to five consecutive pages (page_count) with an optional inline preview as a DataCanvas table — read its column schema with treasury_dataframe_describe, then run SQL over it with treasury_dataframe_query (requires CANVAS_PROVIDER_TYPE=duckdb on the server).",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "canvas_id": {
-                "description": "Set any non-empty value to stage this page as a DataCanvas table for SQL analysis — the value only requests staging; the server picks the table name. The assigned name (df_XXXXX_XXXXX) comes back in the output canvas_id; pass it to treasury_dataframe_describe, then treasury_dataframe_query. Omit to receive results inline only. Requires CANVAS_PROVIDER_TYPE=duckdb on the server.",
+                "description": "Set any non-empty value to stage the requested pages as a DataCanvas table for SQL analysis — the value only requests staging; the server picks the table name. The assigned name (df_XXXXX_XXXXX) comes back in the output canvas_id; pass it to treasury_dataframe_describe, then treasury_dataframe_query. Omit to receive results inline only. Requires CANVAS_PROVIDER_TYPE=duckdb on the server.",
                 "type": "string"
               },
               "endpoint": {
-                "description": "Endpoint path returned by treasury_list_datasets (e.g., \"/v2/accounting/od/debt_to_penny\"). The leading slash is optional.",
+                "description": "Endpoint path returned by treasury_list_datasets (e.g., \"/v2/accounting/od/debt_to_penny\"). The leading slash is optional. A full Fiscal Data API URL without query or fragment also works.",
                 "type": "string"
               },
               "fields": {
-                "description": "Fields to return. Omit to return all fields. Specify field names exactly as listed by treasury_list_datasets; an unknown name fails with an error listing every field the endpoint has. A selection returns the distinct combinations of its fields, so total_count and total_pages count those combinations rather than the records behind them.",
+                "description": "Fields to return. Omit to return all fields. Specify field names exactly as listed by treasury_list_datasets; an unknown name fails with an error listing every field the endpoint has. A selection returns the distinct combinations of its fields, so total_count and total_pages count those combinations rather than the records behind them. On the Daily and Monthly Treasury Statements, Treasury also adds up the amounts of the records it merges, so select the columns that identify a record (classification_id on MTS tables) with any amount.",
                 "items": {
                   "type": "string"
                 },
@@ -1115,13 +1334,19 @@
                           "type": "array"
                         }
                       ],
-                      "description": "Filter value. For \"in\", pass an array of strings. Dates use YYYY-MM-DD format. A value cannot contain a comma: the API reads one as the start of another condition."
+                      "description": "Text values must match exactly, including case and punctuation. For multiple values use in or eq (converted to in). Query a value that starts with \"(\" or ends with \")\" on its own with eq. Other comparisons require one value. Dates use YYYY-MM-DD format. A value cannot contain a comma: the API reads one as the start of another condition."
                     }
                   },
                   "required": ["field", "operator", "value"],
                   "type": "object"
                 },
                 "type": "array"
+              },
+              "page_count": {
+                "description": "Consecutive pages starting at page_number. Defaults to 1. Above 1 requires canvas_id. Values above 5 are clamped to 5 with a notice.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
               },
               "page_number": {
                 "default": 1,
@@ -1132,9 +1357,15 @@
               },
               "page_size": {
                 "default": 100,
-                "description": "Rows per page. Default 100. Raise to 10000 to minimize round trips for small datasets. For large time-series pulls, use canvas_id with treasury_dataframe_query instead.",
+                "description": "Rows per page. Default 100. Raise to 10000 to minimize round trips for small datasets. For larger pulls set canvas_id and page_count, then query the staged rows with treasury_dataframe_query.",
                 "maximum": 10000,
                 "minimum": 1,
+                "type": "integer"
+              },
+              "preview": {
+                "description": "First rows to show inline when staging with canvas_id. Defaults to the entire page for one page or 20 rows for multiple pages. Zero stages without inline rows.",
+                "maximum": 10000,
+                "minimum": 0,
                 "type": "integer"
               },
               "sort": {
@@ -1169,11 +1400,15 @@
                 "type": "string"
               },
               "canvas_id": {
-                "description": "DuckDB table name (df_XXXXX_XXXXX) holding this page. Pass it to treasury_dataframe_describe for the column schema, then use it as the FROM target in treasury_dataframe_query SQL. Absent when nothing was staged.",
+                "description": "DuckDB table name (df_XXXXX_XXXXX) holding the retrieved pages. Pass it to treasury_dataframe_describe for the column schema, then use it as the FROM target in treasury_dataframe_query SQL. Absent when nothing was staged.",
                 "type": "string"
               },
+              "cap": {
+                "description": "Inline preview limit when truncated.",
+                "type": "number"
+              },
               "data": {
-                "description": "Rows returned. All values are strings per API contract — including numeric and date fields. Convert in the calling context. Null values appear as the string \"null\".",
+                "description": "Rows returned inline, possibly a preview of the staged table. All values are strings per API contract — including numeric and date fields. Convert in the calling context. Null values appear as the string \"null\".",
                 "items": {
                   "additionalProperties": {
                     "type": "string"
@@ -1203,8 +1438,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_endpoint`: The endpoint path does not exist — the API answers 404 to the request, and again to a bare request for the same path when the query carried fields, filters, sort, or a later page. `invalid_field`: A name in fields, a filter, or sort does not exist on this endpoint; the message names each unknown name and lists every field the endpoint has. `sort_field_not_selected`: fields is set and leaves out a sort field — the API returns only the selected fields and sorts only by those, so it rejects the query. `invalid_filter`: A filter value contains a comma, which the API reads as the start of another condition, so the call is refused before any request; a DATE filter value is not a valid YYYY-MM-DD calendar date; a numeric filter value does not match its column type on a 503 response; or the API rejected a page-1 query with a filter or sort whose every field name exists on the endpoint and whose sort fields are all selected, so the filter or sort expression itself was refused. `page_out_of_range`: page_number is past the last page of the matched set — the API rejects the query although every field name in it exists. Other values are possible when a failure originates below the handler.",
-                        "examples": ["invalid_endpoint", "invalid_field", "sort_field_not_selected", "invalid_filter", "page_out_of_range"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `staging_required`: A multi-page request or preview lacks a nonempty canvas_id or an enabled canvas. `staging_failed`: A requested preview or multi-page table could not be registered. `invalid_endpoint`: The input contains a query, fragment or foreign URL, or the endpoint path does not exist — the API answers 404 to the request, and again to a bare request for the same path when the query carried fields, filters, sort, or a later page. `invalid_field`: A name in fields, a filter, or sort does not exist on this endpoint; the message names each unknown name and lists every field the endpoint has. `sort_field_not_selected`: fields is set and leaves out a sort field — the API returns only the selected fields and sorts only by those, so it rejects the query. `invalid_filter`: A comparison other than eq or in received multiple values, a list holds a value that starts with \"(\" or ends with \")\", a filter value contains a comma, which the API reads as the start of another condition, so the call is refused before any request; a DATE filter value is not a valid YYYY-MM-DD calendar date; a numeric filter value does not match its column type on a 503 response; or the API rejected a page-1 query with a filter or sort whose every field name exists on the endpoint and whose sort fields are all selected, so the filter or sort expression itself was refused. `page_out_of_range`: page_number is past the last page of the matched set — the API rejects the query although every field name in it exists. Other values are possible when a failure originates below the handler.",
+                        "examples": ["staging_required", "staging_failed", "invalid_endpoint", "invalid_field", "sort_field_not_selected", "invalid_filter", "page_out_of_range"],
                         "type": "string"
                       },
                       "recovery": {
@@ -1244,15 +1479,19 @@
                 "type": "object"
               },
               "notice": {
-                "description": "Guidance when results are empty, the endpoint was not found in the catalog, or staging was requested.",
+                "description": "Guidance when results are empty, the endpoint is superseded or absent from the catalog, or staging was requested.",
                 "type": "string"
               },
               "page_number": {
-                "description": "Current page (1-indexed).",
+                "description": "Starting page (1-indexed).",
                 "type": "number"
               },
               "page_size": {
                 "description": "Rows per page.",
+                "type": "number"
+              },
+              "shown": {
+                "description": "Rows shown inline when the preview is truncated.",
                 "type": "number"
               },
               "totalCount": {
@@ -1266,6 +1505,10 @@
               "total_pages": {
                 "description": "Total pages at the current page_size.",
                 "type": "number"
+              },
+              "truncated": {
+                "description": "True when data shows fewer rows than the staged table.",
+                "type": "boolean"
               }
             },
             "type": "object"
@@ -1280,7 +1523,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:a6269a6a9669078f79ba2de3045cee4ad3130b1dae71bba09fd5d52fd9d1434d"
+          "digest": "sha256:a1aff41060c4ada1ba3d105944fbeacefb04ee604510c3d0a5cdc3c8e8dcd8b3"
         }
       ],
       "resources": [
@@ -1299,7 +1542,7 @@
           "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
         }
       ],
-      "digest": "sha256:3328db36b000c9e8f4c90b38ededeb69321a7b0a1b00d11428c8d371ef7e646f"
+      "digest": "sha256:4fd9f8db38a5279f8801ba80560e53c804f30068f50189a2c4765dedd87a3f9b"
     }
   }
 }

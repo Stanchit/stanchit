@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "datamuse-mcp-server",
         "title": "datamuse-mcp-server",
-        "version": "0.4.0",
+        "version": "0.5.0",
         "description": "Find rhymes, synonyms, sound-alikes, spelling matches, and word associations with Datamuse via MCP. STDIO or Streamable HTTP."
       },
       "capabilities": {
@@ -45,14 +45,14 @@
         {
           "name": "datamuse_find_rhymes",
           "title": "Datamuse Find Rhymes",
-          "description": "Find exact or near English rhymes, optionally constrained by meaning and spelling. Exact and near describe Datamuse relations, not poetic suitability. Empty results succeed. Best-effort offsets preserve upstream order; rankings may change between calls.",
+          "description": "Find exact or near English rhymes, optionally constrained by meaning and spelling. The target metadata, when available, stays separate from filtered rhymes. Both rhyme modes preserve Datamuse order and can include poor poetic matches. Empty results succeed and rankings may change between calls.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "include_definitions": {
                 "default": false,
-                "description": "Include upstream definitions; senses may make the response substantially larger.",
+                "description": "Request all available definitions unless max_definitions limits the senses per word.",
                 "type": "boolean"
               },
               "include_ipa": {
@@ -72,17 +72,33 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "max_definitions": {
+                "description": "Request definitions and keep the first N per word. For all available senses, use datamuse_get_word_info with include_definitions=true and omit this cap.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
               "means_like": {
                 "description": "Related meaning, at most 500 characters; blank means unset.",
                 "maxLength": 500,
                 "type": "string"
               },
+              "min_frequency": {
+                "description": "Minimum reported occurrences per million, inclusive. Missing values fail this filter. Hyphenated and accented English spellings often report zero, so a positive minimum can exclude them.",
+                "minimum": 0,
+                "type": "number"
+              },
               "offset": {
                 "default": 0,
-                "description": "Best-effort row offset, 0–999; re-runs the query, so rankings may change. No snapshot or total count.",
+                "description": "Starting index among filtered candidates, 0–999. Each page fetches up to 1000 fresh rows, so rankings may change.",
                 "maximum": 999,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "part_of_speech": {
+                "description": "Require this part of speech among the reported tags.",
+                "enum": ["noun", "verb", "adjective", "adverb"],
+                "type": "string"
               },
               "rhyme_type": {
                 "default": "exact",
@@ -91,14 +107,19 @@
                 "type": "string"
               },
               "spelled_like": {
-                "description": "Upstream spelling pattern, at most 200 characters: * any length, ? one character, //listen anagrams (including phrases), @ English vowel including y, # consonant, +letters restricts allowed letters (repeats/spaces possible), -letters excludes letters. Without syntax, similar spellings. Blank means unset.",
+                "description": "Spelling pattern up to 200 characters. Use * for any length, ? for one character, @ for an English vowel including y, # for a consonant. Combine requirements with commas (b*,*d,?????). Attach +letters to restrict or -letters to exclude letters (repeats and spaces possible). Try //listen for anagrams including phrases, //we??? for unknown letters, re//teeprsn for a fixed start or //blabrcs//e for a fixed end. Plain text finds similar spellings. Blank means unset.",
                 "maxLength": 200,
                 "type": "string"
               },
+              "syllables": {
+                "description": "Exact reported syllable count. Accented English spellings can undercount syllables, as when café reports one.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "word": {
-                "description": "Nonblank target word or phrase, at most 200 characters; surrounding whitespace is trimmed.",
+                "description": "English word or phrase up to 200 characters. Phrase coverage varies. If an accented word has no matches, try its plain spelling. Meaning or pronunciation can change.",
                 "maxLength": 200,
-                "minLength": 1,
                 "pattern": "\\S",
                 "type": "string"
               }
@@ -178,7 +199,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["effectiveQuery", "limitReached", "returnedCount", "words"]
+                "required": ["effectiveQuery", "limitReached", "matchedCount", "returnedCount", "scannedCount", "words"]
               },
               {
                 "required": ["error"]
@@ -212,9 +233,20 @@
                     "description": "Resolved result cap.",
                     "type": "number"
                   },
+                  "max_definitions": {
+                    "description": "Requested maximum definitions per word.",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
                   "metadata": {
                     "description": "Requested upstream metadata flags.",
                     "type": "string"
+                  },
+                  "min_frequency": {
+                    "description": "Minimum reported occurrences per million, inclusive. Missing values fail this filter. Hyphenated and accented English spellings often report zero, so a positive minimum can exclude them.",
+                    "minimum": 0,
+                    "type": "number"
                   },
                   "offset": {
                     "description": "Best-effort starting row index.",
@@ -222,10 +254,21 @@
                     "minimum": 0,
                     "type": "integer"
                   },
+                  "part_of_speech": {
+                    "description": "Require this part of speech among the reported tags.",
+                    "enum": ["noun", "verb", "adjective", "adverb"],
+                    "type": "string"
+                  },
                   "requestedLimit": {
                     "description": "Original positive safe-integer limit when clamped above 1000.",
                     "maximum": 9007199254740991,
                     "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "syllables": {
+                    "description": "Exact reported syllable count. Accented English spellings can undercount syllables, as when café reports one.",
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
                     "type": "integer"
                   },
                   "vocabulary": {
@@ -282,11 +325,17 @@
                 "type": "object"
               },
               "limitReached": {
-                "description": "Whether the returned count equals the requested cap; more matches may exist.",
+                "description": "Whether the returned count equals the effective limit, including on a full final page.",
                 "type": "boolean"
               },
+              "matchedCount": {
+                "description": "Candidates matching all filters before paging, limited to this response.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "nextOffset": {
-                "description": "Best-effort next row index within the API ceiling, when a full page ends below index 1000; not a stable cursor.",
+                "description": "Next filtered index when this response contains more matches. Each call fetches fresh results.",
                 "maximum": 999,
                 "minimum": 0,
                 "type": "integer"
@@ -301,17 +350,77 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "scannedCount": {
+                "description": "Candidates in this response before local filtering, excluding query echoes.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "description": "Matching query echo, independent of filters and paging. Omitted when unavailable.",
+                "properties": {
+                  "defHeadword": {
+                    "description": "Optional upstream headword associated with definitions.",
+                    "type": "string"
+                  },
+                  "definitionCount": {
+                    "description": "Total definitions before max_definitions shortened this list. Omitted for uncut lists.",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
+                  "defs": {
+                    "description": "Optional raw definitions; tabs and whitespace are preserved.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "numSyllables": {
+                    "description": "Optional upstream syllable count, which may be guessed.",
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "score": {
+                    "description": "Optional upstream ranking score; not confidence or frequency.",
+                    "type": "number"
+                  },
+                  "tags": {
+                    "description": "Optional raw metadata tags, including unknown tags.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "word": {
+                    "description": "Upstream word or phrase, preserved exactly.",
+                    "type": "string"
+                  }
+                },
+                "required": ["word"],
+                "type": "object"
+              },
               "words": {
                 "description": "Matching upstream rows in original order; empty is a successful result.",
                 "items": {
                   "additionalProperties": {
                     "$ref": "#/$defs/__schema0"
                   },
-                  "description": "One complete upstream word result.",
+                  "description": "One word result with the requested metadata.",
                   "properties": {
                     "defHeadword": {
                       "description": "Optional upstream headword associated with definitions.",
                       "type": "string"
+                    },
+                    "definitionCount": {
+                      "description": "Total definitions before max_definitions shortened this list. Omitted for uncut lists.",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
                     },
                     "defs": {
                       "description": "Optional raw definitions; tabs and whitespace are preserved.",
@@ -361,19 +470,19 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:c96241de2cbee5ac706dde2ae52de1578f578004d708345774d7b31207b2afec"
+          "digest": "sha256:21754335f692b42a47ac8a16365df605d6c3f41a845f201b941e7b4ed48d2546"
         },
         {
           "name": "datamuse_find_synonyms",
           "title": "Datamuse Find Synonyms",
-          "description": "Find English synonyms, antonyms, broader categories, or narrower kinds of a word. Broader returns direct hypernyms and narrower returns direct hyponyms. Preserve Datamuse ranking; frequency metadata does not determine ordering. Empty results succeed; best-effort offsets re-run the query without stable rankings or totals.",
+          "description": "Find English synonyms, antonyms, broader categories, or narrower kinds of a word. Broader returns direct hypernyms and narrower returns direct hyponyms. Filters keep Datamuse order without sorting by frequency. The target metadata, when available, stays separate from alternatives. Empty results succeed. Offsets fetch fresh rankings without a snapshot or corpus total.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "include_definitions": {
                 "default": false,
-                "description": "Include upstream definitions; senses may make the response substantially larger.",
+                "description": "Request all available definitions unless max_definitions limits the senses per word.",
                 "type": "boolean"
               },
               "include_ipa": {
@@ -393,12 +502,28 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "max_definitions": {
+                "description": "Request definitions and keep the first N per word. For all available senses, use datamuse_get_word_info with include_definitions=true and omit this cap.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "min_frequency": {
+                "description": "Minimum reported occurrences per million, inclusive. Missing values fail this filter. Hyphenated and accented English spellings often report zero, so a positive minimum can exclude them.",
+                "minimum": 0,
+                "type": "number"
+              },
               "offset": {
                 "default": 0,
-                "description": "Best-effort row offset, 0–999; re-runs the query, so rankings may change. No snapshot or total count.",
+                "description": "Starting index among filtered candidates, 0–999. Each page fetches up to 1000 fresh rows, so rankings may change.",
                 "maximum": 999,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "part_of_speech": {
+                "description": "Require this part of speech among the reported tags.",
+                "enum": ["noun", "verb", "adjective", "adverb"],
+                "type": "string"
               },
               "relation": {
                 "default": "synonyms",
@@ -406,10 +531,15 @@
                 "enum": ["synonyms", "antonyms", "broader", "narrower"],
                 "type": "string"
               },
+              "syllables": {
+                "description": "Exact reported syllable count. Accented English spellings can undercount syllables, as when café reports one.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "word": {
-                "description": "Nonblank target word or phrase, at most 200 characters; surrounding whitespace is trimmed.",
+                "description": "English word or phrase up to 200 characters. Phrase coverage varies. If an accented word has no matches, try its plain spelling. Meaning or pronunciation can change.",
                 "maxLength": 200,
-                "minLength": 1,
                 "pattern": "\\S",
                 "type": "string"
               }
@@ -489,7 +619,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["effectiveQuery", "limitReached", "returnedCount", "words"]
+                "required": ["effectiveQuery", "limitReached", "matchedCount", "returnedCount", "scannedCount", "words"]
               },
               {
                 "required": ["error"]
@@ -523,9 +653,20 @@
                     "description": "Resolved result cap.",
                     "type": "number"
                   },
+                  "max_definitions": {
+                    "description": "Requested maximum definitions per word.",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
                   "metadata": {
                     "description": "Requested upstream metadata flags.",
                     "type": "string"
+                  },
+                  "min_frequency": {
+                    "description": "Minimum reported occurrences per million, inclusive. Missing values fail this filter. Hyphenated and accented English spellings often report zero, so a positive minimum can exclude them.",
+                    "minimum": 0,
+                    "type": "number"
                   },
                   "offset": {
                     "description": "Best-effort starting row index.",
@@ -533,10 +674,21 @@
                     "minimum": 0,
                     "type": "integer"
                   },
+                  "part_of_speech": {
+                    "description": "Require this part of speech among the reported tags.",
+                    "enum": ["noun", "verb", "adjective", "adverb"],
+                    "type": "string"
+                  },
                   "requestedLimit": {
                     "description": "Original positive safe-integer limit when clamped above 1000.",
                     "maximum": 9007199254740991,
                     "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "syllables": {
+                    "description": "Exact reported syllable count. Accented English spellings can undercount syllables, as when café reports one.",
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
                     "type": "integer"
                   },
                   "vocabulary": {
@@ -593,11 +745,17 @@
                 "type": "object"
               },
               "limitReached": {
-                "description": "Whether the returned count equals the requested cap; more matches may exist.",
+                "description": "Whether the returned count equals the effective limit, including on a full final page.",
                 "type": "boolean"
               },
+              "matchedCount": {
+                "description": "Candidates matching all filters before paging, limited to this response.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "nextOffset": {
-                "description": "Best-effort next row index within the API ceiling, when a full page ends below index 1000; not a stable cursor.",
+                "description": "Next filtered index when this response contains more matches. Each call fetches fresh results.",
                 "maximum": 999,
                 "minimum": 0,
                 "type": "integer"
@@ -612,17 +770,77 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "scannedCount": {
+                "description": "Candidates in this response before local filtering, excluding query echoes.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "target": {
+                "additionalProperties": {
+                  "$ref": "#/$defs/__schema0"
+                },
+                "description": "Matching query echo, independent of filters and paging. Omitted when unavailable.",
+                "properties": {
+                  "defHeadword": {
+                    "description": "Optional upstream headword associated with definitions.",
+                    "type": "string"
+                  },
+                  "definitionCount": {
+                    "description": "Total definitions before max_definitions shortened this list. Omitted for uncut lists.",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
+                  "defs": {
+                    "description": "Optional raw definitions; tabs and whitespace are preserved.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "numSyllables": {
+                    "description": "Optional upstream syllable count, which may be guessed.",
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "score": {
+                    "description": "Optional upstream ranking score; not confidence or frequency.",
+                    "type": "number"
+                  },
+                  "tags": {
+                    "description": "Optional raw metadata tags, including unknown tags.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "word": {
+                    "description": "Upstream word or phrase, preserved exactly.",
+                    "type": "string"
+                  }
+                },
+                "required": ["word"],
+                "type": "object"
+              },
               "words": {
                 "description": "Matching upstream rows in original order; empty is a successful result.",
                 "items": {
                   "additionalProperties": {
                     "$ref": "#/$defs/__schema0"
                   },
-                  "description": "One complete upstream word result.",
+                  "description": "One word result with the requested metadata.",
                   "properties": {
                     "defHeadword": {
                       "description": "Optional upstream headword associated with definitions.",
                       "type": "string"
+                    },
+                    "definitionCount": {
+                      "description": "Total definitions before max_definitions shortened this list. Omitted for uncut lists.",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
                     },
                     "defs": {
                       "description": "Optional raw definitions; tabs and whitespace are preserved.",
@@ -672,19 +890,19 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:b97bc98ce2f48646c8e45b26f394e8d829beee46a0d09fd31120b252af522b99"
+          "digest": "sha256:d994230459dae9c679ac85743b12cde6865c6ed4c8b1043254f20f8b3462a18a"
         },
         {
           "name": "datamuse_find_words",
           "title": "Datamuse Find Words",
-          "description": "Find words by combined meaning, sound, spelling, and named lexical relations. Supply at least one hard constraint; relations form a conjunction, including repeated entries. Single-word topics only affect ordering; single-word left_context and right_context reorder results with other hard constraints and may filter broad spelling-only queries. Spanish supports meaning, sound, and spelling; relations require English. Empty results succeed; best-effort offsets re-run the query without stable rankings or totals.",
+          "description": "Find words by meaning, sound, spelling, or English lexical relations. Supply at least one hard constraint. All apply together, including repeated relations. Topics only affect ranking. Context hints may filter spelling-only searches when the pattern alone matches at least 1000 entries. Spanish supports meaning, sound, and spelling. Local filters apply before paging. Empty results succeed. Offsets fetch fresh rankings without a snapshot or corpus total.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "include_definitions": {
                 "default": false,
-                "description": "Include upstream definitions; senses may make the response substantially larger.",
+                "description": "Request all available definitions unless max_definitions limits the senses per word.",
                 "type": "boolean"
               },
               "include_ipa": {
@@ -698,7 +916,7 @@
                 "type": "boolean"
               },
               "left_context": {
-                "description": "Single word preceding a result: reorders results with other hard constraints, may filter broad spelling-only queries to words observed after it; blank means unset.",
+                "description": "Preceding word. Reranks results and may restrict spelling-only searches to observed neighbors when the pattern alone matches at least 1000 entries. Blank means unset.",
                 "maxLength": 200,
                 "type": "string"
               },
@@ -709,17 +927,33 @@
                 "minimum": 1,
                 "type": "integer"
               },
+              "max_definitions": {
+                "description": "Request definitions and keep the first N per word. For all available senses, use datamuse_get_word_info with include_definitions=true and omit this cap.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
               "means_like": {
-                "description": "Related meaning, at most 500 characters; blank means unset.",
+                "description": "Related meaning, at most 500 characters. Blank means unset. If a Spanish phrase has no matches, try one word.",
                 "maxLength": 500,
                 "type": "string"
               },
+              "min_frequency": {
+                "description": "Minimum reported occurrences per million, inclusive. Missing values fail this filter. Hyphenated and accented English spellings often report zero, so a positive minimum can exclude them.",
+                "minimum": 0,
+                "type": "number"
+              },
               "offset": {
                 "default": 0,
-                "description": "Best-effort row offset, 0–999; re-runs the query, so rankings may change. No snapshot or total count.",
+                "description": "Starting index among filtered candidates, 0–999. Each page fetches up to 1000 fresh rows, so rankings may change.",
                 "maximum": 999,
                 "minimum": 0,
                 "type": "integer"
+              },
+              "part_of_speech": {
+                "description": "Require this part of speech among the reported tags.",
+                "enum": ["noun", "verb", "adjective", "adverb"],
+                "type": "string"
               },
               "relations": {
                 "description": "At most 14 relation entries; repeats preserved; empty means unset.",
@@ -733,9 +967,8 @@
                       "type": "string"
                     },
                     "word": {
-                      "description": "Nonblank target word or phrase, at most 200 characters; surrounding whitespace is trimmed.",
+                      "description": "English word or phrase up to 200 characters. Phrase coverage varies. If an accented word has no matches, try its plain spelling. Meaning or pronunciation can change.",
                       "maxLength": 200,
-                      "minLength": 1,
                       "pattern": "\\S",
                       "type": "string"
                     }
@@ -747,7 +980,7 @@
                 "type": "array"
               },
               "right_context": {
-                "description": "Single word following a result: reorders results with other hard constraints, may filter broad spelling-only queries to words observed before it; blank means unset.",
+                "description": "Following word. Reranks results and may restrict spelling-only searches to observed neighbors when the pattern alone matches at least 1000 entries. Blank means unset.",
                 "maxLength": 200,
                 "type": "string"
               },
@@ -757,9 +990,15 @@
                 "type": "string"
               },
               "spelled_like": {
-                "description": "Upstream spelling pattern, at most 200 characters: * any length, ? one character, //listen anagrams (including phrases), @ English vowel including y, # consonant, +letters restricts allowed letters (repeats/spaces possible), -letters excludes letters. Without syntax, similar spellings. Blank means unset.",
+                "description": "Spelling pattern up to 200 characters. Use * for any length, ? for one character, @ for an English vowel including y, # for a consonant. Combine requirements with commas (b*,*d,?????). Attach +letters to restrict or -letters to exclude letters (repeats and spaces possible). Try //listen for anagrams including phrases, //we??? for unknown letters, re//teeprsn for a fixed start or //blabrcs//e for a fixed end. Plain text finds similar spellings. Blank means unset.",
                 "maxLength": 200,
                 "type": "string"
+              },
+              "syllables": {
+                "description": "Exact reported syllable count. Accented English spellings can undercount syllables, as when café reports one.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
               },
               "topics": {
                 "description": "At most five nonblank single-word topic biases, without whitespace or commas.",
@@ -772,7 +1011,7 @@
               },
               "vocabulary": {
                 "default": "en",
-                "description": "English or Spanish; all relations require English.",
+                "description": "English or Spanish. All relations require English. For Spanish, check accents and ñ or use spelled_like for suggestions.",
                 "enum": ["en", "es"],
                 "type": "string"
               }
@@ -851,7 +1090,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["effectiveQuery", "limitReached", "returnedCount", "words"]
+                "required": ["effectiveQuery", "limitReached", "matchedCount", "returnedCount", "scannedCount", "words"]
               },
               {
                 "required": ["error"]
@@ -885,9 +1124,20 @@
                     "description": "Resolved result cap.",
                     "type": "number"
                   },
+                  "max_definitions": {
+                    "description": "Requested maximum definitions per word.",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "type": "integer"
+                  },
                   "metadata": {
                     "description": "Requested upstream metadata flags.",
                     "type": "string"
+                  },
+                  "min_frequency": {
+                    "description": "Minimum reported occurrences per million, inclusive. Missing values fail this filter. Hyphenated and accented English spellings often report zero, so a positive minimum can exclude them.",
+                    "minimum": 0,
+                    "type": "number"
                   },
                   "offset": {
                     "description": "Best-effort starting row index.",
@@ -895,10 +1145,21 @@
                     "minimum": 0,
                     "type": "integer"
                   },
+                  "part_of_speech": {
+                    "description": "Require this part of speech among the reported tags.",
+                    "enum": ["noun", "verb", "adjective", "adverb"],
+                    "type": "string"
+                  },
                   "requestedLimit": {
                     "description": "Original positive safe-integer limit when clamped above 1000.",
                     "maximum": 9007199254740991,
                     "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "syllables": {
+                    "description": "Exact reported syllable count. Accented English spellings can undercount syllables, as when café reports one.",
+                    "maximum": 9007199254740991,
+                    "minimum": 0,
                     "type": "integer"
                   },
                   "vocabulary": {
@@ -955,11 +1216,17 @@
                 "type": "object"
               },
               "limitReached": {
-                "description": "Whether the returned count equals the requested cap; more matches may exist.",
+                "description": "Whether the returned count equals the effective limit, including on a full final page.",
                 "type": "boolean"
               },
+              "matchedCount": {
+                "description": "Candidates matching all filters before paging, limited to this response.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "nextOffset": {
-                "description": "Best-effort next row index within the API ceiling, when a full page ends below index 1000; not a stable cursor.",
+                "description": "Next filtered index when this response contains more matches. Each call fetches fresh results.",
                 "maximum": 999,
                 "minimum": 0,
                 "type": "integer"
@@ -974,17 +1241,29 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "scannedCount": {
+                "description": "Candidates in this response before local filtering, excluding query echoes.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "words": {
                 "description": "Matching upstream rows in original order; empty is a successful result.",
                 "items": {
                   "additionalProperties": {
                     "$ref": "#/$defs/__schema0"
                   },
-                  "description": "One complete upstream word result.",
+                  "description": "One word result with the requested metadata.",
                   "properties": {
                     "defHeadword": {
                       "description": "Optional upstream headword associated with definitions.",
                       "type": "string"
+                    },
+                    "definitionCount": {
+                      "description": "Total definitions before max_definitions shortened this list. Omitted for uncut lists.",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991,
+                      "type": "integer"
                     },
                     "defs": {
                       "description": "Optional raw definitions; tabs and whitespace are preserved.",
@@ -1034,19 +1313,19 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:c7ed18dda94417d62499f89d5b0d20da1546437e5b147e2efba25aef3f404451"
+          "digest": "sha256:a8152a60cea5309d4142c82de171dd6e1d67339356494a2c2e8b860fc6642576"
         },
         {
           "name": "datamuse_get_word_info",
           "title": "Datamuse Get Word Info",
-          "description": "Look up syllables, frequency, optional definitions and pronunciation for supplied English or Spanish words or phrases. Accepts 1–100 inputs and processes the first ten sequentially within one 20-second deadline. Returns indexed outcomes for every input. The query tag marks the supplied form, which can have guessed metadata. spellcor: tags suggest other spellings that can name unrelated words. f:0.000000 can reflect limited corpus coverage. See datamuse_list_reference topic=metadata.",
+          "description": "Look up syllables, frequency, optional definitions and pronunciation for English or Spanish words or phrases. Returns indexed outcomes for 1–100 inputs, processing the first ten sequentially within 20 seconds. The query tag marks the supplied form. Metadata may be guessed and spellcor: suggestions can be unrelated. Hyphenated and accented English spellings often report f:0.000000, and accented ones can undercount syllables. See datamuse_list_reference topic=metadata before comparing spellings.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "include_definitions": {
                 "default": false,
-                "description": "Include upstream definitions; senses may make the response substantially larger.",
+                "description": "Request all available definitions unless max_definitions limits the senses per word.",
                 "type": "boolean"
               },
               "include_ipa": {
@@ -1059,6 +1338,12 @@
                 "description": "Request raw pronunciation tags; ARPAbet stress digits are 0 unstressed, 1 primary, 2 secondary. May be guessed or omitted.",
                 "type": "boolean"
               },
+              "max_definitions": {
+                "description": "Request definitions and keep the first N per word. For all available senses, use datamuse_get_word_info with include_definitions=true and omit this cap.",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
               "vocabulary": {
                 "default": "en",
                 "description": "Vocabulary for the whole lookup batch.",
@@ -1068,9 +1353,8 @@
               "words": {
                 "description": "Words or phrases in caller order; first ten are processed and the rest explicitly unprocessed.",
                 "items": {
-                  "description": "Nonblank target word or phrase, at most 200 characters; surrounding whitespace is trimmed.",
+                  "description": "Nonblank word or phrase up to 200 characters. Requests trim whitespace, normalize to NFC and standardize typographic hyphens, no-break spaces and English apostrophes.",
                   "maxLength": 200,
-                  "minLength": 1,
                   "pattern": "\\S",
                   "type": "string"
                 },
@@ -1174,7 +1458,7 @@
                 "type": "object"
               },
               "outcomes": {
-                "description": "One complete indexed outcome per supplied input; no rows or values are truncated.",
+                "description": "One indexed outcome per input. Only max_definitions shortens a returned list of senses.",
                 "items": {
                   "description": "Indexed outcome for one input.",
                   "oneOf": [
@@ -1192,15 +1476,25 @@
                           "description": "Trimmed caller spelling.",
                           "type": "string"
                         },
+                        "notice": {
+                          "description": "Pattern search guidance when the supplied text contains * or ? or starts with //.",
+                          "type": "string"
+                        },
                         "row": {
                           "additionalProperties": {
                             "$ref": "#/$defs/__schema0"
                           },
-                          "description": "Complete raw query-echo row with upstream spelling preserved.",
+                          "description": "Query-echo row with upstream spelling preserved and any requested definition cap applied.",
                           "properties": {
                             "defHeadword": {
                               "description": "Optional upstream headword associated with definitions.",
                               "type": "string"
+                            },
+                            "definitionCount": {
+                              "description": "Total definitions before max_definitions shortened this list. Omitted for uncut lists.",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991,
+                              "type": "integer"
                             },
                             "defs": {
                               "description": "Optional raw definitions; tabs and whitespace are preserved.",
@@ -1329,7 +1623,7 @@
             "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:b3241ed06842d89154ab112334cc566910c5fba8816426f9aa6a6d22a0445f28"
+          "digest": "sha256:d80111cc5aeb8e8fadc297057fe8d883987b397e07222d3436bd72f240c45d96"
         },
         {
           "name": "datamuse_list_reference",
@@ -1465,7 +1759,7 @@
           "digest": "sha256:9777dc7f1cf468158c157032a0ccebf9b50270f4e8753af9ccaf2fe99890ccf0"
         }
       ],
-      "digest": "sha256:0ac4ebfdbbd79d6a31bd89541125c02272fab4d1c4b14f93a698ea7a62bc92a4"
+      "digest": "sha256:ce4952fab91b289499ccaef517f760001df07cf4eeab329ce5f3d24ae21cb368"
     }
   }
 }

@@ -1,0 +1,532 @@
+{
+  "lockfileVersion": 2,
+  "subjects": {
+    "io.github.dylanpulver/data-apis-mcp": {
+      "kind": "mcp-server",
+      "source": {
+        "client": "manual",
+        "file": "registry.modelcontextprotocol.io"
+      },
+      "transport": {
+        "type": "http",
+        "url": "https://data-apis-mcp.vercel.app/mcp"
+      },
+      "protocol": {
+        "era": "legacy",
+        "version": "2025-11-25"
+      },
+      "serverInfo": {
+        "name": "data-apis-mcp",
+        "version": "0.2.0"
+      },
+      "capabilities": {
+        "tools": {
+          "listChanged": false
+        }
+      },
+      "instructions": "Public-data tools served through RapidAPI. Listing tools needs no key. Each tool call uses the RapidAPI key you send in the X-RapidAPI-Key header (or Authorization: Bearer) and is billed to your RapidAPI account.",
+      "tools": [
+        {
+          "name": "domain_rank",
+          "title": "Domain Rank Checker (Majestic Million)",
+          "description": "Look up the Majestic Million global and TLD rank of up to 10 domains or URLs per call, with referring subnet and IP counts.\n\nCheck domains against the Majestic Million, a daily list of the million domains with the most referring subnets. Rank 1 is highest. This measures link popularity, not website traffic, Ahrefs DR or Moz DA.\n\nSend domains or http(s) URLs. Each is reduced to its registrable domain (`www.bbc.co.uk` becomes `bbc.co.uk`) and checked once. Each row has `found` and the dataset date. Found domains also have the global and TLD rank, the previous ranks, and referring subnets and IPs. Domains not in the list come back with `found: false` and those fields empty. Your domains are not visited and not sent to Majestic.\n\nEach call returns up to 10 rows (set `maxResults` from 1 to 10; the default is 10). The response is `{ \"count\", \"results\", \"source\" }`. Keep the `source` credit when you share results.\n\nData: Adapted from the Majestic Million by Majestic (https://majestic.com/reports/majestic-million) under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/). Keep this credit when you share results.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "domains": {
+                "description": "1 to 10 domains or http(s) URLs, duplicates included. Subdomains and duplicates are looked up once.",
+                "items": {
+                  "maxLength": 2000,
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "minItems": 1,
+                "type": "array"
+              },
+              "maxResults": {
+                "description": "Rows to return, 1 to 10. Default 10.",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["domains"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:b15545cff9ee80818496dcf9c0bd5d9a8d05704d7b89e592bcbeeab948a77d96"
+        },
+        {
+          "name": "pr_check",
+          "title": "Pull Request Fix Checker for GitHub (AI review)",
+          "description": "Send a public GitHub pull request URL. An AI reviewer lists points worth a look: reasons tied to files and named inputs the change may still get wrong. Its fixes/does_not_fix/unsure label alone did not tell good fixes from bad in our 60-PR test.\n\nAn AI reviewer (OpenAI gpt-6.2-sol) reads the pull request's title, the first 8,000 characters of its description, up to three issues in the same repository that the description links (up to 6,000 characters each), the patches GitHub supplies, and selected changed files and tests where space permits; some may be shortened or left out. It answers `fixes`, `does_not_fix` or `unsure`. It says `does_not_fix` when the change does not fix what it claims, breaks another input, has a test that passes for the wrong reason, or claims more than it does. The answer has a short summary, the claim it checked, one to five reasons with file and line where available, a specific input it believes would fail when it found one (not run), and the tests it examined. The row also lists the GitHub CI results available for the head commit (`ciChecksCut` is true when the list may be incomplete); the reviewer does not see them, and nothing runs the tests.\n\nRead-only: it never comments, pushes or writes to the repository. Public repositories only. A pull request that changes more than 300 files, or whose review material does not fit the review's space (roughly 120 KB including instructions; long descriptions and issues are shortened first), is refused with a 422, and so is one with no readable patch. Ten test runs on Apify took about 19 to 35 seconds.\n\nTested on three real public pull requests on December 26th, 2026: dotnet/aspnetcore #67075 (merged; the maintainers' later revert description said it did not fix the bug) came back `does_not_fix`, naming the same gap they gave; python/cpython #164496 (merged) came back `fixes`; grafana/grafana #123476 (merged) came back `does_not_fix`, describing how two concurrent inserts could still get the same ID despite a change meant to prevent such collisions. On December 31st, 2026 we ran it on 60 more real pull requests, picked before any run: 30 later reverted and 30 still in place after 60 days. It said `does_not_fix` on 18 of the 30 reverted ones and also on 18 of the 30 good ones, so the label alone does not tell a bad fix from a good one. The detail holds up better: on 16 of its 18 catches among the reverted ones, the problem it named matched the revert's own reason, fully or in part. Use the answer as a list of points worth a look, never as a merge button.\n\nA 200 answer holds one review: `{ \"count\": 1, \"results\": [ ... ], \"source\" }`. The call waits up to about 140 seconds. If the review is not done by then, or its status could not be read, the answer is 202 (so it can come sooner) with `{ \"status\": \"running\", \"runId\", \"resultUrl\", \"retryAfterSeconds\" }`: call `pr_check_result` with that `runId` every 30 seconds or so while it answers 202; then it gives the review (200) or one of the errors below. The review keeps running in the meantime; it has a 15-minute time limit from its start.\n\nErrors carry `{ \"code\", \"error\" }`: 400 means the request body, its fields or the polling runId were missing or invalid. 422 means the tool refused the input, including pull requests that are too large or have no readable patch. 429 means this endpoint's shared capacity for the last 24 hours is used up; try again later, as earlier runs leave the 24-hour window. 502 means the service could not confirm the review started, finish it or read its result, so a review may still be running; a pull request GitHub does not return (missing, private, or GitHub failed) is also a 502. If a 502 answer has a `runId`, read it with `pr_check_result` instead of starting again. 504 means it took too long. 503 means the service is busy (it aims to run at most two reviews at once) or briefly unavailable. `pr_check_result` with a well-formed but unknown runId is 404.\n\nData: Public pull request data and file contents from GitHub. The answer is an AI review (OpenAI gpt-6.2-sol): check the cited lines and named inputs yourself before you merge.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "pullRequest": {
+                "description": "One public GitHub pull request URL starting with https://, up to 300 characters, like https://github.com/OWNER/REPO/pull/123.",
+                "maxLength": 300,
+                "type": "string"
+              }
+            },
+            "required": ["pullRequest"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:d36d294c272f8f70a8e7e2821b05cc5a359fed82e9001e26ec1abb95cd96356d"
+        },
+        {
+          "name": "pr_check_result",
+          "title": "Pull Request Fix Checker: read a running review",
+          "description": "Read a pull request review that `pr_check` started but did not finish: pass the `runId` from its 202 answer (`status: running`), or from an error that gave one. It answers 202 again while the review runs (wait about 30 seconds and call again), 200 with the review when it is done, 404 for a well-formed but unknown runId, or one of the errors listed on `pr_check`.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "runId": {
+                "description": "The runId from pr_check's 202 answer or error.",
+                "maxLength": 17,
+                "pattern": "^[A-Za-z0-9]{17}$",
+                "type": "string"
+              }
+            },
+            "required": ["runId"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:432971e4635bd05987851c80f1104dbb8e9e2098e90752a41f21bd7e77f0603a"
+        },
+        {
+          "name": "screenshot_page",
+          "title": "Full-Page Screenshot (scrolls first)",
+          "description": "A whole web page as one PNG or JPEG, top to bottom, after scrolling it so lazy pictures and late sections load.\n\nMost screenshot APIs capture the page the moment it loads, so pictures that load on scroll come out blank and pages that scroll inside a box come out one screen tall. This one scrolls the whole page first, waits for pictures and fonts, opens out a scrolling box when the page uses one, hides common cookie banners, then captures it top to bottom.\n\nSend a public `url`; everything else is optional. The answer's one result has `imageUrl` (a link to the picture, valid about 7 days), the final address after redirects, the HTTP status, the page title, the picture's width and height, the page's full height and whether it was cut at `maxHeight`. A typical page takes 5 to 25 seconds. Private and local addresses are refused. Pages behind a login are not supported.\n\nEach call returns one result: `{ \"count\": 1, \"results\": [ ... ], \"source\" }`.\n\nErrors carry `{ \"code\", \"error\" }`: 400 means the input was refused before anything ran, with the reason. 422 means the tool refused the input after starting. 429 means this endpoint's shared capacity for the last 24 hours is used up; try again in a few hours. 502 and 504 mean the page or the service failed or took too long, and 503 means the service is briefly unavailable.\n\nData: Captured live from the page you named. The picture link works for about 7 days.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "delayMs": {
+                "description": "Extra wait after scrolling, 0 to 10000 ms. Default 500.",
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "deviceScaleFactor": {
+                "description": "1 (default) or 2 for a sharp retina picture.",
+                "maximum": 2,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "format": {
+                "description": "png (default) or jpeg.",
+                "maxLength": 4,
+                "pattern": "^(png|jpeg)$",
+                "type": "string"
+              },
+              "hideCookieBanners": {
+                "description": "Hide common cookie and consent pop-ups. Default true.",
+                "type": "boolean"
+              },
+              "hideSelectors": {
+                "description": "Up to 20 CSS selectors to hide, such as a chat bubble.",
+                "items": {
+                  "maxLength": 200,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "maxHeight": {
+                "description": "Longest picture in pixels, 500 to 30000; longer pages are cut here. Default 15000 (15000 at most when deviceScaleFactor is 2).",
+                "maximum": 30000,
+                "minimum": 500,
+                "type": "integer"
+              },
+              "quality": {
+                "description": "JPEG quality, 30 to 100. Default 80.",
+                "maximum": 100,
+                "minimum": 30,
+                "type": "integer"
+              },
+              "timeoutSecs": {
+                "description": "Give up after this many seconds, 10 to 90. Default 60. Very long pages may need more.",
+                "maximum": 90,
+                "minimum": 10,
+                "type": "integer"
+              },
+              "url": {
+                "description": "The public page to capture, such as https://example.com.",
+                "maxLength": 2000,
+                "type": "string"
+              },
+              "viewportHeight": {
+                "description": "Height of one screen while scrolling, 320 to 2160. Default 800.",
+                "maximum": 2160,
+                "minimum": 320,
+                "type": "integer"
+              },
+              "width": {
+                "description": "Browser width in pixels, 320 to 3840. Default 1280.",
+                "maximum": 3840,
+                "minimum": 320,
+                "type": "integer"
+              }
+            },
+            "required": ["url"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:d1f4e5881c1e15ed292c14a5056825f71163bf0549d3d7e866ddbb53783a1b3f"
+        },
+        {
+          "name": "search_contractor_licenses",
+          "title": "US Contractor License Lookup (OR, WA, TX)",
+          "description": "Search public contractor license records in Oregon, Washington and Texas by license number, business name, trade, location or expiration date.\n\nSearch public contractor license records from three state agencies, refreshed daily: Oregon Construction Contractors Board, Washington Labor & Industries and Texas TDLR.\n\nLook up a license number, or search by business name, license type, city, county, ZIP code, status and expiration window. Results include license type and class, status, issue and expiration dates, business name, city, county and ZIP, the source name and link (Washington rows link to the official license lookup), and for Oregon, bond and insurance companies and expiration dates.\n\nWhat it does not include: street addresses, phone numbers, email addresses or separate owner names. A public business name can be a person's name. Texas records carry an expiration date but no status, so they show `unknown` and the default `active` filter leaves them out: use `\"status\": \"all\"` (every status) or `\"unknown\"` (only records without one) for Texas. A future expiration date alone does not confirm a license is active. Washington excludes individual registrations.\n\nEach call returns up to 10 rows (set `maxResults` from 1 to 10; the default is 10). The response is `{ \"count\", \"results\", \"source\" }`. Keep the `source` credit when you share results.\n\nData: Oregon CCB Active Licenses (public domain); Washington L&I Contractor License Data (ODC Public Domain Dedication); Texas TDLR All Licenses (reused under https://www.tdlr.texas.gov/disclaimer.htm). Each record names its source.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "businessName": {
+                "description": "All words must match, in any order, including partial words.",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "city": {
+                "description": "Exact city name, ignoring case.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "county": {
+                "description": "Exact county name, ignoring case. Washington has no county field.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "expiringWithinDays": {
+                "description": "Licenses expiring from today (UTC) through this many days ahead.",
+                "maximum": 3650,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "licenseNumbers": {
+                "description": "Exact license numbers, including prefixes, punctuation and leading zeros.",
+                "items": {
+                  "maxLength": 50,
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "type": "array"
+              },
+              "licenseTypes": {
+                "description": "Match any part of a license type, class or specialty, such as RGC, Residential General Contractor, ROOFING or A/C Contractor.",
+                "items": {
+                  "maxLength": 100,
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "maxResults": {
+                "description": "Rows to return, 1 to 10. Default 10.",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "states": {
+                "description": "OR, WA or TX. Leave out to search all three.",
+                "items": {
+                  "maxLength": 2,
+                  "pattern": "^(OR|WA|TX)$",
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              "status": {
+                "description": "Defaults to active, which leaves out Texas. Use all for every status, or unknown for only records without a reported status (Texas).",
+                "maxLength": 30,
+                "type": "string"
+              },
+              "zip": {
+                "description": "Five digits.",
+                "maxLength": 5,
+                "pattern": "^[0-9]{5}$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:479371c103efc0484ff07fd18c2005521a835a0f91fd538937dc7ce68f905275"
+        },
+        {
+          "name": "search_eu_tenders",
+          "title": "EU Tender Search (TED)",
+          "description": "Search EU public procurement notices from TED by keyword, buyer country, CPV code, notice type and publication date.\n\nSearch public procurement notices published on TED (Tenders Electronic Daily): contract notices, awards and prior information notices from buyers across Europe.\n\nFilter by keywords, buyer country, CPV code or prefix, notice type and publication dates. Each filter must match; within a list, any entry can match. With no filters, it searches the last seven days. Results include the publication number and date, notice type, procedure type, title, buyer name and country, CPV codes, the official TED link, and the estimated value and submission deadline when the notice gives them. Use the TED link to check whether bidding is open and how to apply.\n\nEach call returns up to 10 rows (set `maxResults` from 1 to 10; the default is 10). The response is `{ \"count\", \"results\", \"source\" }`. Keep the `source` credit when you share results.\n\nData: TED, Supplement to the Official Journal of the European Union, © European Union (https://ted.europa.eu/en/legal-notice). Fields selected, dates standardised and text filtered.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "buyerCountries": {
+                "description": "ISO country codes such as DE, FRA or ES.",
+                "items": {
+                  "maxLength": 3,
+                  "pattern": "^[A-Za-z]{2,3}$",
+                  "type": "string"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "cpvCodes": {
+                "description": "CPV prefixes such as 45, or full codes such as 45000000 or 45000000-7. Keep leading zeros.",
+                "items": {
+                  "maxLength": 10,
+                  "pattern": "^[0-9]{1,8}(?:-[0-9])?$",
+                  "type": "string"
+                },
+                "maxItems": 30,
+                "type": "array"
+              },
+              "keywords": {
+                "description": "Words or phrases; TED searches the notice text for any entry. No double quotes or backslashes.",
+                "items": {
+                  "maxLength": 200,
+                  "pattern": "^[^\"\\\\\\u0000-\\u001f]*$",
+                  "type": "string"
+                },
+                "maxItems": 20,
+                "type": "array"
+              },
+              "maxResults": {
+                "description": "Rows to return, 1 to 10. Default 10.",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "noticeTypes": {
+                "description": "Any of: contract notice, award, prior information. Leave out for all types.",
+                "items": {
+                  "maxLength": 40,
+                  "type": "string"
+                },
+                "maxItems": 3,
+                "type": "array"
+              },
+              "publishedFrom": {
+                "description": "First publication date, YYYY-MM-DD. Defaults to six days before the end date.",
+                "format": "date",
+                "type": "string"
+              },
+              "publishedTo": {
+                "description": "Last publication date, YYYY-MM-DD. Defaults to today (UTC).",
+                "format": "date",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0b5374339eacd9c26f865761f648e6eab6f2884f0de3c1d9ed479d32f18071d0"
+        },
+        {
+          "name": "search_sweden_jobs",
+          "title": "Sweden Job Ads (Platsbanken)",
+          "description": "Search Swedish job ads from Arbetsförmedlingen’s Platsbanken by keyword, occupation, municipality, region, remote work and posting date.\n\nSearch live job ads from Platsbanken, the Swedish Public Employment Service's job board. Each row has the ad headline, employer, occupation and occupation group, municipality and region, employment type, working hours, salary type, publication date, application deadline and the official Platsbanken link to read the ad or apply.\n\nNames ignore case and accept a for å or ä and o for ö (Malmo, Goteborg). Ads whose headlines fail a privacy check are skipped, so results can be fewer than on Platsbanken.\n\nEach call returns up to 10 rows (set `maxResults` from 1 to 10; the default is 10). The response is `{ \"count\", \"results\", \"source\" }`. Keep the `source` credit when you share results.\n\nData: Arbetsförmedlingen, Platsbanken via JobSearch, CC0 1.0.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "keywords": {
+                "description": "Words to search for in the whole ad, such as utvecklare java.",
+                "maxLength": 200,
+                "type": "string"
+              },
+              "maxResults": {
+                "description": "Rows to return, 1 to 10. Default 10.",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "municipality": {
+                "description": "Municipality name such as Stockholm, Göteborg or Malmo, or a JobTech concept ID.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "occupation": {
+                "description": "Exact Swedish JobTech occupation label or concept ID.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "occupationGroup": {
+                "description": "Exact Swedish occupation group label or JobTech concept ID.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "publishedWithinDays": {
+                "description": "Only ads published in the last N days.",
+                "maximum": 365,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "region": {
+                "description": "County name such as Stockholms län, a short name such as Skåne, or a JobTech concept ID.",
+                "maxLength": 100,
+                "type": "string"
+              },
+              "remoteOnly": {
+                "description": "Use JobSearch’s remote-work filter. Results can include hybrid jobs; check the ad.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:0f70267a57dde39feb6fe54d0216c25d5216b8acda130b72ba457efc817c3278"
+        },
+        {
+          "name": "trade_balance",
+          "title": "External balance on goods and services (current USD) by country",
+          "description": "Get external balance on goods and services (current USD) by country.\n\nNewest years first. Each row has country, year, value and change from the previous calendar year in the same units. Missing prior years give null change.\n\nEach call returns up to 10 rows (set `maxResults` from 1 to 10; the default is 10). The response is `{ \"count\", \"results\", \"source\" }`. Keep the `source` credit when you share results.\n\nData: Adapted from World Bank, World Development Indicators, External balance on goods and services (current USD) (https://data.worldbank.org/indicator/NE.RSB.GNFS.CD), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Annual differences calculated.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "country": {
+                "description": "Three-letter country code in capitals, such as USA.",
+                "maxLength": 3,
+                "pattern": "^[A-Z]{3}$",
+                "type": "string"
+              },
+              "maxResults": {
+                "description": "Rows to return, 1 to 10. Default 10.",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              }
+            },
+            "required": ["country"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:9040ddc44a947455290be260f80b54929864540d56f8f00504da9a6044de3a28"
+        },
+        {
+          "name": "wikipedia_pageviews",
+          "title": "Wikipedia Pageview Trends",
+          "description": "Daily Wikipedia pageviews for companies, products and topics, with 7-day and 30-day change, peak day and spike flag.\n\nTrack daily Wikipedia pageviews for up to 10 articles per call. Each found article's row has the daily counts, total and daily average, the change over the latest 7 and 30 days against the period before, the peak day and a spike flag. Counts are views Wikimedia classifies as human.\n\nUse exact article titles (`C Sharp (programming language)` for C#) or Wikipedia URLs. Send up to 10 entries, duplicates included; titles, their URLs and redirects to the same article are looked up once. Missing articles come back marked `missing`, with no counts. Pageviews do not measure search volume, unique readers or purchase intent.\n\nEach call returns up to 10 rows (set `maxResults` from 1 to 10; the default is 10). The response is `{ \"count\", \"results\", \"source\" }`. Keep the `source` credit when you share results.\n\nData: Pageview counts from the Wikimedia Analytics API, CC0 1.0.",
+          "inputSchema": {
+            "additionalProperties": false,
+            "properties": {
+              "days": {
+                "description": "Days to report, 1 to 365, ending yesterday (UTC). Default 90.",
+                "maximum": 365,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "maxResults": {
+                "description": "Rows to return, 1 to 10. Default 10.",
+                "maximum": 10,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "project": {
+                "description": "Language project for titles, such as en.wikipedia (default) or de.wikipedia.",
+                "maxLength": 60,
+                "pattern": "^[a-z]{2,}(?:-[a-z0-9]+)*\\.wikipedia$",
+                "type": "string"
+              },
+              "topics": {
+                "description": "1 to 10 public article titles or Wikipedia URLs. URLs select their own language. Leave out personal details.",
+                "items": {
+                  "maxLength": 500,
+                  "type": "string"
+                },
+                "maxItems": 10,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": ["topics"],
+            "type": "object"
+          },
+          "annotations": {
+            "openWorldHint": true,
+            "readOnlyHint": true
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": true,
+            "readOnly": true
+          },
+          "digest": "sha256:3ca8059cf99027f42b9121b21908ecd422f30b2120b5f760c69f2f1723a001e6"
+        }
+      ],
+      "digest": "sha256:8db78a79686f2cc25602c4275011b11b2cb3f68792d3b818d1a977a2e3c3c43f"
+    }
+  }
+}

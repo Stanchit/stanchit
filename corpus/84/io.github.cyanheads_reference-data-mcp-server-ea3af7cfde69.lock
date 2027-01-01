@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "reference-data-mcp-server",
         "title": "reference-data-mcp-server",
-        "version": "0.5.1",
+        "version": "0.6.0",
         "description": "Look up countries, timezones, periodic table elements, physical constants, units, HTTP status codes, MIME types, and Unicode characters via MCP. STDIO or Streamable HTTP."
       },
       "capabilities": {
@@ -40,16 +40,30 @@
           "listChanged": true
         }
       },
-      "instructions": "Pure in-memory reference data server. No external API calls, no auth required. Use ref_geo_lookup/search for country data, ref_timezone_lookup/convert for timezone operations, ref_element_lookup/search for periodic table, ref_constant_lookup for CODATA 2022 physical constants, ref_unit_convert for unit conversion, ref_http_status for HTTP status codes, ref_mime_type for MIME type and file extension lookups, and ref_unicode_lookup to identify the characters in a string (invisible, bidi-control, and combining ones included) or to look up a code point by U+XXXX or decimal.",
+      "instructions": "In-memory reference data. No external API calls or authentication required. Use ref_geo_lookup for one country and ref_geo_search for filtered lists. Resolve a city or country with ref_timezone_lookup before converting a local time to one or more zones with ref_timezone_convert. Use ref_element_lookup and ref_element_search for the periodic table, ref_constant_lookup for CODATA 2022 physical constants, ref_unit_convert for unit conversion, ref_http_status for HTTP status codes, and ref_mime_type for MIME types and file extensions. Use ref_unicode_lookup for character names, U+XXXX or decimal code points, or to inspect text for invisible characters, bidi controls, combining marks and ASCII lookalikes.",
       "tools": [
         {
           "name": "ref_constant_lookup",
           "title": "Physical Constant Lookup",
-          "description": "Look up a fundamental physical constant by name, symbol, or common alias. Returns the CODATA 2022 value, SI unit expression, relative standard uncertainty, and a short description. Recognizes common names and symbols — \"speed of light\", \"c\", \"Avogadro's number\", \"N_A\", \"Planck\", \"h\", \"Boltzmann\", \"k_B\" all resolve correctly. Fuzzy matching returns the closest match plus alternatives.",
+          "description": "Look up any of the 355 CODATA 2022 quantities by name or local slug. Common constants also accept aliases, symbols (\"G\" and \"g\" differ), or a matching name and symbol together (\"Planck constant h\"). Exact hits list related quantities by shared name terms. Partial word starts return a fuzzy match and alternatives, preferring curated entries. Page related entries with limit and offset.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
+              "limit": {
+                "default": 10,
+                "description": "Maximum number of related quantities per page (default 10).",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Zero-based offset into related entries. Pass nextOffset to continue.",
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              },
               "query": {
                 "description": "Constant name, symbol, or common alias (e.g., \"speed of light\", \"c\", \"Avogadro\", \"N_A\", \"Planck constant\", \"h\").",
                 "type": "string"
@@ -66,7 +80,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["codata_id", "dataset_version", "description", "exact", "match_strategy", "name", "related", "symbol", "uncertainty", "uncertainty_relative", "unit", "value"]
+                "required": ["codata_id", "dataset_version", "description", "exact", "match_strategy", "name", "related", "symbol", "total_matches", "uncertainty", "uncertainty_relative", "unit", "value", "value_truncated"]
               },
               {
                 "required": ["error"]
@@ -74,16 +88,16 @@
             ],
             "properties": {
               "codata_id": {
-                "description": "CODATA identifier string, or null if not in CODATA registry.",
-                "type": ["string", "null"]
+                "description": "Local lookup slug, distinct from the NIST quantity name.",
+                "type": "string"
               },
               "dataset_version": {
                 "description": "Data source version (CODATA year).",
                 "type": "string"
               },
               "description": {
-                "description": "Short description of the constant and its significance.",
-                "type": "string"
+                "description": "Short description, or null if unavailable.",
+                "type": ["string", "null"]
               },
               "error": {
                 "additionalProperties": {},
@@ -134,27 +148,33 @@
                 "type": "boolean"
               },
               "match_strategy": {
-                "description": "How this constant was matched: exact_symbol = case-sensitive symbol hit (e.g. \"G\"), exact_name = exact alias/name match, fuzzy = partial or contains match. fuzzy signals the query was imprecise and the result is the closest candidate.",
+                "description": "How this constant was matched: exact_symbol = canonical symbol, exact_name = name, slug, alias, normalized form or name with matching symbol, fuzzy = word prefix. fuzzy signals the query was imprecise and the result is the closest candidate.",
                 "enum": ["exact_symbol", "exact_name", "fuzzy"],
                 "type": "string"
               },
               "name": {
-                "description": "Full CODATA constant name.",
+                "description": "Display name for the CODATA quantity.",
                 "type": "string"
               },
+              "nextOffset": {
+                "description": "Pass as offset for the next related page. Omitted when no more remain.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
               "related": {
-                "description": "Related constants that also matched the query.",
+                "description": "Page of related constants or alternative fuzzy matches, excluding the primary.",
                 "items": {
                   "additionalProperties": false,
-                  "description": "A related constant that also matched the query.",
+                  "description": "A related constant or alternative fuzzy match.",
                   "properties": {
                     "name": {
                       "description": "Related constant name.",
                       "type": "string"
                     },
                     "symbol": {
-                      "description": "Related constant symbol.",
-                      "type": "string"
+                      "description": "Related constant symbol, or null if unavailable.",
+                      "type": ["string", "null"]
                     }
                   },
                   "required": ["name", "symbol"],
@@ -163,24 +183,34 @@
                 "type": "array"
               },
               "symbol": {
-                "description": "Standard mathematical symbol.",
-                "type": "string"
+                "description": "Standard mathematical symbol, or null if unavailable.",
+                "type": ["string", "null"]
+              },
+              "total_matches": {
+                "description": "Total related entries before paging, excluding the primary.",
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
               },
               "uncertainty": {
-                "description": "Absolute standard uncertainty in SI units. Null for exactly-defined constants.",
+                "description": "Absolute standard uncertainty in the accompanying unit. Null for exactly-defined constants.",
                 "type": ["number", "null"]
               },
               "uncertainty_relative": {
-                "description": "Relative standard uncertainty or \"exact (defined)\" for exact values.",
+                "description": "Relative standard uncertainty or an exactness note for defined quantities.",
                 "type": ["string", "null"]
               },
               "unit": {
-                "description": "SI unit expression (e.g., \"m s⁻¹\", \"J K⁻¹\", \"dimensionless\").",
+                "description": "Source unit expression (e.g., \"m s⁻¹\", \"J K⁻¹\", \"dimensionless\").",
                 "type": "string"
               },
               "value": {
-                "description": "Numeric value in SI units.",
+                "description": "Numeric value in the accompanying unit.",
                 "type": "number"
+              },
+              "value_truncated": {
+                "description": "True when the value stops at the published ellipsis. Exactness refers to the physical quantity, independently of decimal precision.",
+                "type": "boolean"
               }
             },
             "type": "object"
@@ -195,12 +225,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:e4ccfe0401270c3bb42ff69d4132b6d9ee1968ac799dd66b23c28b454f5f1fce"
+          "digest": "sha256:6ba76146913cf3a4fc33f332726a8d3762c9ba256663ebba3efee86a4de8188b"
         },
         {
           "name": "ref_element_lookup",
           "title": "Element Lookup",
-          "description": "Look up a periodic table element by name, chemical symbol, or atomic number. Returns the full data record: atomic number, symbol, name, atomic mass (in unified atomic mass units), electron configuration, group, period, block, category (e.g., \"noble gas\", \"transition metal\"), Pauling electronegativity, density (g/cm³), melting and boiling points in kelvin, and discovery year. Properties unavailable for synthetic or insufficiently studied elements are returned as null.",
+          "description": "Look up a periodic table element by name, chemical symbol or atomic number. Includes atomic mass, electron configuration, group, period, block, category, oxidation states, ionization energy, electron affinity, van der Waals radius, Pauling electronegativity, density, melting and boiling points, phase and discovery data. Unknown properties are null.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -227,7 +257,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["appearance", "atomic_mass", "atomic_mass_estimated", "block", "boiling_point_k", "category", "dataset_version", "density_g_per_cm3", "discovery_scientists", "discovery_year", "electron_configuration", "electronegativity_pauling", "group", "melting_point_k", "name", "natural", "number", "period", "phase_at_stp", "radioactive", "symbol"]
+                "required": ["appearance", "atomic_mass", "atomic_mass_estimated", "atomic_radius_pm", "block", "boiling_point_k", "category", "dataset_version", "density_g_per_cm3", "discovery_scientists", "discovery_year", "electron_affinity_ev", "electron_configuration", "electronegativity_pauling", "group", "ionization_energy_ev", "melting_point_k", "name", "natural", "number", "oxidation_states", "period", "phase_at_stp", "radioactive", "symbol"]
               },
               {
                 "required": ["error"]
@@ -235,39 +265,43 @@
             ],
             "properties": {
               "appearance": {
-                "description": "Physical appearance description. Null for synthetic elements not macroscopically observed.",
+                "description": "Physical appearance, or null if unknown.",
                 "type": ["string", "null"]
               },
               "atomic_mass": {
-                "description": "Standard atomic mass in unified atomic mass units (u). Null for unstable elements with no standard mass.",
+                "description": "Atomic mass in u from CIAAW 2024 (abridged for intervals) or PubChem where no standard weight exists.",
                 "type": ["number", "null"]
               },
               "atomic_mass_estimated": {
-                "description": "True when the atomic mass is estimated or based on the most stable isotope rather than a natural abundance average.",
+                "description": "True for a PubChem estimate without a CIAAW standard atomic weight.",
                 "type": "boolean"
               },
+              "atomic_radius_pm": {
+                "description": "van der Waals radius in picometers, or null if unknown.",
+                "type": ["number", "null"]
+              },
               "block": {
-                "description": "Electron block: s, p, d, or f.",
+                "description": "Electron block (s, p, d or f).",
                 "type": "string"
               },
               "boiling_point_k": {
-                "description": "Boiling point in kelvin at standard pressure. Null for unstable or synthetic elements.",
+                "description": "Boiling point in kelvin at standard pressure, or null if unknown.",
                 "type": ["number", "null"]
               },
               "category": {
-                "description": "Element category (e.g., \"transition metal\", \"noble gas\", \"lanthanide\").",
+                "description": "Stored category, such as transition metal or noble gas.",
                 "type": "string"
               },
               "dataset_version": {
-                "description": "Data source version identifier.",
+                "description": "CIAAW edition and PubChem snapshot date.",
                 "type": "string"
               },
               "density_g_per_cm3": {
-                "description": "Density in grams per cubic centimeter at STP. Null for synthetic or poorly studied elements.",
+                "description": "Density in grams per cubic centimeter at STP, or null if unknown.",
                 "type": ["number", "null"]
               },
               "discovery_scientists": {
-                "description": "Scientist(s) credited with discovery. Null for elements known since antiquity.",
+                "description": "Discovery credits, Ancient for elements known since antiquity, or null if unknown.",
                 "type": ["string", "null"]
               },
               "discovery_year": {
@@ -281,14 +315,18 @@
                     "type": "null"
                   }
                 ],
-                "description": "Year of discovery. Null for elements known since antiquity."
+                "description": "Year of discovery, or null for elements known since antiquity."
+              },
+              "electron_affinity_ev": {
+                "description": "Electron affinity in electronvolts, or null if unknown.",
+                "type": ["number", "null"]
               },
               "electron_configuration": {
-                "description": "Electron configuration using noble gas shorthand (e.g., \"[Ar]4s2 3d6\"; predicted/calculated noted for Z≥109).",
+                "description": "Electron configuration using noble gas shorthand. Predictions are labeled.",
                 "type": "string"
               },
               "electronegativity_pauling": {
-                "description": "Pauling electronegativity scale value. Null for noble gases and heavy synthetic elements.",
+                "description": "Pauling electronegativity, or null if unknown.",
                 "type": ["number", "null"]
               },
               "error": {
@@ -346,14 +384,18 @@
                     "type": "null"
                   }
                 ],
-                "description": "Periodic table group number (1–18). Null for lanthanides and actinides."
+                "description": "Periodic table group (1–18). Null for lanthanides and actinides except Lu and Lr."
+              },
+              "ionization_energy_ev": {
+                "description": "First ionization energy in electronvolts, or null if unknown.",
+                "type": ["number", "null"]
               },
               "melting_point_k": {
-                "description": "Melting point in kelvin (helium melts at 0.95 K under elevated pressure). Null for unstable or synthetic elements.",
+                "description": "Melting point in kelvin, or null if unknown. Helium melts at 0.95 K under elevated pressure.",
                 "type": ["number", "null"]
               },
               "name": {
-                "description": "IUPAC element name.",
+                "description": "English element name.",
                 "type": "string"
               },
               "natural": {
@@ -361,27 +403,42 @@
                 "type": "boolean"
               },
               "number": {
-                "description": "Atomic number (proton count).",
+                "description": "Atomic number.",
                 "maximum": 9007199254740991,
                 "minimum": -9007199254740991,
                 "type": "integer"
               },
+              "oxidation_states": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "description": "State as written by PubChem, including any sign.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Oxidation states in PubChem order, or null if absent. Order does not imply prevalence."
+              },
               "period": {
-                "description": "Periodic table period number (1–7).",
+                "description": "Periodic table period (1–7).",
                 "maximum": 9007199254740991,
                 "minimum": -9007199254740991,
                 "type": "integer"
               },
               "phase_at_stp": {
-                "description": "Phase at standard temperature and pressure: Solid, Liquid, Gas, or predicted phase (e.g., \"Expected to be a Solid\", \"Expected to be a Gas\") for superheavy elements.",
+                "description": "Phase at standard temperature and pressure, with predicted phases labeled.",
                 "type": "string"
               },
               "radioactive": {
-                "description": "True if all isotopes are radioactive (no stable isotopes).",
+                "description": "True if all isotopes are radioactive.",
                 "type": "boolean"
               },
               "symbol": {
-                "description": "Chemical symbol (e.g., \"Fe\").",
+                "description": "Chemical symbol.",
                 "type": "string"
               }
             },
@@ -397,55 +454,109 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:628937c1da10ac6e15f4e37cdb285ae86c09353a9691d8e9620d94f9f3abf828"
+          "digest": "sha256:8efcc60badcdcef6c514c28c6b7736d63bf9d9e34e2dd4fa0fb03ef7abdd01a9"
         },
         {
           "name": "ref_element_search",
           "title": "Element Search",
-          "description": "Filter periodic table elements by category, group, period, atomic number range, or atomic mass range. At least one filter is required. Returns matching elements as a summary list. Use ref_element_lookup for the full record on a specific element. Valid categories: alkali metal, alkaline earth metal, transition metal, post-transition metal, metalloid, reactive nonmetal, noble gas, lanthanide, actinide, or halogen (group 17).",
+          "description": "Filter elements by category, group, period, atomic number, mass, melting or boiling point, density and Pauling electronegativity. Supply at least one filter. Ranges accept either or both inclusive bounds. Empty ranges are ignored. Unknown values are excluded only for filtered properties. Use ref_element_lookup for full records.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "atomic_mass_range": {
-                "description": "Inclusive range of atomic mass in unified atomic mass units.",
+                "description": "Atomic mass range in u.",
                 "properties": {
                   "max": {
-                    "description": "Maximum value (inclusive).",
+                    "description": "Inclusive upper bound.",
                     "type": "number"
                   },
                   "min": {
-                    "description": "Minimum value (inclusive).",
+                    "description": "Inclusive lower bound.",
                     "type": "number"
                   }
                 },
-                "required": ["max", "min"],
                 "type": "object"
               },
               "atomic_number_range": {
-                "description": "Inclusive range of atomic numbers to include.",
+                "description": "Atomic number range.",
                 "properties": {
                   "max": {
-                    "description": "Maximum value (inclusive).",
+                    "description": "Inclusive upper bound.",
                     "type": "number"
                   },
                   "min": {
-                    "description": "Minimum value (inclusive).",
+                    "description": "Inclusive lower bound.",
                     "type": "number"
                   }
                 },
-                "required": ["max", "min"],
+                "type": "object"
+              },
+              "boiling_point_k_range": {
+                "description": "Boiling point range in kelvin.",
+                "properties": {
+                  "max": {
+                    "description": "Inclusive upper bound.",
+                    "type": "number"
+                  },
+                  "min": {
+                    "description": "Inclusive lower bound.",
+                    "type": "number"
+                  }
+                },
                 "type": "object"
               },
               "category": {
-                "description": "Element category (singular, plural, or partial match): alkali metal, alkaline earth metal, transition metal, post-transition metal, metalloid, reactive nonmetal, noble gas, lanthanide, actinide, or halogen (group 17).",
+                "description": "Category (singular, plural or word-start partial match): alkali metal, alkaline earth metal, transition metal, post-transition metal, metalloid, reactive nonmetal, noble gas, lanthanide, actinide, metal, nonmetal, rare earth, rare earth metal, or halogen (group 17). Rare earths include Sc, Y and the lanthanides.",
                 "type": "string"
               },
+              "density_range": {
+                "description": "Density range in g/cm³.",
+                "properties": {
+                  "max": {
+                    "description": "Inclusive upper bound.",
+                    "type": "number"
+                  },
+                  "min": {
+                    "description": "Inclusive lower bound.",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
+              "electronegativity_range": {
+                "description": "Pauling electronegativity range.",
+                "properties": {
+                  "max": {
+                    "description": "Inclusive upper bound.",
+                    "type": "number"
+                  },
+                  "min": {
+                    "description": "Inclusive lower bound.",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              },
               "group": {
-                "description": "Periodic table group number (1–18). Lanthanides and actinides have no group.",
+                "description": "Periodic table group (1–18). Lu and Lr are in group 3. Other lanthanides and actinides have no group.",
                 "maximum": 18,
                 "minimum": 1,
                 "type": "integer"
+              },
+              "melting_point_k_range": {
+                "description": "Melting point range in kelvin.",
+                "properties": {
+                  "max": {
+                    "description": "Inclusive upper bound.",
+                    "type": "number"
+                  },
+                  "min": {
+                    "description": "Inclusive lower bound.",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
               },
               "period": {
                 "description": "Periodic table period (1–7).",
@@ -477,50 +588,108 @@
                 "properties": {
                   "atomic_mass_range": {
                     "additionalProperties": false,
-                    "description": "Atomic mass range applied.",
+                    "description": "Atomic mass range in u.",
                     "properties": {
                       "max": {
-                        "description": "Maximum value (inclusive).",
+                        "description": "Inclusive upper bound.",
                         "type": "number"
                       },
                       "min": {
-                        "description": "Minimum value (inclusive).",
+                        "description": "Inclusive lower bound.",
                         "type": "number"
                       }
                     },
-                    "required": ["max", "min"],
                     "type": "object"
                   },
                   "atomic_number_range": {
                     "additionalProperties": false,
-                    "description": "Atomic number range applied.",
+                    "description": "Atomic number range.",
                     "properties": {
                       "max": {
-                        "description": "Maximum value (inclusive).",
+                        "description": "Inclusive upper bound.",
                         "type": "number"
                       },
                       "min": {
-                        "description": "Minimum value (inclusive).",
+                        "description": "Inclusive lower bound.",
                         "type": "number"
                       }
                     },
-                    "required": ["max", "min"],
+                    "type": "object"
+                  },
+                  "boiling_point_k_range": {
+                    "additionalProperties": false,
+                    "description": "Boiling point range in kelvin.",
+                    "properties": {
+                      "max": {
+                        "description": "Inclusive upper bound.",
+                        "type": "number"
+                      },
+                      "min": {
+                        "description": "Inclusive lower bound.",
+                        "type": "number"
+                      }
+                    },
                     "type": "object"
                   },
                   "category": {
-                    "description": "Category filter applied.",
+                    "description": "Category (singular, plural or word-start partial match): alkali metal, alkaline earth metal, transition metal, post-transition metal, metalloid, reactive nonmetal, noble gas, lanthanide, actinide, metal, nonmetal, rare earth, rare earth metal, or halogen (group 17). Rare earths include Sc, Y and the lanthanides.",
                     "type": "string"
                   },
+                  "density_range": {
+                    "additionalProperties": false,
+                    "description": "Density range in g/cm³.",
+                    "properties": {
+                      "max": {
+                        "description": "Inclusive upper bound.",
+                        "type": "number"
+                      },
+                      "min": {
+                        "description": "Inclusive lower bound.",
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "electronegativity_range": {
+                    "additionalProperties": false,
+                    "description": "Pauling electronegativity range.",
+                    "properties": {
+                      "max": {
+                        "description": "Inclusive upper bound.",
+                        "type": "number"
+                      },
+                      "min": {
+                        "description": "Inclusive lower bound.",
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
                   "group": {
-                    "description": "Group filter applied.",
-                    "maximum": 9007199254740991,
-                    "minimum": -9007199254740991,
+                    "description": "Periodic table group (1–18). Lu and Lr are in group 3. Other lanthanides and actinides have no group.",
+                    "maximum": 18,
+                    "minimum": 1,
                     "type": "integer"
                   },
+                  "melting_point_k_range": {
+                    "additionalProperties": false,
+                    "description": "Melting point range in kelvin.",
+                    "properties": {
+                      "max": {
+                        "description": "Inclusive upper bound.",
+                        "type": "number"
+                      },
+                      "min": {
+                        "description": "Inclusive lower bound.",
+                        "type": "number"
+                      }
+                    },
+                    "type": "object"
+                  },
                   "period": {
-                    "description": "Period filter applied.",
-                    "maximum": 9007199254740991,
-                    "minimum": -9007199254740991,
+                    "description": "Periodic table period (1–7).",
+                    "maximum": 7,
+                    "minimum": 1,
                     "type": "integer"
                   }
                 },
@@ -571,29 +740,45 @@
                 "type": "object"
               },
               "notice": {
-                "description": "Recovery hint when no elements matched — echoes active filters and suggests how to broaden.",
+                "description": "Missing property counts before numeric filtering and guidance for empty results.",
                 "type": "string"
               },
               "results": {
-                "description": "Matching element summaries.",
+                "description": "All matching elements in atomic number order.",
                 "items": {
                   "additionalProperties": false,
                   "description": "Summary for a matching element.",
                   "properties": {
                     "atomic_mass": {
-                      "description": "Atomic mass in unified atomic mass units. Null for unstable elements.",
+                      "description": "Atomic mass in u from CIAAW 2024 (abridged for intervals) or PubChem where no standard weight exists.",
                       "type": ["number", "null"]
                     },
                     "atomic_mass_estimated": {
-                      "description": "True when the atomic mass is estimated.",
+                      "description": "True for a PubChem estimate without a CIAAW standard atomic weight.",
                       "type": "boolean"
                     },
+                    "boiling_point_k": {
+                      "description": "Boiling point in kelvin at standard pressure, or null if unknown.",
+                      "type": ["number", "null"]
+                    },
                     "category": {
-                      "description": "Element category.",
+                      "description": "Stored category, such as transition metal or noble gas.",
                       "type": "string"
                     },
+                    "density_g_per_cm3": {
+                      "description": "Density in grams per cubic centimeter at STP, or null if unknown.",
+                      "type": ["number", "null"]
+                    },
+                    "electronegativity_pauling": {
+                      "description": "Pauling electronegativity, or null if unknown.",
+                      "type": ["number", "null"]
+                    },
+                    "melting_point_k": {
+                      "description": "Melting point in kelvin, or null if unknown. Helium melts at 0.95 K under elevated pressure.",
+                      "type": ["number", "null"]
+                    },
                     "name": {
-                      "description": "IUPAC element name.",
+                      "description": "English element name.",
                       "type": "string"
                     },
                     "number": {
@@ -607,7 +792,7 @@
                       "type": "string"
                     }
                   },
-                  "required": ["atomic_mass", "atomic_mass_estimated", "category", "name", "number", "symbol"],
+                  "required": ["atomic_mass", "atomic_mass_estimated", "boiling_point_k", "category", "density_g_per_cm3", "electronegativity_pauling", "melting_point_k", "name", "number", "symbol"],
                   "type": "object"
                 },
                 "type": "array"
@@ -631,24 +816,24 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:90492f18b965c3e1d545f6d9a3fba1a669ed7597c28dfc4b6e37bb0edde36f41"
+          "digest": "sha256:61bbd00e48d8d5c5ad7ceec0df53972d9404162151b84995d8c2193f0d3b783f"
         },
         {
           "name": "ref_geo_lookup",
           "title": "Country Lookup",
-          "description": "Look up a country by name, common English alias (e.g., \"UK\", \"USA\", \"UAE\", \"Turkey\", \"Holland\"), ISO alpha-2 code (2 letters), or ISO alpha-3 code (3 letters). Returns the full record: capital, region, subregion, official languages, currencies, calling codes, TLD, flag emoji, and IANA timezone IDs. Name matching folds diacritics (\"Turkiye\", \"Viet Nam\", \"Cote d'Ivoire\"), ignores a leading \"The \", and falls back to fuzzy matching only when a single country matches (ambiguous fuzzy queries like \"Korea\" or \"Congo\" fail with candidate codes).",
+          "description": "Look up a country by ISO code, name, or exact alias (including UN M49 names). Returns geography, capital, languages, currencies with minor units, calling codes, TLD, flag and timezone IDs. Names ignore accents, punctuation variants and leading \"The\". Partial names must identify one country. Ambiguous queries such as \"Congo\" return candidate codes.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "by": {
                 "default": "auto",
-                "description": "Lookup strategy: auto tries strict alpha2, strict alpha3, then name/alias/fuzzy in order; alpha2 and alpha3 accept ISO 3166-1 codes only.",
+                "description": "Auto tries ISO alpha-2, alpha-3 or three-digit numeric codes before names. The alpha2 and alpha3 modes require the respective letter codes.",
                 "enum": ["auto", "name", "alpha2", "alpha3"],
                 "type": "string"
               },
               "query": {
-                "description": "Country name or common alias (e.g., \"Germany\", \"UK\"), ISO alpha-2 code (e.g., \"DE\"), or ISO alpha-3 code (e.g., \"DEU\").",
+                "description": "Country name or alias (e.g., \"Germany\", \"UK\"), ISO alpha-2 (\"DE\"), alpha-3 (\"DEU\"), or three-digit numeric code (\"276\", \"031\").",
                 "type": "string"
               }
             },
@@ -663,7 +848,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["alpha2", "alpha3", "calling_codes", "capital", "currencies", "dataset_version", "flag", "languages", "name", "native_name", "region", "subregion", "timezones", "tld"]
+                "required": ["alpha2", "alpha3", "area_km2", "borders", "calling_codes", "capital", "currencies", "dataset_version", "flag", "languages", "name", "native_name", "numeric_code", "region", "subregion", "timezones", "tld"]
               },
               {
                 "required": ["error"]
@@ -677,6 +862,32 @@
               "alpha3": {
                 "description": "ISO 3166-1 alpha-3 code (3 letters).",
                 "type": "string"
+              },
+              "area_km2": {
+                "anyOf": [
+                  {
+                    "exclusiveMinimum": 0,
+                    "type": "number"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Area in square kilometers, or null when unknown."
+              },
+              "borders": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Sorted neighboring alpha-2 codes. An empty list means no listed neighbor. Null means no source record."
               },
               "calling_codes": {
                 "description": "International dialing codes with leading + (e.g., \"+1\", \"+44\").",
@@ -699,8 +910,19 @@
                       "description": "ISO 4217 currency code (e.g., \"USD\").",
                       "type": "string"
                     },
+                    "minor_units": {
+                      "description": "Decimal places in the minor unit.",
+                      "maximum": 9007199254740991,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
                     "name": {
                       "description": "Full currency name.",
+                      "type": "string"
+                    },
+                    "numeric_code": {
+                      "description": "Three-digit ISO 4217 code, including leading zeros.",
+                      "pattern": "^\\d{3}$",
                       "type": "string"
                     },
                     "symbol": {
@@ -708,13 +930,13 @@
                       "type": ["string", "null"]
                     }
                   },
-                  "required": ["code", "name", "symbol"],
+                  "required": ["code", "minor_units", "name", "numeric_code", "symbol"],
                   "type": "object"
                 },
                 "type": "array"
               },
               "dataset_version": {
-                "description": "Bundled country dataset version (countries-list).",
+                "description": "Country and timezone data versions and source snapshot dates.",
                 "type": "string"
               },
               "error": {
@@ -797,6 +1019,18 @@
                 "description": "Present only when the country was resolved via single-match fuzzy name matching (starts-with or contains), not an exact code, name, diacritic-folded name, leading-\"The \" form, or alias hit. Echoes the query and the resolved country so the caller can normalize follow-up lookups.",
                 "type": "string"
               },
+              "numeric_code": {
+                "anyOf": [
+                  {
+                    "pattern": "^\\d{3}$",
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Three-digit ISO 3166-1 numeric code or null when unassigned."
+              },
               "region": {
                 "description": "Continent-level region (Africa, Americas, Asia, Europe, Oceania, Antarctic).",
                 "type": "string"
@@ -829,12 +1063,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:5ad10198a26822c82cbd24bc9cefd330058dd659a9e5248b8fa70ea2d6d01f15"
+          "digest": "sha256:e335c05f5a4448149f2ed396f6ca4729a57861c62f5ba8e57351f30d698e99c0"
         },
         {
           "name": "ref_geo_search",
           "title": "Country Search",
-          "description": "Search and filter countries by region, subregion, language, currency, or free-text keyword. At least one filter is required. Returns matching country summaries ordered by ISO alpha-2 code. Use ref_geo_lookup to get the full record for a specific result.",
+          "description": "Search by region, subregion, language, currency or keyword. At least one filter is required. Results are ordered by ISO alpha-2 code. Request full detail for complete country records, or use ref_geo_lookup for one country.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -843,8 +1077,14 @@
                 "description": "ISO 4217 currency code (e.g., \"EUR\", \"XOF\") or whole-word currency name (e.g., \"franc\", \"Pound Sterling\", \"United States Dollar\", \"UAE Dirham\", \"renminbi\").",
                 "type": "string"
               },
+              "detail": {
+                "default": "summary",
+                "description": "Summary returns compact rows. Full adds every country field, including borders, area, currencies and timezone IDs.",
+                "enum": ["summary", "full"],
+                "type": "string"
+              },
               "keyword": {
-                "description": "Matches against country name, native name, capital city, and subregion.",
+                "description": "Matches substrings of country names, native names, capitals and subregions, or a complete alias. Ignores accents and punctuation variants.",
                 "type": "string"
               },
               "language": {
@@ -932,7 +1172,7 @@
                 "type": "object"
               },
               "dataset_version": {
-                "description": "Bundled country dataset version (countries-list).",
+                "description": "Country and timezone data versions and source snapshot dates.",
                 "type": "string"
               },
               "error": {
@@ -990,42 +1230,202 @@
                 "type": "string"
               },
               "results": {
-                "description": "Matching country summaries ordered by ISO alpha-2 code, up to limit.",
+                "description": "Matching countries ordered by ISO alpha-2 code, up to limit.",
                 "items": {
-                  "additionalProperties": false,
-                  "description": "Summary for a matching country.",
-                  "properties": {
-                    "alpha2": {
-                      "description": "ISO alpha-2 code.",
-                      "type": "string"
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "description": "Full country record with matched currency.",
+                      "properties": {
+                        "alpha2": {
+                          "description": "ISO 3166-1 alpha-2 code (2 letters).",
+                          "type": "string"
+                        },
+                        "alpha3": {
+                          "description": "ISO 3166-1 alpha-3 code (3 letters).",
+                          "type": "string"
+                        },
+                        "area_km2": {
+                          "anyOf": [
+                            {
+                              "exclusiveMinimum": 0,
+                              "type": "number"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Area in square kilometers, or null when unknown."
+                        },
+                        "borders": {
+                          "anyOf": [
+                            {
+                              "items": {
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Sorted neighboring alpha-2 codes. An empty list means no listed neighbor. Null means no source record."
+                        },
+                        "calling_codes": {
+                          "description": "International dialing codes with leading + (e.g., \"+1\", \"+44\").",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "capital": {
+                          "description": "Capital city name, or null if not applicable (e.g., Antarctica).",
+                          "type": ["string", "null"]
+                        },
+                        "currencies": {
+                          "description": "Currencies used in the country.",
+                          "items": {
+                            "additionalProperties": false,
+                            "description": "Currency used in the country.",
+                            "properties": {
+                              "code": {
+                                "description": "ISO 4217 currency code (e.g., \"USD\").",
+                                "type": "string"
+                              },
+                              "minor_units": {
+                                "description": "Decimal places in the minor unit.",
+                                "maximum": 9007199254740991,
+                                "minimum": 0,
+                                "type": "integer"
+                              },
+                              "name": {
+                                "description": "Full currency name.",
+                                "type": "string"
+                              },
+                              "numeric_code": {
+                                "description": "Three-digit ISO 4217 code, including leading zeros.",
+                                "pattern": "^\\d{3}$",
+                                "type": "string"
+                              },
+                              "symbol": {
+                                "description": "Currency symbol (e.g., \"$\"), or null if unknown.",
+                                "type": ["string", "null"]
+                              }
+                            },
+                            "required": ["code", "minor_units", "name", "numeric_code", "symbol"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "currency_code": {
+                          "description": "Primary currency ISO 4217 code, or the matched currency code when filtering by currency.",
+                          "type": ["string", "null"]
+                        },
+                        "flag": {
+                          "description": "Flag emoji (e.g., 🇩🇪).",
+                          "type": "string"
+                        },
+                        "languages": {
+                          "description": "Official or widely spoken languages in the country.",
+                          "items": {
+                            "additionalProperties": false,
+                            "description": "Language spoken in the country.",
+                            "properties": {
+                              "code": {
+                                "description": "ISO 639-1 language code (e.g., \"en\").",
+                                "type": "string"
+                              },
+                              "name": {
+                                "description": "English name of the language.",
+                                "type": "string"
+                              }
+                            },
+                            "required": ["code", "name"],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "name": {
+                          "description": "Official English country name.",
+                          "type": "string"
+                        },
+                        "native_name": {
+                          "description": "Country name in the primary native language.",
+                          "type": "string"
+                        },
+                        "numeric_code": {
+                          "anyOf": [
+                            {
+                              "pattern": "^\\d{3}$",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Three-digit ISO 3166-1 numeric code or null when unassigned."
+                        },
+                        "region": {
+                          "description": "Continent-level region (Africa, Americas, Asia, Europe, Oceania, Antarctic).",
+                          "type": "string"
+                        },
+                        "subregion": {
+                          "description": "Subregion within the continent (e.g., \"Western Europe\"), or null if unavailable.",
+                          "type": ["string", "null"]
+                        },
+                        "timezones": {
+                          "description": "IANA timezone IDs observed in this country (e.g., \"America/New_York\").",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
+                        },
+                        "tld": {
+                          "description": "Country-code top-level domain (e.g., \".de\"), or null if not applicable.",
+                          "type": ["string", "null"]
+                        }
+                      },
+                      "required": ["alpha2", "alpha3", "area_km2", "borders", "calling_codes", "capital", "currencies", "currency_code", "flag", "languages", "name", "native_name", "numeric_code", "region", "subregion", "timezones", "tld"],
+                      "type": "object"
                     },
-                    "alpha3": {
-                      "description": "ISO alpha-3 code.",
-                      "type": "string"
-                    },
-                    "capital": {
-                      "description": "Capital city, or null if not applicable.",
-                      "type": ["string", "null"]
-                    },
-                    "currency_code": {
-                      "description": "Primary currency ISO 4217 code, or the matched currency code when filtering by currency.",
-                      "type": ["string", "null"]
-                    },
-                    "flag": {
-                      "description": "Flag emoji.",
-                      "type": "string"
-                    },
-                    "name": {
-                      "description": "English country name.",
-                      "type": "string"
-                    },
-                    "region": {
-                      "description": "Continent-level region.",
-                      "type": "string"
+                    {
+                      "additionalProperties": false,
+                      "description": "Country summary with matched currency.",
+                      "properties": {
+                        "alpha2": {
+                          "description": "ISO alpha-2 code.",
+                          "type": "string"
+                        },
+                        "alpha3": {
+                          "description": "ISO alpha-3 code.",
+                          "type": "string"
+                        },
+                        "capital": {
+                          "description": "Capital city, or null if not applicable.",
+                          "type": ["string", "null"]
+                        },
+                        "currency_code": {
+                          "description": "Primary currency ISO 4217 code, or the matched currency code when filtering by currency.",
+                          "type": ["string", "null"]
+                        },
+                        "flag": {
+                          "description": "Flag emoji.",
+                          "type": "string"
+                        },
+                        "name": {
+                          "description": "English country name.",
+                          "type": "string"
+                        },
+                        "region": {
+                          "description": "Continent-level region.",
+                          "type": "string"
+                        }
+                      },
+                      "required": ["alpha2", "alpha3", "capital", "currency_code", "flag", "name", "region"],
+                      "type": "object"
                     }
-                  },
-                  "required": ["alpha2", "alpha3", "capital", "currency_code", "flag", "name", "region"],
-                  "type": "object"
+                  ],
+                  "description": "A matching country with its primary or matched currency code."
                 },
                 "type": "array"
               },
@@ -1052,12 +1452,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:bb5d0846c4900332927da5ba053ac1d02378f8950b08679d35e377a4ec571b66"
+          "digest": "sha256:4176f2505bf04deff61f7dbfe568159ff46f8e88d0b2c533ba9959c0a66ec580"
         },
         {
           "name": "ref_http_status",
           "title": "HTTP Status Code Lookup",
-          "description": "Look up an HTTP status code by number or keyword. Returns the reason phrase, description, category (1xx Informational, 2xx Success, 3xx Redirection, 4xx Client Error, 5xx Server Error), IANA registry status (assigned or unused), whether the code is cacheable by default, and the defining RFC with section reference. For keyword queries, returns the closest match plus alternatives.",
+          "description": "Look up an HTTP status by number, status line, former name or keyword. Returns the reason phrase, description, category (1xx Informational, 2xx Success, 3xx Redirection, 4xx Client Error, 5xx Server Error), IANA status, default cacheability and defining RFC or draft. A pasted phrase must match the code. Keyword results rank exact phrases and aliases first, then phrase, description and category matches, with ties in code order and other matches in alternatives.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -1182,12 +1582,12 @@
                 "type": "string"
               },
               "registry_status": {
-                "description": "IANA registry status: \"assigned\" for defined status codes or \"unused\" for reserved unused codes (306, 418).",
-                "enum": ["assigned", "unused"],
+                "description": "IANA registration status. Codes 306 and 418 are unused. Temporary registrations include the expiry in the description.",
+                "enum": ["assigned", "unused", "temporary", "obsoleted"],
                 "type": "string"
               },
               "rfc": {
-                "description": "Defining RFC (e.g., \"RFC 9110\").",
+                "description": "Defining RFC or Internet-Draft identifier.",
                 "type": "string"
               },
               "rfc_section": {
@@ -1207,12 +1607,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:943d9d03654c180cbb0e6d984d9f8ffe57982d493743098502bac79fb83cc3c3"
+          "digest": "sha256:81cbe5645398afe816d37a3884af9b14a28f9f726227e13b1166e18dcb092eea"
         },
         {
           "name": "ref_mime_type",
           "title": "MIME Type Lookup",
-          "description": "Look up a MIME type by type string or file extension. Accepts \"image/webp\", \".webp\", or \"webp\". Returns the canonical MIME type, known file extensions, whether the type is compressible (relevant for Content-Encoding decisions), and the data source (iana, apache, nginx). For extension lookups, returns the canonical MIME type — e.g., \".jpg\" resolves to \"image/jpeg\". When multiple types map to an extension, the canonical type is returned first with alternatives listed.",
+          "description": "Look up a MIME type by type string or file extension. Accepts \"image/webp\", \".webp\", or \"webp\". Returns the canonical MIME type, known file extensions, whether the type is compressible (relevant for Content-Encoding decisions), the data source (iana, apache, nginx), and IANA deprecation status with a replacement where specified. For extension lookups, returns the canonical MIME type — e.g., \".jpg\" resolves to \"image/jpeg\". When multiple types map to an extension, the canonical type is returned first with alternatives listed.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -1233,7 +1633,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["compressible", "dataset_version", "extensions", "source", "type"]
+                "required": ["compressible", "dataset_version", "deprecated", "extensions", "replaced_by", "source", "type"]
               },
               {
                 "required": ["error"]
@@ -1246,6 +1646,10 @@
                   "additionalProperties": false,
                   "description": "An alternative MIME type mapping to the same extension.",
                   "properties": {
+                    "deprecated": {
+                      "description": "True when IANA marks this media type obsolete or deprecated.",
+                      "type": "boolean"
+                    },
                     "source": {
                       "description": "Data source for this type (e.g., \"iana\", \"apache\").",
                       "type": ["string", "null"]
@@ -1255,7 +1659,7 @@
                       "type": "string"
                     }
                   },
-                  "required": ["source", "type"],
+                  "required": ["deprecated", "source", "type"],
                   "type": "object"
                 },
                 "type": "array"
@@ -1265,8 +1669,12 @@
                 "type": ["boolean", "null"]
               },
               "dataset_version": {
-                "description": "Bundled MIME database version (mime-db).",
+                "description": "Bundled mime-db version and IANA registry retrieval date.",
                 "type": "string"
+              },
+              "deprecated": {
+                "description": "True when IANA marks this media type obsolete or deprecated.",
+                "type": "boolean"
               },
               "error": {
                 "additionalProperties": {},
@@ -1319,6 +1727,10 @@
                 },
                 "type": "array"
               },
+              "replaced_by": {
+                "description": "Replacement media type named by IANA, or null when none is specified.",
+                "type": ["string", "null"]
+              },
               "source": {
                 "description": "Data source: \"iana\" (IANA registry), \"apache\", \"nginx\", or null.",
                 "type": ["string", "null"]
@@ -1340,12 +1752,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:6f64da25dfbb230273b2e38e9ac61b462b78c404d343fe0fadd362c43c3dfdae"
+          "digest": "sha256:2fe6e5e9dd0cf61148b3e367bec422aeab6ef933cf6c628115ca6ef8b2048895"
         },
         {
           "name": "ref_timezone_convert",
           "title": "Timezone Conversion",
-          "description": "Convert a local datetime from one timezone to another. Takes a local time string (no UTC offset, e.g., \"2026-05-24T15:30:00\") interpreted as local time in the source timezone, returns the equivalent local time in the target timezone. Shows both UTC offsets so DST transitions are visible. For local times repeated during DST fall-back, defaults to the \"earlier\" occurrence and emits a notice naming both instants; pass occurrence: \"later\" to select the second instant. Accepts full IANA IDs (e.g., \"Asia/Tokyo\") or unambiguous city names (e.g., \"Tokyo\").",
+          "description": "Convert a local datetime to one or more timezones with UTC offsets. Supply IANA IDs, unambiguous city names, or signed offsets like +05:30. Repeated local times default to the earlier occurrence with a notice naming both instants. Set occurrence to later for the second. An invalid source or primary target fails the call. Additional targets that cannot be converted appear in unresolved.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -1359,9 +1771,16 @@
                 "description": "Source IANA timezone ID or unambiguous city name (e.g., \"Asia/Tokyo\" or \"Tokyo\").",
                 "type": "string"
               },
+              "more_to_tz": {
+                "description": "Up to 100 additional targets, in order. Entries past 100 are reported in unresolved.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
               "occurrence": {
                 "default": "earlier",
-                "description": "Instant to use when datetime repeats during DST fall-back (\"earlier\" or \"later\"). Ignored for non-repeated times.",
+                "description": "Instant to use when datetime repeats because clocks moved back (\"earlier\" or \"later\"). Ignored for non-repeated times.",
                 "enum": ["earlier", "later"],
                 "type": "string"
               },
@@ -1389,7 +1808,7 @@
             ],
             "properties": {
               "dataset_version": {
-                "description": "Runtime timezone database and bundled @vvo/tzdb dataset version.",
+                "description": "Bundled IANA timezone rules and @vvo/tzdb metadata versions.",
                 "type": "string"
               },
               "error": {
@@ -1436,8 +1855,36 @@
                 "required": ["code", "message"],
                 "type": "object"
               },
+              "more_targets": {
+                "description": "Converted additional targets, in input order including duplicates.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A converted additional target with its original query.",
+                  "properties": {
+                    "datetime": {
+                      "description": "Equivalent local datetime in the target timezone.",
+                      "type": "string"
+                    },
+                    "offset": {
+                      "description": "UTC offset at the converted moment, including historical seconds when needed.",
+                      "type": "string"
+                    },
+                    "query": {
+                      "description": "Original entry in more_to_tz.",
+                      "type": "string"
+                    },
+                    "tz": {
+                      "description": "Resolved target ID or signed offset.",
+                      "type": "string"
+                    }
+                  },
+                  "required": ["datetime", "offset", "query", "tz"],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "notice": {
-                "description": "Present only when datetime repeats during a DST fall-back transition. Names the selected occurrence, both valid offsets and UTC instants, and how to select the other occurrence.",
+                "description": "Present only when datetime repeats because clocks moved back, usually at the end of DST. Names the selected occurrence, both valid offsets and UTC instants, and how to select the other occurrence.",
                 "type": "string"
               },
               "source": {
@@ -1469,16 +1916,77 @@
                     "type": "string"
                   },
                   "offset": {
-                    "description": "UTC offset in the target timezone at the converted moment.",
+                    "description": "UTC offset at the converted moment, including historical seconds when needed.",
                     "type": "string"
                   },
                   "tz": {
-                    "description": "Resolved target IANA timezone ID.",
+                    "description": "Resolved target ID or signed offset.",
                     "type": "string"
                   }
                 },
                 "required": ["datetime", "offset", "tz"],
                 "type": "object"
+              },
+              "unresolved": {
+                "description": "Failed additional targets and entries past the limit.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One unresolved target and retry guidance.",
+                  "properties": {
+                    "candidate_details": {
+                      "description": "Candidate IDs with country labels.",
+                      "items": {
+                        "additionalProperties": false,
+                        "description": "One candidate ID and its country codes.",
+                        "properties": {
+                          "countries": {
+                            "description": "ISO alpha-2 countries where listed.",
+                            "items": {
+                              "type": "string"
+                            },
+                            "type": "array"
+                          },
+                          "iana_id": {
+                            "description": "Candidate timezone ID.",
+                            "type": "string"
+                          }
+                        },
+                        "required": ["countries", "iana_id"],
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "candidates": {
+                      "description": "Candidate IANA IDs for an ambiguous location or abbreviation.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "hint": {
+                      "description": "How to retry this target.",
+                      "type": "string"
+                    },
+                    "index": {
+                      "description": "Zero-based index in more_to_tz.",
+                      "maximum": 9007199254740991,
+                      "minimum": -9007199254740991,
+                      "type": "integer"
+                    },
+                    "query": {
+                      "description": "Original entry in more_to_tz.",
+                      "type": "string"
+                    },
+                    "reason": {
+                      "description": "Why this target could not be converted.",
+                      "enum": ["over_limit", "ambiguous", "abbreviation", "unrecognized"],
+                      "type": "string"
+                    }
+                  },
+                  "required": ["hint", "index", "query", "reason"],
+                  "type": "object"
+                },
+                "type": "array"
               },
               "utc_equivalent": {
                 "description": "The UTC equivalent of the input datetime (ISO 8601 with Z suffix).",
@@ -1497,12 +2005,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:b2c3807e184db5b59610fca2b154c0da8b287655f1e0b02ea710c1a72ab15571"
+          "digest": "sha256:3a997ff22128e2f137cecd273d2b7015e4245592883e761e1e2b9ed8155da99e"
         },
         {
           "name": "ref_timezone_lookup",
           "title": "Timezone Lookup",
-          "description": "Get timezone offset, DST status, and major cities by IANA ID, ISO alpha-2 country code, or complete city or IANA location name. Returns all matching zones for a country code or an ambiguous city name. \"Tokyo\" resolves to \"Asia/Tokyo\", \"New York\" resolves to \"America/New_York\".",
+          "description": "Get offsets, DST status, previous and next clock changes, and major cities by IANA ID, ISO alpha-2 country code, or complete city or IANA location name. Returns all matching zones for a country code or ambiguous city. \"Tokyo\" resolves to \"Asia/Tokyo\", \"New York\" to \"America/New_York\". Non-IANA abbreviations can return suggested IDs for the requested year.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -1541,7 +2049,7 @@
             ],
             "properties": {
               "dataset_version": {
-                "description": "Runtime timezone database and bundled @vvo/tzdb dataset version.",
+                "description": "Bundled IANA timezone rules and @vvo/tzdb metadata versions.",
                 "type": "string"
               },
               "error": {
@@ -1628,6 +2136,84 @@
                       },
                       "type": "array"
                     },
+                    "next_transition": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "at": {
+                              "description": "UTC instant of the offset change.",
+                              "type": "string"
+                            },
+                            "dst_after": {
+                              "description": "Whether daylight saving applies after the change.",
+                              "type": "boolean"
+                            },
+                            "local_after": {
+                              "description": "Boundary expressed with the incoming offset.",
+                              "type": "string"
+                            },
+                            "local_before": {
+                              "description": "Boundary expressed with the outgoing offset.",
+                              "type": "string"
+                            },
+                            "offset_after": {
+                              "description": "UTC offset after the change.",
+                              "type": "string"
+                            },
+                            "offset_before": {
+                              "description": "UTC offset before the change.",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["at", "dst_after", "local_after", "local_before", "offset_after", "offset_before"],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "First offset change strictly after the evaluation instant, or null."
+                    },
+                    "previous_transition": {
+                      "anyOf": [
+                        {
+                          "additionalProperties": false,
+                          "properties": {
+                            "at": {
+                              "description": "UTC instant of the offset change.",
+                              "type": "string"
+                            },
+                            "dst_after": {
+                              "description": "Whether daylight saving applies after the change.",
+                              "type": "boolean"
+                            },
+                            "local_after": {
+                              "description": "Boundary expressed with the incoming offset.",
+                              "type": "string"
+                            },
+                            "local_before": {
+                              "description": "Boundary expressed with the outgoing offset.",
+                              "type": "string"
+                            },
+                            "offset_after": {
+                              "description": "UTC offset after the change.",
+                              "type": "string"
+                            },
+                            "offset_before": {
+                              "description": "UTC offset before the change.",
+                              "type": "string"
+                            }
+                          },
+                          "required": ["at", "dst_after", "local_after", "local_before", "offset_after", "offset_before"],
+                          "type": "object"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Latest offset change at or before the evaluation instant, or null."
+                    },
                     "standard_abbreviation": {
                       "description": "Standard timezone abbreviation (e.g., \"EST\").",
                       "type": ["string", "null"]
@@ -1637,7 +2223,7 @@
                       "type": "number"
                     }
                   },
-                  "required": ["countries", "current_offset_hours", "dst_abbreviation", "dst_active", "iana_id", "major_cities", "standard_abbreviation", "standard_offset_hours"],
+                  "required": ["countries", "current_offset_hours", "dst_abbreviation", "dst_active", "iana_id", "major_cities", "next_transition", "previous_transition", "standard_abbreviation", "standard_offset_hours"],
                   "type": "object"
                 },
                 "type": "array"
@@ -1655,20 +2241,20 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:84b0150a47d7dc505555c4cd2db7df976d25aedcf4b521f93f04e386fa41742b"
+          "digest": "sha256:2a088890a7515b7a4e364acae006d9508f71635e1c1cef5ad085c1ae0f1e5548"
         },
         {
           "name": "ref_unicode_lookup",
           "title": "Unicode Character Lookup",
-          "description": "Identify every code point in a string, or look up code points written as U+XXXX or as decimal numbers. Each code point returns its Unicode name (or code point label and aliases), general category, code point type, block, script, whitespace, default-ignorable, bidi-control, and invisible flags, UTF-8 and UTF-16 encodings, its NFC/NFD/NFKC/NFKD forms, and the grapheme cluster it belongs to. The summary covers the whole input and lists the index of every invisible, bidi-control, and NFKC-changed code point. Use it to find zero-width spaces, non-breaking spaces, bidi overrides, compatibility look-alikes (such as non-breaking hyphens, fullwidth letters, and ligatures), and other hidden characters, or to see how an emoji sequence or a combining mark is built; pass by \"text\" for any text you did not write yourself. Data is the Unicode Character Database 18.0.0, bundled. In the text output, characters that would not display safely appear as \\u{XXXX} escapes.",
+          "description": "Identify every code point in a string, look up U+XXXX or decimal numbers, or search Unicode names with by \"name\". Each record includes the name, aliases, category, block, script, flags, encodings, normalization forms, grapheme cluster and ASCII visual prototype. Inspect unfamiliar text with by \"text\". For long text use records \"flagged\" to page through invisible, bidi-control and NFKC-changed characters. The whole-input summary also lists scripts and ASCII lookalikes, which ordinary text can contain. Uses bundled Unicode 18.0.0 character and security data. Unsafe characters appear as \\u{XXXX} escapes in text output.",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
             "properties": {
               "by": {
                 "default": "auto",
-                "description": "How to read query. auto: code point notation when every token is U+ followed by hex digits, otherwise literal text. text: inspect every code point of query as written; pass it for any text you did not write yourself, since auto reads text made only of U+ tokens as the code points they name. code_point: tokens of 1-6 hex digits, optionally written U+XXXX, 0xXXXX, or \\u{XXXX}, separated by spaces or commas. decimal: tokens of decimal digits from 0 to 1114111, separated by spaces or commas.",
-                "enum": ["auto", "text", "code_point", "decimal"],
+                "description": "How to read query. auto: code point notation when every token is U+ followed by hex digits, otherwise literal text. text: inspect every code point of query as written; pass it for any text you did not write yourself, since auto reads text made only of U+ tokens as the code points they name. code_point: tokens of 1-6 hex digits, optionally written U+XXXX, 0xXXXX, or \\u{XXXX}, separated by spaces or commas. decimal: tokens of decimal digits from 0 to 1114111, separated by spaces or commas. name: exact Unicode name or formal alias under UAX44-LM2 (case, whitespace, underscores and most medial hyphens ignored), otherwise all terms as substrings of stored names in any order. Derived names and aliases match only exactly.",
+                "enum": ["auto", "text", "code_point", "decimal", "name"],
                 "type": "string"
               },
               "limit": {
@@ -1680,15 +2266,21 @@
               },
               "offset": {
                 "default": 0,
-                "description": "Index of the first code point to return, counting from 0. Pass next_offset from the previous response to continue.",
+                "description": "Number of selected records to skip. Pass next_offset from the previous response to continue.",
                 "maximum": 9007199254740991,
                 "minimum": 0,
                 "type": "integer"
               },
               "query": {
-                "description": "Text to inspect, or code points to look up. In auto mode a query made only of U+ tokens (\"U+200B\", \"U+0041 U+030A\") is read as code points; anything else is inspected code point by code point, whitespace included. At most 4,096 code points; a character above U+FFFF, such as an emoji, counts as one.",
+                "description": "Text to inspect, code points to look up, or a Unicode name to search with by \"name\". In auto mode a query made only of U+ tokens (\"U+200B\", \"U+0041 U+030A\") is read as code points. Anything else is inspected as text, whitespace included. At most 4,096 code points, counting an emoji above U+FFFF as one.",
                 "maxLength": 4096,
                 "minLength": 1,
+                "type": "string"
+              },
+              "records": {
+                "default": "all",
+                "description": "Return all records or only flagged ones (invisible, bidi-control or NFKC-changed). Positions always refer to the full input or full list of name matches.",
+                "enum": ["all", "flagged"],
                 "type": "string"
               }
             },
@@ -1703,7 +2295,7 @@
                 "not": {
                   "required": ["error"]
                 },
-                "required": ["code_points", "interpreted_as", "next_offset", "summary", "truncated", "unicode_version"]
+                "required": ["code_points", "interpreted_as", "next_offset", "records", "summary", "truncated", "unicode_version"]
               },
               {
                 "required": ["error"]
@@ -1711,7 +2303,7 @@
             ],
             "properties": {
               "code_points": {
-                "description": "The code points on this page, in input order.",
+                "description": "The selected code points on this page, in input or name match order.",
                 "items": {
                   "additionalProperties": false,
                   "description": "One code point of the input.",
@@ -1736,6 +2328,10 @@
                         "type": "object"
                       },
                       "type": "array"
+                    },
+                    "ascii_lookalike": {
+                      "description": "Direct UTS #39 visual prototype when a non-ASCII character maps entirely to ASCII, otherwise null. A prototype can span characters. For example, l also represents 1, I and |, and rn represents m.",
+                      "type": ["string", "null"]
                     },
                     "block": {
                       "description": "Unicode block name; null outside every block.",
@@ -1863,7 +2459,7 @@
                       "type": ["string", "null"]
                     }
                   },
-                  "required": ["aliases", "block", "category", "category_name", "char", "cluster_index", "code_point", "code_point_type", "decimal", "index", "is_bidi_control", "is_default_ignorable", "is_invisible", "is_whitespace", "label", "name", "normalization", "script", "utf16", "utf16_offset", "utf8"],
+                  "required": ["aliases", "ascii_lookalike", "block", "category", "category_name", "char", "cluster_index", "code_point", "code_point_type", "decimal", "index", "is_bidi_control", "is_default_ignorable", "is_invisible", "is_whitespace", "label", "name", "normalization", "script", "utf16", "utf16_offset", "utf8"],
                   "type": "object"
                 },
                 "type": "array"
@@ -1882,8 +2478,8 @@
                     "additionalProperties": {},
                     "properties": {
                       "reason": {
-                        "description": "Machine-readable failure mode. Declared by this tool: `invalid_code_point`: A code point or decimal token is malformed, the query holds no tokens, or a value is above U+10FFFF. Other values are possible when a failure originates below the handler.",
-                        "examples": ["invalid_code_point"],
+                        "description": "Machine-readable failure mode. Declared by this tool: `no_match`: The name search has no terms or matches no character. `invalid_code_point`: A code point or decimal token is malformed, the query holds no tokens, or a value is above U+10FFFF. Other values are possible when a failure originates below the handler.",
+                        "examples": ["no_match", "invalid_code_point"],
                         "type": "string"
                       },
                       "recovery": {
@@ -1913,8 +2509,8 @@
                 "type": "object"
               },
               "interpreted_as": {
-                "description": "How query was read: literal text, code point notation, or decimal numbers.",
-                "enum": ["text", "code_point", "decimal"],
+                "description": "How query was read. Name matches are in code point order, each a separate cluster.",
+                "enum": ["text", "code_point", "decimal", "name"],
                 "type": "string"
               },
               "next_offset": {
@@ -1931,13 +2527,28 @@
                 "description": "Pass as offset to continue; null on the last page."
               },
               "notice": {
-                "description": "How the reading or the page differs from what was asked: a query that looks like a code point number read as text, a limit clamped to 128, or an offset past the end.",
+                "description": "Guidance on literal readings, clamped limits, empty selections or offsets past the end.",
+                "type": "string"
+              },
+              "records": {
+                "description": "Selection applied before paging.",
+                "enum": ["all", "flagged"],
                 "type": "string"
               },
               "summary": {
                 "additionalProperties": false,
                 "description": "Facts about the whole input, not only this page.",
                 "properties": {
+                  "ascii_lookalike_indices": {
+                    "description": "All indices with a non-null ascii_lookalike, ascending. Visual similarity alone does not flag a character.",
+                    "items": {
+                      "description": "Index of a character with an ASCII prototype.",
+                      "maximum": 9007199254740991,
+                      "minimum": -9007199254740991,
+                      "type": "integer"
+                    },
+                    "type": "array"
+                  },
                   "bidi_control_indices": {
                     "description": "Index of every bidi-control code point in the whole input, ascending.",
                     "items": {
@@ -1949,7 +2560,7 @@
                     "type": "array"
                   },
                   "code_point_count": {
-                    "description": "Code points in the whole input.",
+                    "description": "Code points in the whole input, or all name matches before filtering.",
                     "maximum": 9007199254740991,
                     "minimum": -9007199254740991,
                     "type": "integer"
@@ -1980,6 +2591,14 @@
                     },
                     "type": "array"
                   },
+                  "scripts": {
+                    "description": "Distinct scripts in first-seen order, excluding Common and Inherited.",
+                    "items": {
+                      "description": "Script property value.",
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
                   "utf16_length": {
                     "description": "UTF-16 code units the whole input takes (a surrogate counts as 1).",
                     "maximum": 9007199254740991,
@@ -2004,11 +2623,11 @@
                     "type": "boolean"
                   }
                 },
-                "required": ["bidi_control_indices", "code_point_count", "grapheme_cluster_count", "invisible_indices", "nfkc_changed_indices", "utf16_length", "utf8_length", "well_formed"],
+                "required": ["ascii_lookalike_indices", "bidi_control_indices", "code_point_count", "grapheme_cluster_count", "invisible_indices", "nfkc_changed_indices", "scripts", "utf16_length", "utf8_length", "well_formed"],
                 "type": "object"
               },
               "truncated": {
-                "description": "True when code points remain after this page.",
+                "description": "True when selected records remain after this page.",
                 "type": "boolean"
               },
               "unicode_version": {
@@ -2028,12 +2647,12 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:706376ac92c85ab1b6a9ea7b7dc58c6c914a22a175c8ad3777b1c107d5866a49"
+          "digest": "sha256:f656674f080c612330cc8f4f6a76bcfd09199f7cab18f5c34c52186d801d2b26"
         },
         {
           "name": "ref_unit_convert",
           "title": "Unit Conversion",
-          "description": "Convert a numeric value between compatible units of measure. Supports: length (mm, cm, m, km, in, ft, ft-us, yd, mi, nmi = international nautical mile / 1852 m), area (mm2, cm2, m2, ha, km2, in2, yd2, ft2, ac, mi2), mass (mcg, mg, g, kg, mt = metric tonne / 1000 kg, oz, lb, st = avoirdupois stone / 14 lb, t = US short ton / 907.18 kg), density (kg/m3 or kg/m³, g/cm3 or g/cm³ or g/cc, g/mL, g/L, lb/ft3 or lb/ft³, lb/in3 or lb/in³ — avoirdupois pounds), volume (mm3, cm3, ml, cl, dl, l, kl, m3, km3, krm, tsk, msk, kkp, glas, kanna — Swedish metric culinary volumes, tsp, Tbs, in3, fl-oz, cup, pnt, qt, gal — US customary liquid volumes, gal-imp = imperial gallon / 4.54609 l, ft3, yd3), volume flow rate (mm3/s, cm3/s, ml/s, cl/s, dl/s, l/s, l/min, l/h, kl/s, kl/min, kl/h, m3/s, m3/min, m3/h, km3/s, tsp/s, Tbs/s, in3/s, in3/min, in3/h, fl-oz/s, fl-oz/min, fl-oz/h, cup/s, pnt/s, pnt/min, pnt/h, qt/s, gal/s, gal/min, gal/h — US customary liquid flow rates, ft3/s, ft3/min, ft3/h, yd3/s, yd3/min, yd3/h), count (ea, dz), temperature (C, F, K, R — non-linear conversions handled), time (ns, mu = microsecond, ms, s, min, h, d, week, month = Julian 30.4375 d, year = Julian 365.25 d), speed (m/s, km/h, kph, mph, m/h or mi/h = mile per hour, knot, ft/s), pace (min/km, s/m, min/mi, s/ft), pressure (Pa, kPa, MPa, hPa, bar, torr, atm = standard atmosphere / 101325 Pa, mmHg = conventional 0 °C millimeter of mercury / 133.322387415 Pa, psi, ksi), current (A, mA, kA), voltage (V, mV, kV), energy (J, kJ, mWh, Wh, kWh, MWh, GWh, cal = thermochemical calorie / 4.184 J, kcal = thermochemical kilocalorie / 4184 J, BTU = IT BTU / 1055.05585262 J, eV = electronvolt / 1.602176634e-19 J), power (W, mW, kW, MW, GW, hp = mechanical horsepower / 745.69987158227022 W), reactive power (mVAR, VAR, kVAR, MVAR, GVAR), apparent power (mVA, VA, kVA, MVA, GVA), reactive energy (mVARh, VARh, kVARh, MVARh, GVARh), frequency (mHz, Hz, kHz, MHz, GHz, THz, rpm, deg/s, rad/s), illuminance (lx, ft-cd), digital storage (b, Kb, Mb, Gb, Tb, B, KB or KiB, MB or MiB, GB or GiB, TB or TiB — binary powers of 1024; 1 KB = 1024 B), parts per (ppm, ppb, ppt, ppq), and angle (deg, rad, grad, arcmin, arcsec). Incompatible units (e.g., km to kg) return an error identifying the quantity mismatch. Also accepts case-insensitive full unit names (singular or plural, -er/-re variants, e.g., \"fahrenheit\", \"liters\", \"square meters\", \"tonnes\"), resolving them to canonical abbreviations with a notice; abbreviations and aliases are case-sensitive and emit no notice.",
+          "description": "Convert a numeric value between compatible units of measure. Supports: length (mm, cm, m, km, in, yd, ft-us, ft, mi, nmi = international nautical mile / 1852 m, um or µm or μm, nanometer = name only, angstrom or Å, au, ly = Julian light-year, pc), area (mm2 or mm², cm2 or cm², m2 or m² or sq m, ha, km2 or km², in2 or in², yd2 or yd², ft2 or ft² or sq ft, ac, mi2 or mi²), mass (mcg or µg or μg or ug, mg, g, kg, mt = metric tonne / 1000 kg, oz, lb or lbs = avoirdupois pound, t = US short ton / 907.18474 kg, st = avoirdupois stone / 14 lb, ng, gr = grain, ozt = troy ounce, ct = metric carat / 0.2 g, long-ton = 2240 lb), volume (mm3 or mm³ or µL or μL or uL, cm3 or cm³ or cc, ml or mL, cl, dl, l or L, kl, m3 or m³, km3 or km³, krm = Swedish 1 ml, tsk = Swedish 5 ml, msk = Swedish 15 ml, kkp = Swedish 150 ml, glas = Swedish 200 ml, kanna = Swedish 2.617 l, tsp, Tbs or tbsp, in3 or in³, fl-oz or fl oz, cup, pnt, qt, gal = US customary gallon / 3.785411784 l, ft3 or ft³, yd3 or yd³, gal-imp = imperial gallon / 4.54609 l), count (ea, dz), temperature (C or °C, K, F or °F, R), time (ns, mu or µs or μs, ms, s or sec, min, h or hr, d, week, month = Julian 30.4375 d, year = Julian 365.25 d), digital storage (b, Kb, Mb, Gb, Tb, B, KB or KiB, MB or MiB, GB or GiB, TB or TiB = binary powers of 1024; 1 KB = 1024 B), parts per (ppm, ppb, ppt, ppq, %), speed (m/s, km/h or kph, m/h or mph or mi/h = mile per hour, knot or kn or kt, ft/s), pace (min/km, s/m, min/mi, s/ft), pressure (Pa, kPa, MPa, hPa, bar, torr, psi, ksi, atm = standard atmosphere / 101325 Pa, mmHg = conventional 0 °C millimeter of mercury / 133.322387415 Pa, inHg = 25.4 mmHg, mbar, GPa), current (A, mA, kA), voltage (V, mV, kV), power (W, mW, kW, MW, GW, hp = mechanical horsepower / 745.69987158227022 W), reactive power (VAR, mVAR, kVAR, MVAR, GVAR), apparent power (VA, mVA, kVA, MVA, GVA), energy (Wh, mWh, kWh, MWh, GWh, J, kJ, cal = thermochemical calorie / 4.184 J, kcal = thermochemical kilocalorie / 4184 J, BTU = IT BTU / 1055.05585262 J, eV = electronvolt / 1.602176634e-19 J, MJ, GJ, erg, therm = US therm / 105480400 J), reactive energy (VARh, mVARh, kVARh, MVARh, GVARh), volume flow rate (mm3/s or mm3/sec or mm³/s or mm³/sec or µL/s or µL/sec or μL/s or μL/sec or uL/s or uL/sec, cm3/s or cm3/sec or cm³/s or cm³/sec or cc/s or cc/sec, ml/s or ml/sec or mL/s or mL/sec, cl/s or cl/sec, dl/s or dl/sec, l/s or l/sec or L/s or L/sec, l/min or L/min, l/h or l/hr or L/h or L/hr, kl/s or kl/sec, kl/min, kl/h or kl/hr, m3/s or m3/sec or m³/s or m³/sec, m3/min or m³/min, m3/h or m3/hr or m³/h or m³/hr, km3/s or km3/sec or km³/s or km³/sec, tsp/s or tsp/sec, Tbs/s or Tbs/sec or tbsp/s or tbsp/sec, in3/s or in3/sec or in³/s or in³/sec, in3/min or in³/min, in3/h or in3/hr or in³/h or in³/hr, fl-oz/s or fl-oz/sec or fl oz/s or fl oz/sec, fl-oz/min or fl oz/min, fl-oz/h or fl-oz/hr or fl oz/h or fl oz/hr, cup/s or cup/sec, pnt/s or pnt/sec, pnt/min, pnt/h or pnt/hr, qt/s or qt/sec, gal/s or gal/sec, gal/min, gal/h or gal/hr, ft3/s or ft3/sec or ft³/s or ft³/sec, ft3/min or ft³/min, ft3/h or ft3/hr or ft³/h or ft³/hr, yd3/s or yd3/sec or yd³/s or yd³/sec, yd3/min or yd³/min, yd3/h or yd3/hr or yd³/h or yd³/hr), illuminance (lx, ft-cd), frequency (mHz, Hz, kHz, MHz, GHz, THz, rpm, deg/s, rad/s), angle (rad, deg, grad, arcmin, arcsec), density (kg/m3 or kg/m³, g/cm3 or g/cm³ or g/cc, g/mL, g/L, lb/ft3 or lb/ft³, lb/in3 or lb/in³), force (N, kN, lbf, kgf, dyn), torque (N.m or N·m, lbf.ft or lbf·ft, lbf.in or lbf·in), acceleration (m/s2 or m/s², ft/s2 or ft/s², g_n = standard gravity / 9.80665 m/s²). Incompatible units (including torque and energy) return an error identifying the quantity mismatch. US customary liquid volumes and flow rates apply except where marked. Time uses mu = microsecond. Accepts case-insensitive full names (singular or plural, -er/-re variants, e.g., \"fahrenheit\", \"microlitres\", \"square centimeters\", \"tonnes\"), resolving them with a notice. Symbols and aliases are case-sensitive and emit no notice. Powers may be typed m², m2 or m^2. Use nanometer by name. Distinguish kn (knot) from kN (kilonewton).",
           "inputSchema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "additionalProperties": false,
@@ -2154,7 +2773,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:9dda18675e7466b515bd3d8ed01229876dceacd8ef63cdc58d83b4c4439cb9b8"
+          "digest": "sha256:7ee385a399961898c468592d1fbda4a937e2af864e55f2e013496455be9dd210"
         }
       ],
       "resources": [
@@ -2176,25 +2795,25 @@
           "uriTemplate": "ref://countries/{alpha2}",
           "name": "ref-country",
           "title": "ref-country",
-          "description": "Full country record by ISO alpha-2 code (e.g., ref://countries/DE for Germany). Returns all fields including capital, region, languages, currencies, calling codes, TLD, flag, and timezone IDs.",
+          "description": "Full country record by ISO alpha-2 code (e.g., ref://countries/DE). Includes numeric code, area, borders, capital, region, languages, currencies with minor units, calling codes, TLD, flag and timezone IDs.",
           "mimeType": "application/json",
-          "digest": "sha256:f37b92b9df66ac708f5abc5dfbea7f07d97ef8c51c673d324b11b1804ea0acce"
+          "digest": "sha256:604abb194affccb41eee248c6706bd94728c79031f636c001cfc0851c9996661"
         },
         {
           "uriTemplate": "ref://elements/{number}",
           "name": "ref-element",
           "title": "ref-element",
-          "description": "Full periodic table element record by atomic number (e.g., ref://elements/6 for Carbon). Returns all properties: symbol, name, atomic mass, electron configuration, group, period, block, category, electronegativity, density, melting/boiling points, and discovery data.",
+          "description": "Read a full element record by atomic number (ref://elements/6 for Carbon). Includes atomic mass, electron configuration, group, period, block, category, oxidation states, ionization energy, electron affinity, van der Waals radius, Pauling electronegativity, density, melting and boiling points, phase and discovery data. Unknown properties are null.",
           "mimeType": "application/json",
-          "digest": "sha256:73235ac70e930cfe2cfd52ba823b3ca5323da9604d4393323b97f223ae2c7105"
+          "digest": "sha256:15747d1f22ff4a68eefc51e3614149d6d2c60fa49ad389973efa27272bb0135c"
         },
         {
           "uriTemplate": "ref://timezones/{iana_id}",
           "name": "ref-timezone",
           "title": "ref-timezone",
-          "description": "Timezone info by IANA ID (URL-encode slashes as %2F, e.g., ref://timezones/America%2FNew_York). Returns current offset, standard offset, DST status, major cities, and country codes.",
+          "description": "Timezone info by exact IANA ID (URL-encode slashes as %2F, e.g., ref://timezones/America%2FNew_York). Returns current and standard offsets, DST status, previous and next offset changes, major cities, and zone.tab country codes.",
           "mimeType": "application/json",
-          "digest": "sha256:cae21fe7b60ad66f3d36af1faff5453246d1ada3fc830b9955afba794f892e40"
+          "digest": "sha256:432360f13f0721341274f3170385970ec4969225c5b20ef1c361a435ac8eecf6"
         },
         {
           "uriTemplate": "ref://timezones/{region}/{subregion}/{city}",
@@ -2213,7 +2832,7 @@
           "digest": "sha256:1c79d57b6686181489c3f65848c6e343205b346e884f0a07f5da1d391dee6baf"
         }
       ],
-      "digest": "sha256:2376808f8e41913b3814153a84e67bb5ef222803e63c47d2682c490fa44344e2"
+      "digest": "sha256:2d47ffd3f1c69906adf89af136b8b575175124eb90774f7ca8a4637181257676"
     }
   }
 }

@@ -19,7 +19,7 @@
       "serverInfo": {
         "name": "hail",
         "title": "Hail",
-        "version": "0.23.0",
+        "version": "0.26.1",
         "description": "Phone numbers, voice calls, text messages and email for AI agents. Place and answer calls, send and receive texts and mail, and buy numbers.",
         "websiteUrl": "https://hail.so/mcp",
         "icons": [
@@ -1508,8 +1508,8 @@
                 "title": "First Message"
               },
               "follow_caller_language": {
-                "default": true,
-                "description": "Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). On by default. False keeps every call in the agent's language.",
+                "default": false,
+                "description": "Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default: every call stays in the agent's language.",
                 "title": "Follow Caller Language",
                 "type": "boolean"
               },
@@ -1731,7 +1731,7 @@
                     "title": "First Message"
                   },
                   "follow_caller_language": {
-                    "default": true,
+                    "default": false,
                     "description": "Whether calls answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). False keeps every call in the language in voice_config.",
                     "title": "Follow Caller Language",
                     "type": "boolean"
@@ -1866,7 +1866,7 @@
             "openWorld": false,
             "readOnly": false
           },
-          "digest": "sha256:a70ed6451236a104d0b04e8c0e6fefda85c82581d2ee39e82d2b2fe148c09d15"
+          "digest": "sha256:c9050c73a66eba8f160fb5ae92ec01e2d8700d8ed5d2d047c339ddd1a080fc63"
         },
         {
           "name": "create_contact",
@@ -2275,6 +2275,20 @@
           "description": "Set up the purchase of a number that needs a registration first.\n\n        Nothing is charged now. Hail buys the number by itself once a registration\n        of ``subject_type`` for its country and type is approved, and charges workspace\n        credits then; the number renews monthly after that. With no registration\n        filed for this number, an approval the workspace already has buys it\n        after 24 hours.\n        The purchase requires the user's authorization for that number and cost.\n        If the number is gone by then, Hail buys the closest one of the same type\n        at the authorized price or less.\n\n        The user files the registration in the Hail console, at ``register_url``.\n        The purchase stops if none is filed within 30 days.\n        The same quote or number returns the same purchase, so a retry is safe.\n        An offer with no ``subject_types``, or with ``by_request=true``, returns 422.\n        Returns the purchase with ``id``, ``state``, ``agreed_cents`` and\n        ``register_url``, or an error.",
           "inputSchema": {
             "properties": {
+              "call_flow": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "What happens when someone calls the number once Hail buys it, for a person's phone that rings first or alone: an object with the ``nodes`` and ``edges`` of ``set_call_flow``, and its ``show_caller_number``, ``recording_enabled`` and ``language`` if wanted. Asking again with another flow changes it.",
+                "title": "Call Flow"
+              },
               "confirm_total_cents": {
                 "description": "The offer's ``setup_cents`` plus ``monthly_cents``, in USD cents, as the user authorized it. A different quoted price returns 409.",
                 "title": "Confirm Total Cents",
@@ -2290,7 +2304,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Agent ID, from ``list_agents``: the agent that answers the number's calls and texts once Hail buys it. Both turn on for that agent. Asking again with another agent changes it.",
+                "description": "Agent ID, from ``list_agents``: the agent that answers the number's calls and texts once Hail buys it. Both turn on for that agent. Asking again with another agent changes it. With ``call_flow``, this agent answers the texts only.",
                 "title": "Connect Agent Id"
               },
               "llm_model": {
@@ -2314,6 +2328,183 @@
             "type": "object"
           },
           "outputSchema": {
+            "$defs": {
+              "FlowEdgeIn": {
+                "properties": {
+                  "from_key": {
+                    "description": "The step this arrow leaves.",
+                    "maxLength": 64,
+                    "title": "From Key",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "When the call takes this arrow. `next` leaves `start`. `handover` leaves an `agent` to a `ring` the agent may hand over to. `no_answer` and `failed` leave a ring that forwards the call.",
+                    "enum": ["next", "handover", "no_answer", "failed"],
+                    "title": "Kind",
+                    "type": "string"
+                  },
+                  "to_key": {
+                    "description": "The step this arrow leads to.",
+                    "maxLength": 64,
+                    "title": "To Key",
+                    "type": "string"
+                  }
+                },
+                "title": "FlowEdgeIn",
+                "type": "object"
+              },
+              "FlowNodeOut": {
+                "properties": {
+                  "agent_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The voice agent that answers. Required on `agent` steps, not allowed on others.",
+                    "title": "Agent Id"
+                  },
+                  "agent_paused": {
+                    "default": false,
+                    "description": "True on an `agent` step whose agent is paused: it answers no calls until you set its status to `live`.",
+                    "title": "Agent Paused",
+                    "type": "boolean"
+                  },
+                  "answer_check": {
+                    "anyOf": [
+                      {
+                        "enum": ["press_1", "detect"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.",
+                    "title": "Answer Check"
+                  },
+                  "key": {
+                    "description": "Name of this step. Unique in the flow. Edges and errors refer to it.",
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "title": "Key",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.",
+                    "enum": ["start", "agent", "ring", "end"],
+                    "title": "Kind",
+                    "type": "string"
+                  },
+                  "needs_targets": {
+                    "default": false,
+                    "description": "True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not confirmed. Add a person, or confirm a phone.",
+                    "title": "Needs Targets",
+                    "type": "boolean"
+                  },
+                  "ring_seconds": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "How long the phones ring before the call counts as not answered. Only on `ring` steps.",
+                    "title": "Ring Seconds"
+                  },
+                  "skipped_targets": {
+                    "description": "The `targets` of a `ring` step that Hail skips now: their phone is missing or not confirmed, or they left the workspace. The rest of the flow works. Hail rings a person again once their phone is confirmed.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "Skipped Targets",
+                    "type": "array"
+                  },
+                  "targets": {
+                    "description": "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time. A ring that forwards the call rings phone numbers only: a person with only a phone system extension is reached through an agent's handover.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "title": "Targets",
+                    "type": "array"
+                  }
+                },
+                "title": "FlowNodeOut",
+                "type": "object"
+              },
+              "PendingCallFlow": {
+                "description": "The call flow saved for a number Hail buys later. It can be sent back\nas `call_flow`, or to PUT /numbers/{number_id}/call-flow.",
+                "properties": {
+                  "edges": {
+                    "description": "The arrows between steps.",
+                    "items": {
+                      "$ref": "#/$defs/FlowEdgeIn"
+                    },
+                    "maxItems": 256,
+                    "title": "Edges",
+                    "type": "array"
+                  },
+                  "language": {
+                    "default": "en",
+                    "description": "The language of the lines the flow speaks itself, such as the answer check.",
+                    "enum": ["ar", "bg", "bn", "cs", "da", "de", "el", "en", "es", "fi", "fr", "gu", "he", "hi", "hr", "hu", "id", "it", "ja", "kn", "ko", "mr", "ms", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "ta", "te", "th", "tl", "tr", "uk", "vi", "zh"],
+                    "title": "Language",
+                    "type": "string"
+                  },
+                  "layout": {
+                    "additionalProperties": true,
+                    "description": "Where the console draws each step. Hail does not read it.",
+                    "title": "Layout",
+                    "type": "object"
+                  },
+                  "nodes": {
+                    "description": "The steps of the flow.",
+                    "items": {
+                      "$ref": "#/$defs/FlowNodeOut"
+                    },
+                    "title": "Nodes",
+                    "type": "array"
+                  },
+                  "recording_enabled": {
+                    "default": false,
+                    "description": "Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.",
+                    "title": "Recording Enabled",
+                    "type": "boolean"
+                  },
+                  "show_caller_number": {
+                    "default": true,
+                    "description": "Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.",
+                    "title": "Show Caller Number",
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Always null: the flow gets a version once it is on the number.",
+                    "title": "Version"
+                  }
+                },
+                "title": "PendingCallFlow",
+                "type": "object"
+              }
+            },
             "anyOf": [
               {
                 "description": "A number Hail buys once its verification is approved.",
@@ -2322,6 +2513,40 @@
                     "description": "Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number.",
                     "title": "Agreed Cents",
                     "type": "integer"
+                  },
+                  "buys_after": {
+                    "anyOf": [
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.",
+                    "title": "Buys After"
+                  },
+                  "call_flow": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/PendingCallFlow"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The call flow Hail puts on the number once it is bought, in the shape PUT /numbers/{number_id}/call-flow takes. An agent that was deleted or a person who left the workspace is left out, and no longer rings or answers. Null when none was saved, when nobody in it is left, and once Hail is done with calls: the flow is on the number, calls were routed or the number released first, or they were still not set up a week after the purchase. GET /numbers/{number_id}/call-flow shows the flow the number has."
+                  },
+                  "capabilities": {
+                    "description": "Channels the number supports: ['voice'], ['sms'], or both. One without 'voice' takes no `call_flow`.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "Capabilities",
+                    "type": "array"
                   },
                   "connect_agent_id": {
                     "anyOf": [
@@ -2334,7 +2559,7 @@
                       }
                     ],
                     "default": null,
-                    "description": "The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
+                    "description": "The agent Hail connects to the number once it is bought: to its calls and texts, or to its texts only with a `call_flow`. Null when none was named, when that agent was deleted, and once Hail is done with what it answers: the agent answers it, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
                     "title": "Connect Agent Id"
                   },
                   "country_code": {
@@ -2438,7 +2663,7 @@
                       }
                     ],
                     "default": null,
-                    "description": "Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).",
+                    "description": "Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase with `connect_agent_id` or `call_flow` is 'bought' then), 'failed' (the carrier did not complete the order).",
                     "title": "Stopped Reason"
                   },
                   "subject_type": {
@@ -2446,6 +2671,33 @@
                     "enum": ["person", "business"],
                     "title": "Subject Type",
                     "type": "string"
+                  },
+                  "verification_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected and can be sent again, that one. It needs documents when this is null or `verification_state` is 'rejected'. Also null once it is bought or stopped.",
+                    "title": "Verification Id"
+                  },
+                  "verification_state": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The state of `verification_id`: 'draft' (saved on hold until your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
+                    "title": "Verification State"
                   }
                 },
                 "title": "PendingPurchase",
@@ -2476,7 +2728,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:1c9dc5dc1c904a5f19f2a98688e71111df89a06e2eac429bca62181499ad9591"
+          "digest": "sha256:d45ea23629ccf2fd82343ad48dbc9d800b81ce7344f801ebf7a3ada3beebf06f"
         },
         {
           "name": "delete_agent",
@@ -3128,7 +3380,7 @@
                     "title": "First Message"
                   },
                   "follow_caller_language": {
-                    "default": true,
+                    "default": false,
                     "description": "Whether calls answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). False keeps every call in the language in voice_config.",
                     "title": "Follow Caller Language",
                     "type": "boolean"
@@ -3263,7 +3515,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:faf9c14ccbcef54f651a8525c478d8cecacf095cfb2ba4b7e9143d04a52f5d74"
+          "digest": "sha256:83333bff7b6c4bf8fdbe6b3da8ea345723fafc40d20088a279e0def40a390f68"
         },
         {
           "name": "get_call",
@@ -3782,6 +4034,105 @@
             "readOnly": true
           },
           "digest": "sha256:57ae0e18ca586d750082cf8800f6c5248bfe50be9c6f466e3e26dd7a74c3fbed"
+        },
+        {
+          "name": "get_call_settings",
+          "title": "Get the workspace call settings",
+          "description": "Read the workspace's call settings.\n\n        Returns ``follow_caller_language`` (calls without an agent answer in\n        the caller's language when they switch), ``recording_enabled``,\n        ``recording_available``, ``recording_retention_days``,\n        ``max_duration_seconds`` (null: ``default_max_duration_seconds``)\n        and ``ai_disclosure_line`` (null: the built-in line). An agent's own\n        setting and a call's own value win over each of them.",
+          "inputSchema": {
+            "properties": {
+              "llm_model": {
+                "description": "The calling agent's provider model ID, as shown in the client's model configuration when available. Recorded for analytics.",
+                "type": "string"
+              }
+            },
+            "title": "get_call_settings_toolArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "description": "The workspace's call settings (``GET /call-settings``). An agent's own\nsetting and a call's own value win over each of them.",
+                "properties": {
+                  "ai_disclosure_line": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The workspace AI line. '{org}' is replaced by the organization's name. Null: the built-in line for the call's direction. An agent's own line wins.",
+                    "title": "Ai Disclosure Line"
+                  },
+                  "default_max_duration_seconds": {
+                    "description": "The limit a call gets when no one set one.",
+                    "title": "Default Max Duration Seconds",
+                    "type": "integer"
+                  },
+                  "follow_caller_language": {
+                    "description": "Calls without an agent answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default. An agent's calls use the agent's own setting.",
+                    "title": "Follow Caller Language",
+                    "type": "boolean"
+                  },
+                  "max_duration_seconds": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Soft cap per call in seconds (60..3600) for agents without their own limit. Null: the default (default_max_duration_seconds).",
+                    "title": "Max Duration Seconds"
+                  },
+                  "recording_available": {
+                    "description": "Whether this server can record calls at all.",
+                    "title": "Recording Available",
+                    "type": "boolean"
+                  },
+                  "recording_enabled": {
+                    "description": "Calls are recorded unless an agent or the call says otherwise. Recording is included in the call price.",
+                    "title": "Recording Enabled",
+                    "type": "boolean"
+                  },
+                  "recording_retention_days": {
+                    "description": "Days a recording is kept: 7, 30 or 365.",
+                    "title": "Recording Retention Days",
+                    "type": "integer"
+                  }
+                },
+                "title": "CallSettingsResponse",
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": ["error"],
+                "type": "object"
+              }
+            ],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": true,
+            "title": "Get the workspace call settings"
+          },
+          "behavior": {
+            "destructive": false,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": true
+          },
+          "digest": "sha256:c2a829255f3245ae52dfccb64e41441b0c26c7b24f93b560a9aea937d8ab802b"
         },
         {
           "name": "get_email",
@@ -6307,7 +6658,7 @@
                     "title": "First Message"
                   },
                   "follow_caller_language": {
-                    "default": true,
+                    "default": false,
                     "description": "Whether calls answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). False keeps every call in the language in voice_config.",
                     "title": "Follow Caller Language",
                     "type": "boolean"
@@ -6491,7 +6842,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:c2dd8c9bc36fc8f539b225d204506070805bee761d3a6aa38a191f3ce154621e"
+          "digest": "sha256:6442b5f252df4adcc6b374b0e17c798a2149e27ae2c2404c574254ab4d197235"
         },
         {
           "name": "list_calls",
@@ -8385,7 +8736,7 @@
         {
           "name": "list_pending_purchases",
           "title": "List numbers bought on approval",
-          "description": "List numbers Hail buys once their registration is approved, waiting ones first.\n\n        ``state`` is ``waiting``, ``bought`` (``number_id`` is the number) or\n        ``stopped`` (``stopped_reason`` says why). Bought and stopped purchases leave\n        the list after some days. ``agreed_cents`` is the most Hail pays for setup and\n        the first month. ``set_aside_cents`` is credit a filed registration already\n        holds for it.\n        Returns ``items`` or an error.",
+          "description": "List numbers Hail buys once their registration is approved, waiting ones first.\n\n        ``state`` is ``waiting``, ``bought`` (``number_id`` is the number) or\n        ``stopped`` (``stopped_reason`` says why). Bought and stopped purchases leave\n        the list after some days. ``agreed_cents`` is the most Hail pays for setup and\n        the first month. ``set_aside_cents`` is credit a filed registration already\n        holds for it. ``verification_id`` and ``verification_state`` are the\n        registration that buys it, which another waiting number may use first, or the\n        ``rejected`` one sent for it when none can. ``buys_after`` is the earliest time that\n        registration buys it, once approved, when none was sent for this number.\n        A waiting purchase needs documents when ``verification_id`` is null or\n        ``verification_state`` is ``rejected``. A ``draft``\n        registration is saved on hold: the workspace needs a plan or credit before it\n        goes in review.\n        Returns ``items`` or an error.",
           "inputSchema": {
             "properties": {
               "llm_model": {
@@ -8398,6 +8749,181 @@
           },
           "outputSchema": {
             "$defs": {
+              "FlowEdgeIn": {
+                "properties": {
+                  "from_key": {
+                    "description": "The step this arrow leaves.",
+                    "maxLength": 64,
+                    "title": "From Key",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "When the call takes this arrow. `next` leaves `start`. `handover` leaves an `agent` to a `ring` the agent may hand over to. `no_answer` and `failed` leave a ring that forwards the call.",
+                    "enum": ["next", "handover", "no_answer", "failed"],
+                    "title": "Kind",
+                    "type": "string"
+                  },
+                  "to_key": {
+                    "description": "The step this arrow leads to.",
+                    "maxLength": 64,
+                    "title": "To Key",
+                    "type": "string"
+                  }
+                },
+                "title": "FlowEdgeIn",
+                "type": "object"
+              },
+              "FlowNodeOut": {
+                "properties": {
+                  "agent_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The voice agent that answers. Required on `agent` steps, not allowed on others.",
+                    "title": "Agent Id"
+                  },
+                  "agent_paused": {
+                    "default": false,
+                    "description": "True on an `agent` step whose agent is paused: it answers no calls until you set its status to `live`.",
+                    "title": "Agent Paused",
+                    "type": "boolean"
+                  },
+                  "answer_check": {
+                    "anyOf": [
+                      {
+                        "enum": ["press_1", "detect"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.",
+                    "title": "Answer Check"
+                  },
+                  "key": {
+                    "description": "Name of this step. Unique in the flow. Edges and errors refer to it.",
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "title": "Key",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.",
+                    "enum": ["start", "agent", "ring", "end"],
+                    "title": "Kind",
+                    "type": "string"
+                  },
+                  "needs_targets": {
+                    "default": false,
+                    "description": "True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not confirmed. Add a person, or confirm a phone.",
+                    "title": "Needs Targets",
+                    "type": "boolean"
+                  },
+                  "ring_seconds": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "How long the phones ring before the call counts as not answered. Only on `ring` steps.",
+                    "title": "Ring Seconds"
+                  },
+                  "skipped_targets": {
+                    "description": "The `targets` of a `ring` step that Hail skips now: their phone is missing or not confirmed, or they left the workspace. The rest of the flow works. Hail rings a person again once their phone is confirmed.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "Skipped Targets",
+                    "type": "array"
+                  },
+                  "targets": {
+                    "description": "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time. A ring that forwards the call rings phone numbers only: a person with only a phone system extension is reached through an agent's handover.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "title": "Targets",
+                    "type": "array"
+                  }
+                },
+                "title": "FlowNodeOut",
+                "type": "object"
+              },
+              "PendingCallFlow": {
+                "description": "The call flow saved for a number Hail buys later. It can be sent back\nas `call_flow`, or to PUT /numbers/{number_id}/call-flow.",
+                "properties": {
+                  "edges": {
+                    "description": "The arrows between steps.",
+                    "items": {
+                      "$ref": "#/$defs/FlowEdgeIn"
+                    },
+                    "maxItems": 256,
+                    "title": "Edges",
+                    "type": "array"
+                  },
+                  "language": {
+                    "default": "en",
+                    "description": "The language of the lines the flow speaks itself, such as the answer check.",
+                    "enum": ["ar", "bg", "bn", "cs", "da", "de", "el", "en", "es", "fi", "fr", "gu", "he", "hi", "hr", "hu", "id", "it", "ja", "kn", "ko", "mr", "ms", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "ta", "te", "th", "tl", "tr", "uk", "vi", "zh"],
+                    "title": "Language",
+                    "type": "string"
+                  },
+                  "layout": {
+                    "additionalProperties": true,
+                    "description": "Where the console draws each step. Hail does not read it.",
+                    "title": "Layout",
+                    "type": "object"
+                  },
+                  "nodes": {
+                    "description": "The steps of the flow.",
+                    "items": {
+                      "$ref": "#/$defs/FlowNodeOut"
+                    },
+                    "title": "Nodes",
+                    "type": "array"
+                  },
+                  "recording_enabled": {
+                    "default": false,
+                    "description": "Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.",
+                    "title": "Recording Enabled",
+                    "type": "boolean"
+                  },
+                  "show_caller_number": {
+                    "default": true,
+                    "description": "Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.",
+                    "title": "Show Caller Number",
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Always null: the flow gets a version once it is on the number.",
+                    "title": "Version"
+                  }
+                },
+                "title": "PendingCallFlow",
+                "type": "object"
+              },
               "PendingPurchase": {
                 "description": "A number Hail buys once its verification is approved.",
                 "properties": {
@@ -8405,6 +8931,40 @@
                     "description": "Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number.",
                     "title": "Agreed Cents",
                     "type": "integer"
+                  },
+                  "buys_after": {
+                    "anyOf": [
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.",
+                    "title": "Buys After"
+                  },
+                  "call_flow": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/PendingCallFlow"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The call flow Hail puts on the number once it is bought, in the shape PUT /numbers/{number_id}/call-flow takes. An agent that was deleted or a person who left the workspace is left out, and no longer rings or answers. Null when none was saved, when nobody in it is left, and once Hail is done with calls: the flow is on the number, calls were routed or the number released first, or they were still not set up a week after the purchase. GET /numbers/{number_id}/call-flow shows the flow the number has."
+                  },
+                  "capabilities": {
+                    "description": "Channels the number supports: ['voice'], ['sms'], or both. One without 'voice' takes no `call_flow`.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "Capabilities",
+                    "type": "array"
                   },
                   "connect_agent_id": {
                     "anyOf": [
@@ -8417,7 +8977,7 @@
                       }
                     ],
                     "default": null,
-                    "description": "The agent Hail connects to the number once it is bought. Null when none was named, when that agent was deleted, and once Hail is done with both calls and texts: the agent answers them, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
+                    "description": "The agent Hail connects to the number once it is bought: to its calls and texts, or to its texts only with a `call_flow`. Null when none was named, when that agent was deleted, and once Hail is done with what it answers: the agent answers it, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
                     "title": "Connect Agent Id"
                   },
                   "country_code": {
@@ -8517,7 +9077,7 @@
                       }
                     ],
                     "default": null,
-                    "description": "Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase that names an agent is 'bought' then), 'failed' (the carrier did not complete the order).",
+                    "description": "Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase with `connect_agent_id` or `call_flow` is 'bought' then), 'failed' (the carrier did not complete the order).",
                     "title": "Stopped Reason"
                   },
                   "subject_type": {
@@ -8525,6 +9085,33 @@
                     "enum": ["person", "business"],
                     "title": "Subject Type",
                     "type": "string"
+                  },
+                  "verification_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected and can be sent again, that one. It needs documents when this is null or `verification_state` is 'rejected'. Also null once it is bought or stopped.",
+                    "title": "Verification Id"
+                  },
+                  "verification_state": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The state of `verification_id`: 'draft' (saved on hold until your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
+                    "title": "Verification State"
                   }
                 },
                 "title": "PendingPurchase",
@@ -8571,7 +9158,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:24ca61827dffa78fb01bef331eed398f5718af8f0ee8144aaf038f2880f0564e"
+          "digest": "sha256:744500dd8f67629f5c7f448ae7b731d88a694e44a28f1fa0736249730157a25e"
         },
         {
           "name": "list_sms",
@@ -9269,7 +9856,7 @@
         {
           "name": "place_call",
           "title": "Place a phone call",
-          "description": "Start an outbound AI phone call.\n\n        With ``from_`` omitted, Hail uses the oldest active workspace number with\n        voice capability. A workspace with none can place a few free trial calls\n        from a Hail number to its own phone, once that phone is verified with a\n        code. Other calls return an ``error`` naming the console Numbers page.\n        Numbers come from ``quote_numbers``, then ``acquire_number``.\n        Provide ``system_prompt``, a saved ``agent_id``, or both.\n        Hail uses the model saved in the console or its built-in model by default.\n        US artificial-voice calls (47 CFR 64.1200(b)(1)) require the AI disclosure.\n        Hail does not verify the lawful basis or the recipient's consent.\n        A 4xx response returns no ``idempotency_key``.\n\n        Returns the call ID, status, phone numbers and ``idempotency_key``, or an error.\n        ",
+          "description": "Start an outbound AI phone call.\n\n        With ``from_`` omitted, Hail uses the oldest active workspace number with\n        voice capability. A new workspace with none can place a few free trial calls\n        from a Hail number to its own phone, once that phone is verified with a\n        code. Other calls return an ``error`` naming the console Numbers page.\n        Numbers come from ``quote_numbers``, then ``acquire_number``.\n        Provide ``system_prompt``, a saved ``agent_id``, or both.\n        Hail uses the model saved in the console or its built-in model by default.\n        US artificial-voice calls (47 CFR 64.1200(b)(1)) require the AI disclosure.\n        Hail does not verify the lawful basis or the recipient's consent.\n        A 4xx response returns no ``idempotency_key``.\n\n        Returns the call ID, status, phone numbers and ``idempotency_key``, or an error.\n        ",
           "inputSchema": {
             "properties": {
               "agent_id": {
@@ -9354,7 +9941,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Whether the call answers in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language), overriding the agent's setting. Omitted: the agent's setting, else on.",
+                "description": "Whether the call answers in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language), overriding the agent's setting. Omitted: the agent's setting, else the workspace's (off unless turned on).",
                 "title": "Follow Caller Language"
               },
               "from_": {
@@ -9744,7 +10331,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:1f467692c5a0537b7a6419b94a2fba5da0549a5652510e09e2a099d50702bbf2"
+          "digest": "sha256:c2e4d0b4460129bd66e295b1bf852ca2952af8f7c141125f0cdad687e4db86a9"
         },
         {
           "name": "quote_numbers",
@@ -13183,7 +13770,7 @@
                   }
                 ],
                 "default": null,
-                "description": "Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). On by default. False keeps every call in the agent's language.",
+                "description": "Answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default: every call stays in the agent's language.",
                 "title": "Follow Caller Language"
               },
               "handover_contacts": {
@@ -13455,7 +14042,7 @@
                     "title": "First Message"
                   },
                   "follow_caller_language": {
-                    "default": true,
+                    "default": false,
                     "description": "Whether calls answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). False keeps every call in the language in voice_config.",
                     "title": "Follow Caller Language",
                     "type": "boolean"
@@ -13590,7 +14177,191 @@
             "openWorld": false,
             "readOnly": false
           },
-          "digest": "sha256:675447e55c946175c1cf427317c840fcbe546931d35a11853fa41c4e04dce7c6"
+          "digest": "sha256:dbcb25b11b2e0cb9e1c047288ae343dc49bd3522fe7b70cef584325fe17fbbc2"
+        },
+        {
+          "name": "update_call_settings",
+          "title": "Change the workspace call settings",
+          "description": "Change the workspace's call settings. Omitted fields keep their values.\n\n        An agent's own setting and a call's own value win over each of\n        these. New calls use the new settings; live calls keep theirs.\n        Workspace owners and admins only. A refused AI line saves nothing.\n\n        Returns the updated settings, or ``{\"error\": \"<message>\"}``.",
+          "inputSchema": {
+            "properties": {
+              "ai_disclosure_line": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "The workspace AI line; ``{org}`` is the organization's name. It must tell the person they are talking to an AI, or the save is refused.",
+                "title": "Ai Disclosure Line"
+              },
+              "clear_fields": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "enum": ["max_duration_seconds", "ai_disclosure_line"],
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Settings returned to their default. Omitted: nothing is reset.",
+                "title": "Clear Fields"
+              },
+              "follow_caller_language": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Whether calls without an agent answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default.",
+                "title": "Follow Caller Language"
+              },
+              "llm_model": {
+                "description": "The calling agent's provider model ID, as shown in the client's model configuration when available. Recorded for analytics.",
+                "type": "string"
+              },
+              "max_duration_seconds": {
+                "anyOf": [
+                  {
+                    "maximum": 3600,
+                    "minimum": 60,
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Soft cap per call in seconds (60..3600) for agents without their own limit.",
+                "title": "Max Duration Seconds"
+              },
+              "recording_enabled": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Whether the workspace's calls are recorded.",
+                "title": "Recording Enabled"
+              },
+              "recording_retention_days": {
+                "anyOf": [
+                  {
+                    "enum": [7, 30, 365],
+                    "type": "integer"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Days a recording is kept.",
+                "title": "Recording Retention Days"
+              }
+            },
+            "title": "update_call_settings_toolArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "anyOf": [
+              {
+                "description": "The workspace's call settings (``GET /call-settings``). An agent's own\nsetting and a call's own value win over each of them.",
+                "properties": {
+                  "ai_disclosure_line": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The workspace AI line. '{org}' is replaced by the organization's name. Null: the built-in line for the call's direction. An agent's own line wins.",
+                    "title": "Ai Disclosure Line"
+                  },
+                  "default_max_duration_seconds": {
+                    "description": "The limit a call gets when no one set one.",
+                    "title": "Default Max Duration Seconds",
+                    "type": "integer"
+                  },
+                  "follow_caller_language": {
+                    "description": "Calls without an agent answer in the caller's language when they switch to another one the call can hear and speak (see https://hail.so/docs/languages#calls-in-more-than-one-language). Off by default. An agent's calls use the agent's own setting.",
+                    "title": "Follow Caller Language",
+                    "type": "boolean"
+                  },
+                  "max_duration_seconds": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Soft cap per call in seconds (60..3600) for agents without their own limit. Null: the default (default_max_duration_seconds).",
+                    "title": "Max Duration Seconds"
+                  },
+                  "recording_available": {
+                    "description": "Whether this server can record calls at all.",
+                    "title": "Recording Available",
+                    "type": "boolean"
+                  },
+                  "recording_enabled": {
+                    "description": "Calls are recorded unless an agent or the call says otherwise. Recording is included in the call price.",
+                    "title": "Recording Enabled",
+                    "type": "boolean"
+                  },
+                  "recording_retention_days": {
+                    "description": "Days a recording is kept: 7, 30 or 365.",
+                    "title": "Recording Retention Days",
+                    "type": "integer"
+                  }
+                },
+                "title": "CallSettingsResponse",
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": ["error"],
+                "type": "object"
+              }
+            ],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Change the workspace call settings"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:c9a25707a4af4f4e70a1ac068ed4b838ba076d59b58620d661ae632359825ab4"
         },
         {
           "name": "update_email_inbox",
@@ -13739,6 +14510,464 @@
             "readOnly": false
           },
           "digest": "sha256:c535c733928c13d6bd5496c185ca6f44dd01eacc7c84a4b37953d793d29f7656"
+        },
+        {
+          "name": "update_pending_purchase",
+          "title": "Change who answers a number bought on approval",
+          "description": "Change who answers a number while its purchase waits for an approval.\n\n        Only the values sent change. The purchase itself stays as it is, and a\n        stopped one is not started again: it returns 404. A number that is\n        bought already returns 409; ``route_number`` and ``set_call_flow``\n        change that one.\n        Returns the purchase with ``connect_agent_id`` and ``call_flow`` as\n        saved, or an error.",
+          "inputSchema": {
+            "properties": {
+              "call_flow": {
+                "anyOf": [
+                  {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "What happens when someone calls the number: an object with the ``nodes`` and ``edges`` of ``set_call_flow``, as in ``create_pending_purchase``. It replaces the saved one. Omitted: the saved one stays.",
+                "title": "Call Flow"
+              },
+              "clear_agent": {
+                "default": false,
+                "description": "``true`` removes the saved agent.",
+                "title": "Clear Agent",
+                "type": "boolean"
+              },
+              "clear_call_flow": {
+                "default": false,
+                "description": "``true`` removes the saved call flow.",
+                "title": "Clear Call Flow",
+                "type": "boolean"
+              },
+              "connect_agent_id": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "description": "Agent ID, from ``list_agents``: the agent that answers the number's calls and texts, or its texts only while a ``call_flow`` is saved. Omitted: the saved one stays.",
+                "title": "Connect Agent Id"
+              },
+              "llm_model": {
+                "description": "The calling agent's provider model ID, as shown in the client's model configuration when available. Recorded for analytics.",
+                "type": "string"
+              },
+              "purchase_id": {
+                "description": "Purchase ID, from ``list_pending_purchases``.",
+                "title": "Purchase Id",
+                "type": "string"
+              }
+            },
+            "required": ["purchase_id"],
+            "title": "update_pending_purchase_toolArguments",
+            "type": "object"
+          },
+          "outputSchema": {
+            "$defs": {
+              "FlowEdgeIn": {
+                "properties": {
+                  "from_key": {
+                    "description": "The step this arrow leaves.",
+                    "maxLength": 64,
+                    "title": "From Key",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "When the call takes this arrow. `next` leaves `start`. `handover` leaves an `agent` to a `ring` the agent may hand over to. `no_answer` and `failed` leave a ring that forwards the call.",
+                    "enum": ["next", "handover", "no_answer", "failed"],
+                    "title": "Kind",
+                    "type": "string"
+                  },
+                  "to_key": {
+                    "description": "The step this arrow leads to.",
+                    "maxLength": 64,
+                    "title": "To Key",
+                    "type": "string"
+                  }
+                },
+                "title": "FlowEdgeIn",
+                "type": "object"
+              },
+              "FlowNodeOut": {
+                "properties": {
+                  "agent_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The voice agent that answers. Required on `agent` steps, not allowed on others.",
+                    "title": "Agent Id"
+                  },
+                  "agent_paused": {
+                    "default": false,
+                    "description": "True on an `agent` step whose agent is paused: it answers no calls until you set its status to `live`.",
+                    "title": "Agent Paused",
+                    "type": "boolean"
+                  },
+                  "answer_check": {
+                    "anyOf": [
+                      {
+                        "enum": ["press_1", "detect"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "How Hail knows a person picked up, not a voicemail box. `press_1` asks the person to press 1. Only on `ring` steps. Defaults to `press_1`. `detect` is not available yet: a save with it is refused.",
+                    "title": "Answer Check"
+                  },
+                  "key": {
+                    "description": "Name of this step. Unique in the flow. Edges and errors refer to it.",
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "title": "Key",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "What the step does. `start` is where a call enters. `agent` hands the call to a voice agent. `ring` rings phones. `end` hangs up.",
+                    "enum": ["start", "agent", "ring", "end"],
+                    "title": "Kind",
+                    "type": "string"
+                  },
+                  "needs_targets": {
+                    "default": false,
+                    "description": "True on a `ring` step with no one Hail can ring: each person left the workspace, or their phone is not confirmed. Add a person, or confirm a phone.",
+                    "title": "Needs Targets",
+                    "type": "boolean"
+                  },
+                  "ring_seconds": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "How long the phones ring before the call counts as not answered. Only on `ring` steps.",
+                    "title": "Ring Seconds"
+                  },
+                  "skipped_targets": {
+                    "description": "The `targets` of a `ring` step that Hail skips now: their phone is missing or not confirmed, or they left the workspace. The rest of the flow works. Hail rings a person again once their phone is confirmed.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "Skipped Targets",
+                    "type": "array"
+                  },
+                  "targets": {
+                    "description": "Who to ring. Each is a contact id, or `member:<id>` for a workspace member. Only on `ring` steps, which need at least one. A ring that forwards the call rings one person; a ring an agent hands over to can list several, and the agent calls one of them at a time. A ring that forwards the call rings phone numbers only: a person with only a phone system extension is reached through an agent's handover.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "title": "Targets",
+                    "type": "array"
+                  }
+                },
+                "title": "FlowNodeOut",
+                "type": "object"
+              },
+              "PendingCallFlow": {
+                "description": "The call flow saved for a number Hail buys later. It can be sent back\nas `call_flow`, or to PUT /numbers/{number_id}/call-flow.",
+                "properties": {
+                  "edges": {
+                    "description": "The arrows between steps.",
+                    "items": {
+                      "$ref": "#/$defs/FlowEdgeIn"
+                    },
+                    "maxItems": 256,
+                    "title": "Edges",
+                    "type": "array"
+                  },
+                  "language": {
+                    "default": "en",
+                    "description": "The language of the lines the flow speaks itself, such as the answer check.",
+                    "enum": ["ar", "bg", "bn", "cs", "da", "de", "el", "en", "es", "fi", "fr", "gu", "he", "hi", "hr", "hu", "id", "it", "ja", "kn", "ko", "mr", "ms", "nl", "no", "pl", "pt", "ro", "ru", "sk", "sv", "ta", "te", "th", "tl", "tr", "uk", "vi", "zh"],
+                    "title": "Language",
+                    "type": "string"
+                  },
+                  "layout": {
+                    "additionalProperties": true,
+                    "description": "Where the console draws each step. Hail does not read it.",
+                    "title": "Layout",
+                    "type": "object"
+                  },
+                  "nodes": {
+                    "description": "The steps of the flow.",
+                    "items": {
+                      "$ref": "#/$defs/FlowNodeOut"
+                    },
+                    "title": "Nodes",
+                    "type": "array"
+                  },
+                  "recording_enabled": {
+                    "default": false,
+                    "description": "Record the whole call, whatever each agent's own recording choice. The caller and each person who picks up hear a notice first.",
+                    "title": "Recording Enabled",
+                    "type": "boolean"
+                  },
+                  "show_caller_number": {
+                    "default": true,
+                    "description": "Show the caller's number on the phones that ring, not the Hail number. When the caller's number cannot be shown (a hidden caller, or the number's carrier does not pass it on), the phones show the Hail number.",
+                    "title": "Show Caller Number",
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "anyOf": [
+                      {
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Always null: the flow gets a version once it is on the number.",
+                    "title": "Version"
+                  }
+                },
+                "title": "PendingCallFlow",
+                "type": "object"
+              }
+            },
+            "anyOf": [
+              {
+                "description": "A number Hail buys once its verification is approved.",
+                "properties": {
+                  "agreed_cents": {
+                    "description": "Setup and first month as quoted: the most Hail pays. What credits pay is less when your plan includes a number.",
+                    "title": "Agreed Cents",
+                    "type": "integer"
+                  },
+                  "buys_after": {
+                    "anyOf": [
+                      {
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "When no documents were sent for this number, Hail waits 24 hours for them: the earliest time `verification_id` buys it, once approved. A 'draft' one waits for a plan or credit first. It can take longer when another number uses that verification first. Null when there is no such wait, or it is over.",
+                    "title": "Buys After"
+                  },
+                  "call_flow": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/PendingCallFlow"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The call flow Hail puts on the number once it is bought, in the shape PUT /numbers/{number_id}/call-flow takes. An agent that was deleted or a person who left the workspace is left out, and no longer rings or answers. Null when none was saved, when nobody in it is left, and once Hail is done with calls: the flow is on the number, calls were routed or the number released first, or they were still not set up a week after the purchase. GET /numbers/{number_id}/call-flow shows the flow the number has."
+                  },
+                  "capabilities": {
+                    "description": "Channels the number supports: ['voice'], ['sms'], or both. One without 'voice' takes no `call_flow`.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "title": "Capabilities",
+                    "type": "array"
+                  },
+                  "connect_agent_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The agent Hail connects to the number once it is bought: to its calls and texts, or to its texts only with a `call_flow`. Null when none was named, when that agent was deleted, and once Hail is done with what it answers: the agent answers it, the number was routed or released first, or calls were still not set up a week after the purchase. The number shows the agents it has.",
+                    "title": "Connect Agent Id"
+                  },
+                  "country_code": {
+                    "description": "ISO 3166-1 alpha-2 country of the number.",
+                    "title": "Country Code",
+                    "type": "string"
+                  },
+                  "created_at": {
+                    "description": "When the purchase was asked for.",
+                    "format": "date-time",
+                    "title": "Created At",
+                    "type": "string"
+                  },
+                  "e164": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The number picked. When it is gone by approval, Hail buys the closest one of the same type at no more than `agreed_cents`.",
+                    "title": "E164"
+                  },
+                  "id": {
+                    "description": "The purchase's id: the quote_id it was made from.",
+                    "format": "uuid",
+                    "title": "Id",
+                    "type": "string"
+                  },
+                  "locality": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The number's place.",
+                    "title": "Locality"
+                  },
+                  "number_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The number bought, once bought.",
+                    "title": "Number Id"
+                  },
+                  "number_type": {
+                    "description": "The number type: local, mobile, toll_free or national.",
+                    "title": "Number Type",
+                    "type": "string"
+                  },
+                  "region": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The number's region.",
+                    "title": "Region"
+                  },
+                  "set_aside_cents": {
+                    "default": 0,
+                    "description": "Credits already set aside for it while its verification is checked. They pay for it on approval.",
+                    "title": "Set Aside Cents",
+                    "type": "integer"
+                  },
+                  "state": {
+                    "description": "'waiting' for approval (or for credits), 'bought' (see `number_id`), or 'stopped' (see `stopped_reason`).",
+                    "enum": ["waiting", "bought", "stopped"],
+                    "title": "State",
+                    "type": "string"
+                  },
+                  "stopped_reason": {
+                    "anyOf": [
+                      {
+                        "enum": ["unavailable", "credits", "expired", "owned", "failed"],
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "Why Hail stopped: 'unavailable' (no number of that kind at that price), 'credits' (credits stayed short), 'expired' (no verification can buy it any more: none was filed, or one was refused and not sent again), 'owned' (the workspace got the number another way; a purchase with `connect_agent_id` or `call_flow` is 'bought' then), 'failed' (the carrier did not complete the order).",
+                    "title": "Stopped Reason"
+                  },
+                  "subject_type": {
+                    "description": "Whose approved verification buys it: 'person' or 'business'.",
+                    "enum": ["person", "business"],
+                    "title": "Subject Type",
+                    "type": "string"
+                  },
+                  "verification_id": {
+                    "anyOf": [
+                      {
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The verification Hail buys it with, while it waits: see it with GET /verifications/{id}. It can be one sent for another number of yours: Hail then buys that number first, and this one after it. When none can buy it and one sent for this number was rejected and can be sent again, that one. It needs documents when this is null or `verification_state` is 'rejected'. Also null once it is bought or stopped.",
+                    "title": "Verification Id"
+                  },
+                  "verification_state": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "default": null,
+                    "description": "The state of `verification_id`: 'draft' (saved on hold until your plan or credit covers it), 'awaiting_review', 'submitting', 'submitted', 'approved' or 'rejected'. Null when `verification_id` is.",
+                    "title": "Verification State"
+                  }
+                },
+                "title": "PendingPurchase",
+                "type": "object"
+              },
+              {
+                "properties": {
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": ["error"],
+                "type": "object"
+              }
+            ],
+            "type": "object"
+          },
+          "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": false,
+            "readOnlyHint": false,
+            "title": "Change who answers a number bought on approval"
+          },
+          "behavior": {
+            "destructive": true,
+            "idempotent": true,
+            "openWorld": false,
+            "readOnly": false
+          },
+          "digest": "sha256:cfd9c8268a04b30d5e46d7e13784aacc4db7bd5ecba9e9d3e272af1243fe5c75"
         },
         {
           "name": "upload_email_attachment",
@@ -14251,7 +15480,7 @@
           "digest": "sha256:28331a79c6d067db390681c5ca78f2aeabb49c060058c37fc5ef792d0ffbc6dd"
         }
       ],
-      "digest": "sha256:9af7795e30101d3f76faf7a66d201af86cf164464d4943f61aca3a64aee7340f"
+      "digest": "sha256:3393a80019366d31808d4d1d5985602f80ec74d5d02719c50551325c15a3de3e"
     }
   }
 }
