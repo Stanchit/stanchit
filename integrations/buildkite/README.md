@@ -9,7 +9,7 @@ the build says so, and the step's log says what changed.
 steps:
   - label: "MCP servers"
     plugins:
-      - Stanchit/stanchit#v0.38.0:
+      - Stanchit/stanchit#v0.39.0:
           junit: true
 ```
 
