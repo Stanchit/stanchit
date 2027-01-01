@@ -7,14 +7,14 @@ appears in the run's Tests tab.
 steps:
   - task: StanchitCheck@0
     inputs:
-      version: 0.38.0
+      version: 0.39.0
 ```
 
 Commit an `mcp.lock` first: `npx stanchit init` in your project.
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `version` | `0.38.0` | The stanchit release to run, exact |
+| `version` | `0.39.0` | The stanchit release to run, exact |
 | `args` | | More arguments for `check`, such as `--allow-unreachable` or `--comment` |
 | `junit` | `true` | Publishes the findings as test results |
 
