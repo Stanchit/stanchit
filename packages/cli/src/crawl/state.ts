@@ -5,7 +5,8 @@
  * why it is not one file. `history.json` carries what a lockfile deliberately does not:
  * timestamps, and per-server counters that turn a sequence of snapshots into a rate.
  */
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CorpusStats } from "./registry";
 
@@ -92,9 +93,10 @@ export interface RunRecord {
   /** Server names that drifted in this run, so a spike can be explained. */
   driftedServers: string[];
   /**
-   * Servers in the corpus the run had not started when its deadline came (`--deadline-minutes`).
-   * Each keeps its previous snapshot and counts neither as read nor as failing. Absent when every
-   * server was started, and on runs recorded before the crawl had a deadline.
+   * Servers in the corpus the run did not get to: not started when its deadline came
+   * (`--deadline-minutes`), or not recorded when it died (`--finish`). Each keeps its previous
+   * snapshot and counts neither as read nor as failing. Absent when every server was read, and on
+   * runs recorded before the crawl had a deadline.
    */
   notReached?: number;
 }
@@ -113,23 +115,41 @@ export function emptyHistory(): History {
   return { version: 1, runs: [], servers: {}, failures: {}, absent: {} };
 }
 
+export class HistoryError extends Error {}
+
+/**
+ * The history on disk, or an empty one when there is none.
+ *
+ * One that is there and cannot be read stops the run, as the change record does. It used to be
+ * read as empty, so a file cut short by a crash would have been replaced by a history of one run.
+ */
 export async function readHistory(stateDir: string): Promise<History> {
+  let text: string;
   try {
-    const parsed = JSON.parse(await readFile(join(stateDir, HISTORY_FILE), "utf8")) as History;
-    if (parsed.version !== 1) return emptyHistory();
-    /*
-     * Defaulted field by field rather than version-bumped. A bump would send `readHistory` down
-     * the `emptyHistory()` path and discard every observation on the state branch, which is the
-     * one thing here that cannot be regenerated -- months of elapsed time is the whole asset.
-     */
-    return { ...parsed, failures: parsed.failures ?? {}, absent: parsed.absent ?? {} };
-  } catch {
-    return emptyHistory();
+    text = await readFile(join(stateDir, HISTORY_FILE), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return emptyHistory();
+    throw error;
   }
+  let parsed: Partial<History> | null;
+  try {
+    parsed = JSON.parse(text) as Partial<History> | null;
+  } catch {
+    throw new HistoryError(`${HISTORY_FILE} is not JSON. Restore it from the state branch.`);
+  }
+  if (parsed?.version !== 1 || !Array.isArray(parsed.runs) || typeof parsed.servers !== "object" || parsed.servers === null) {
+    throw new HistoryError(`${HISTORY_FILE} is not a version 1 history. Restore it from the state branch.`);
+  }
+  /*
+   * Defaulted field by field rather than version-bumped: a bump would refuse every history on the
+   * state branch, which is the one thing here that cannot be regenerated -- months of elapsed time
+   * is the whole asset.
+   */
+  return { version: 1, runs: parsed.runs, servers: parsed.servers, failures: parsed.failures ?? {}, absent: parsed.absent ?? {} };
 }
 
 /** Keys sorted so the committed file diffs cleanly, same reasoning as the lockfile. */
-function sortKeys<T>(record: Record<string, T>): Record<string, T> {
+export function sortKeys<T>(record: Record<string, T>): Record<string, T> {
   return Object.fromEntries(Object.keys(record).sort().map((key) => [key, record[key] as T]));
 }
 
@@ -141,5 +161,12 @@ export async function writeHistory(stateDir: string, history: History): Promise<
     failures: sortKeys(history.failures),
     absent: sortKeys(history.absent),
   };
-  await writeFile(join(stateDir, HISTORY_FILE), `${JSON.stringify(ordered, null, 2)}\n`, "utf8");
+  // Written beside, then renamed over, so an interrupted run leaves the last good history.
+  const temporary = join(stateDir, `${HISTORY_FILE}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, `${JSON.stringify(ordered, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+    await rename(temporary, join(stateDir, HISTORY_FILE));
+  } finally {
+    await rm(temporary, { force: true });
+  }
 }

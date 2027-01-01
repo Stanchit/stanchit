@@ -13,3 +13,8 @@ export function configHome(): string {
   const configured = process.env["XDG_CONFIG_HOME"];
   return configured !== undefined && isAbsolute(configured) ? configured : join(homedir(), ".config");
 }
+
+/** This tool's own folder in the config home, where `login`, telemetry, the sandbox and the device job keep theirs. */
+export function stanchitHome(): string {
+  return join(configHome(), "stanchit");
+}

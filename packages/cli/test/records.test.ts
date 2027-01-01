@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { ConfiguredServer } from "../src/config/types";
 import { BackfillError, backfillRecords, git } from "../src/crawl/backfill";
-import { writeCorpus } from "../src/crawl/corpus";
+import { corpusFile, writeCorpus } from "../src/crawl/corpus";
 import type { Records } from "../src/crawl/records";
 import {
   cleanUrl,
@@ -31,6 +31,8 @@ import {
 import type { Corpus, CrawlTarget } from "../src/crawl/registry";
 import { parseRegistryPage, registryMeta } from "../src/crawl/registry";
 import { crawl } from "../src/crawl/run";
+import { diffLockfiles } from "../src/diff";
+import { readLockfile } from "../src/lock/io";
 import type { History, RunRecord } from "../src/crawl/state";
 import { CAPTURE_REVISION, emptyHistory, readHistory, writeHistory } from "../src/crawl/state";
 import { CHANGE_KINDS, type Change } from "../src/diff/types";
@@ -150,6 +152,7 @@ describe("each run's events", () => {
       const history = await readHistory(state);
       history.servers["ns.example/beta"] = { ...history.servers["ns.example/beta"]!, revision: CAPTURE_REVISION - 1 };
       await writeHistory(state, history);
+      const before = await readLockfile(join(state, corpusFile("ns.example/alpha")));
       const third = await crawl({ stateDir: state, corpus: corpusOf([target("ns.example/alpha", "drifted", meta), target("ns.example/beta", "drifted"), broken("ns.example/gamma")]), now: new Date(at(2)), timeoutMs: 5_000 });
       expect(third.run.outcomes).toMatchObject({ drifted: 1, rebaselined: 1, unreachable: 1 });
 
@@ -158,7 +161,8 @@ describe("each run's events", () => {
       expect(alpha.driftEvents).toBe(1);
       expect(alpha.events).toHaveLength(1);
       const [event] = alpha.events;
-      const own = third.changes.filter((change) => change.server === "ns.example/alpha");
+      // The same two snapshots, compared here: the event is all of what changed and nothing else.
+      const own = diffLockfiles(before, await readLockfile(join(state, corpusFile("ns.example/alpha"))));
       expect(event).toMatchObject({ at: at(2) });
       expect(event!.high + event!.medium + event!.low).toBe(own.length);
       expect(Object.values(event!.kinds).reduce((sum, n) => sum + n, 0)).toBe(own.length);
@@ -236,7 +240,7 @@ describe("hostile text", () => {
     const history: History = emptyHistory();
     const observation = { firstSeenAt: at(0), lastCheckedAt: at(0), comparisons: 0, driftEvents: 0 };
     for (const name of ["x".repeat(10_000), "ns/a\u0000", "__proto__", "ns.example/ok"]) Object.defineProperty(history.servers, name, { value: observation, enumerable: true });
-    const records = recordRun(undefined, { history, changes: [], at: at(0), meta: new Map(), locked: () => undefined, now: new Date(at(0)) });
+    const records = recordRun(undefined, { history, events: new Map(), meta: new Map(), lockedRemotes: () => [], now: new Date(at(0)) });
     expect(Object.keys(records.servers).sort()).toEqual(["__proto__", "ns.example/ok"]);
     const text = serializeRecords(records);
     recordsSchema.parse(JSON.parse(text));

@@ -40,8 +40,10 @@ way, unless `mcp.lock`'s policy asks for the build to fail on them.
 its servers on every call and decides at runtime. Stanchit reads each server when a build runs
 and turns any change into a diff that a person approves before it merges. Nothing is added to the
 path your agents take, so there is nothing to keep available, and the two can be used together.
-The one exception is opt-in and local: [`run --enforce`](#refuse-a-server-and-withhold-what-it-changed)
-relays a stdio server's messages on the machine it runs on.
+The two exceptions are opt-in and local: [`run --enforce`](#refuse-a-server-and-withhold-what-it-changed)
+relays a stdio server's messages on the machine it runs on, and the
+[runtime hook](#block-mcp-tool-calls-on-the-machine-the-runtime-hook) checks each of Claude Code's MCP
+tool calls there against a list kept on the machine.
 [docs/comparison.md](docs/comparison.md) measures it against the other tools that pin MCP servers,
 field by field.
 
@@ -56,7 +58,7 @@ live in one place, outside every repository, for every team.
 | The policy: what is blocked, its exemptions, when an approval lapses | The security team. It is evaluated in the control plane, so no branch can change it |
 | Approving a change | An owner, admin or reviewer, by name. No CI token can, and editing `mcp.lock` changes nothing, since `push` reads no lock |
 | Which builds count | The builds the security team trusts for each project, by your CI's signed identity |
-| Developer machines | Client allowlists and `stanchit device push`, deployed through device management |
+| Developer machines | Client allowlists, the runtime hook and `stanchit device push`, deployed through device management |
 | Visibility | One inventory and access map across every repository and enrolled laptop |
 | The record | One audit log, and a quarterly evidence report |
 | What developers do | Add one CI job to each repository |
@@ -940,6 +942,79 @@ downloads on its Policy page, and a `policy.changed` webhook when a ruling chang
 format, and what its vendor doesn't document, is recorded in
 [`docs/policy-formats.md`](docs/policy-formats.md).
 
+### Block MCP tool calls on the machine: the runtime hook
+
+A client's allowlist names servers, not tools, and it changes only when someone deploys a new one.
+With the control plane, Claude Code can also check each MCP tool call against what your organization
+decided there: `stanchit hook claude-code` is a Claude Code `PreToolUse` hook that denies a call the
+policy does not allow, from a list `stanchit device push` keeps on the machine. `policy export
+--hook` adds it to Claude Code's managed-settings drop-in:
+
+```sh
+npx stanchit policy export --client claude-code --hook
+```
+
+```json
+"hooks": { "PreToolUse": [ { "matcher": "mcp__.*", "hooks": [ { "type": "command", "command": "stanchit hook claude-code", "timeout": 10 } ] } ] }
+```
+
+**The control plane is never in the path.** The hook reads files on the machine, the list and the
+MCP configs Claude Code reads, and decides; it sends nothing anywhere. If the control plane is down,
+the hook decides from the list it last received. Like `run --enforce`, it is an opt-in exception to
+"not a proxy", local to the machine: it takes a call's server and tool before Claude Code makes it,
+keeps nothing of its arguments, and never sees its result.
+
+**What it blocks.** An admin chooses the mode on the control plane's Policy page:
+
+| The call | `denied-and-unpinned` (default) | `denied-only` | `approved-only` | `report-only` |
+| --- | --- | --- | --- | --- |
+| To a server your organization denied or retired | deny | deny | deny | allow, recorded as would-deny |
+| To a tool no lock in your organization pins for that server, or a server no lock pins | deny | allow | deny | allow, recorded as would-deny |
+| To a pinned tool of a server not approved yet | allow | allow | deny | allow |
+| To a pinned tool of an approved server | allow | allow | allow | allow |
+| One it cannot decide (below) | allow, unless set to deny | allow, unless set to deny | allow, unless set to deny | allow |
+
+A server is known by how it is reached, as the control plane keys what `device push` sends: the
+command and its arguments without versions or runner flags, or the address without its query
+(`serverIdentity` in `@stanchit/core`). The hook finds the server as Claude Code found it for the
+folder the session started in, by the server's name and the scope Claude Code says its definition
+came from (`mcp_server`, from Claude Code 2.1.274), or without that, by the name in the tool's name:
+the server `~/.claude.json` keeps for the project, then the project's `.mcp.json`, then the person's
+own. Tool names are compared as Claude Code writes them (`files.read` is called `files_read`).
+
+**When it cannot decide, it allows by default.** That is when there is no list on the machine yet,
+the list is older than its limit (a week unless the control plane says otherwise), the server is in
+none of the files `device push` reads (a plugin's, a claude.ai connector, one from managed settings
+or `--mcp-config`), or the hook fails or reaches its own 3-second deadline. An admin can make it deny
+those instead, except with no list at all, where it always allows, and in `report-only`. Claude Code
+lets a call through when a hook cannot start or times out, so a machine without stanchit is not
+locked out either; on Windows without Git Bash it blocks instead, unless the entry sets
+`"onFailure": "continue"` (Claude Code 2.1.295 or later).
+
+**What Claude sees.** A denied call gets a reason naming Stanchit, the server and the tool, why, and
+that an admin approves it in Stanchit. For everything else the hook prints nothing, so Claude Code's
+own permission prompt runs as it would have: the hook never approves a call.
+
+**What it records.** Each decision that is not a plain allow is a line in
+`~/.config/stanchit/hook.jsonl`: the UTC day, the folder, the server's and the tool's names, the
+decision and why. Never the time of the call or anything it was asked. `device push` sends them as
+daily counts and the control plane alerts on a blocked call. At most 8 MiB waits there unsent.
+
+**Deploy it with device management:**
+
+1. Install stanchit globally on every machine, pinned to a version (0.39.0 or later for the hook),
+   as the Jamf script under [Developer machines](#developer-machines-stanchit-device-push) does:
+   `npx` on every tool call would be too slow. If it is installed where Claude Code's `PATH` does not
+   reach, pass the full path: `--hook-command "/usr/local/bin/stanchit hook claude-code"`.
+2. Deploy the drop-in `policy export --hook` writes, as any managed settings. Claude Code keeps
+   managed hooks whatever a user's or a project's settings say, `disableAllHooks` included.
+3. Run `stanchit device push` hourly. After each reading it fetches the list and keeps it in
+   `~/.config/stanchit/policy.json`; `stanchit device status` shows how old it is and its mode.
+
+`policy check --client claude-code --hook` fails a deployed file that does not run the hook. The
+format, and what Claude Code documents about it, is in
+[`docs/policy-formats.md`](docs/policy-formats.md#claude-code).
+
 ### Check a developer machine
 
 `scan` reads every MCP config on the machine, user files included (the table under
@@ -1776,9 +1851,10 @@ scanning, or any AppSec tool that reads SARIF, with no integration to write.
 
 - **Not a proxy or gateway.** It does not sit in the request path at runtime. Being in the
   path is an availability contract, and it turns adoption into a procurement decision. At
-  runtime, the clients enforce what `policy export` writes. The one exception is opt-in:
-  `run --enforce` relays one local stdio server's messages on the machine it runs on, and nothing
-  sits between a client and a remote server.
+  runtime, the clients enforce what `policy export` writes. The two exceptions are opt-in and run
+  on the developer's own machine: `run --enforce` relays one local stdio server's messages, and
+  the runtime hook checks each of Claude Code's MCP tool calls against a list kept there. Neither
+  reaches a control plane during a call, and nothing sits between a client and a remote server.
 - **Not a hosted scanner.** The audit runs where your servers are: stdio servers are local
   processes with your environment, and credentials for gated servers never leave your machine.
   The CLI alone needs no account, and reaches nothing but the servers it audits, the package
@@ -1919,7 +1995,7 @@ files on the machine it runs on and sends the servers they define to the control
 (`POST /api/v1/devices/reading`), under that machine, so the control plane can list developer
 machines' MCP servers beside the projects'. It also counts, from Claude Code's and Codex's session
 logs, how often the agents on the machine called each MCP tool, so the control plane can compare what
-was used with what was approved. Device management (Jamf, Intune, Kandji) runs it on a schedule.
+was used with what was approved. Device management (Jamf, Intune, Kandji) runs it hourly.
 
 **What it reads, and what it does not.** Each MCP client's own config file in the home directory,
 the right-hand column of the table under [30 seconds](#30-seconds), with Kiro's and Amazon Q's agent
@@ -1994,6 +2070,23 @@ days read in full are sent, and the rest is said as a problem. A log it cannot r
 too, and neither stops the configs being sent. `--no-usage`, or `STANCHIT_USAGE=off`, reads no
 session log and no project's config, and sends no `usage`.
 
+**The runtime hook's list, and its record.** After each reading, `device push` asks the control plane
+for the list the [runtime hook](#block-mcp-tool-calls-on-the-machine-the-runtime-hook) decides from
+(`GET /api/v1/devices/policy`) and keeps it in `~/.config/stanchit/policy.json`, written whole and
+renamed over the old one, with when it was fetched and from where. A fetch that fails keeps the list
+already there and fails nothing: the reading has been taken, and the output says the list was not
+refreshed. A control plane from before the hook answers 404, and a push to it is what it always was.
+To a control plane that has served the list, the reading also carries `hook`: what the hook recorded
+on the machine, for each of the last 7 days, folder, server, tool, decision and reason, how many
+calls. The lines leave `hook.jsonl` once a reading takes them. Since the control plane replaces the
+counts for the days a reading covers, the counts already sent are kept in `hook-sent.json` and sent
+again with the next reading until their day is out of the window. The first send that carries them
+says so.
+
+Run `device push` hourly: tool-use alerts and the hook's list are as fresh as the last push. A
+reading replaces the machine's counts for the days it covers, so running it often counts nothing
+twice.
+
 **What identifies the machine.** A random id, made on the first run and kept in
 `~/.config/stanchit/device.json` (under `XDG_CONFIG_HOME` when that is set), never derived from the
 hardware or the person; the hostname; the OS user it runs as; and the platform (`darwin`, `win32`,
@@ -2008,8 +2101,9 @@ version told less than this is told again on its next run, once: the notice it g
 exactly as sent, with when, where to, and what the control plane answered, in
 `~/.config/stanchit/device-last-sent.json`, readable by its owner only. `stanchit device status`
 prints it: the device, the servers by client, file and project, any problems, and the tool calls
-sent, each tool's calls over the 7 days by project, with the projects' own servers among them;
-`--json` prints the file.
+sent, each tool's calls over the 7 days by project, with the projects' own servers among them; and
+where the runtime hook is in use, its list's age, mode and what it does with a call it cannot decide,
+and the decisions it recorded that no reading has carried yet. `--json` prints the file.
 
 ```sh
 STANCHIT_API_URL=https://stanchit.example.com STANCHIT_TOKEN=... npx stanchit device push
@@ -2221,7 +2315,9 @@ captures every server's capability surface, and diffs it against the previous re
 [.github/workflows/crawl.yml](.github/workflows/crawl.yml) runs it daily and keeps the state on a
 `crawl-state` branch. It needs no consent from anyone, has no self-selection, and reports in
 changes per server-year, withholding the figure entirely until enough observation has
-accumulated to support it. The branch also holds `records.json`, a change record of every server
+accumulated to support it. It saves each server as it reads it, so a run that dies part-way is
+recorded from what it had read (`pnpm crawl --finish`), and the servers it had not got to keep
+their previous reading. The branch also holds `records.json`, a change record of every server
 the crawl has read: each run in which it changed what it declares, by severity and kind, from
 11 November 2026 on. `--include-stdio` additionally runs registry packages inside a
 container with no host mounts, no host environment, no privileges, a read-only root and no
@@ -2257,12 +2353,13 @@ where a flag does the same job the flag wins.
 | `STANCHIT_DOCS_URL` | `check --sarif` | Where each finding's "learn more" link points. Unset in this build, so SARIF findings carry no link rather than one that 404s. |
 | `STANCHIT_TELEMETRY_ENDPOINT` | `telemetry` | Where opt-in drift counts are sent. No collector is configured in this build; see above. |
 | `NO_COLOR` | all | Set to anything to turn colour off. Colour is also off when the output is not a terminal, or `TERM=dumb`. |
-| `XDG_CONFIG_HOME` | `login`, `telemetry`, `init`, `check`, `scan`, `device` | Where stored server credentials (`stanchit/auth`), the telemetry preference (`stanchit/config.json`), and the device id and the copy of what `device push` last sent (`stanchit/device.json`, `stanchit/device-last-sent.json`) live. Defaults to `~/.config`. On Linux, also where Zed's settings and VS Code's user data (and so Roo Code's settings) are looked for, and outside Windows where Devin's user directory is (`devin` in it, default `~/.config/devin`), as each of them reads it. |
+| `XDG_CONFIG_HOME` | `login`, `telemetry`, `init`, `check`, `scan`, `device`, `hook` | Where stored server credentials (`stanchit/auth`), the telemetry preference (`stanchit/config.json`), the device id and the copy of what `device push` last sent (`stanchit/device.json`, `stanchit/device-last-sent.json`), and the runtime hook's list and record (`stanchit/policy.json`, `stanchit/hook.jsonl`, `stanchit/hook-sent.json`) live. Defaults to `~/.config`. On Linux, also where Zed's settings and VS Code's user data (and so Roo Code's settings) are looked for, and outside Windows where Devin's user directory is (`devin` in it, default `~/.config/devin`), as each of them reads it. |
 | `COPILOT_HOME`, `APPDATA` | `init`, `check`, `scan`, `device push` | Where the Copilot CLI's config (default `~/.copilot`) and, on Windows, Claude Desktop's, Zed's, VS Code's and Devin's configs are looked for. |
 | `CODEX_HOME`, `GEMINI_CLI_HOME`, `KIRO_HOME` | `init`, `check`, `scan`, `device push` | Where Codex's `config.toml` (default `~/.codex`), Gemini CLI's user settings (in place of the home directory) and Kiro's global settings and agents (default `~/.kiro`) are looked for, as each client reads the variable. |
 | `CLINE_MCP_SETTINGS_PATH`, `CLINE_DATA_DIR`, `CLINE_DIR` | `init`, `check`, `scan`, `device push` | Where Cline's MCP settings are looked for, in that order of precedence, as Cline reads them. Default `~/.cline/data/settings/cline_mcp_settings.json`. |
 | `FLATPAK_XDG_CONFIG_HOME`, `VSCODE_APPDATA`, `VSCODE_PORTABLE` | `init`, `check`, `scan`, `device push` | Where Zed's settings (in a Flatpak) and VS Code's user data, and so Roo Code's settings, are looked for, as Zed and VS Code read them. |
 | `CLAUDE_CONFIG_DIR` | `device push` | Where Claude Code keeps its session logs (`projects` in it) when it is not `~/.claude`. `device push` reads `~/.claude/projects` and, when this is set to an absolute path, its `projects` too. |
+| `CLAUDE_PROJECT_DIR` | `hook` | Set by Claude Code for its hooks: the folder the session started in. The runtime hook looks a call's server up among that folder's servers, and takes the input's `cwd` only when this is not set. |
 
 These are read, never required, and set by the CI provider rather than by you:
 

@@ -29,6 +29,8 @@ export {
   stripIgnoredMeta,
 } from "./lock/normalize";
 export { countRedacted, isCredentialName, REDACTED, redactArgs, redactCommand, redactCwd, redactIssuerFormats, redactPath } from "./lock/credentials";
+export { serverIdentity, stripVersion } from "./lock/identity";
+export type { ServerIdentity } from "./lock/identity";
 export { diffLockfiles } from "./diff/index";
 export { classifySchemaChange } from "./diff/schema";
 export { CHANGE_KINDS, SEVERITY, SEVERITY_RANK, isPluginChange, sortChanges, serversThatShippedNothing, type Change, type ChangeKind, type Severity } from "./diff/types";
@@ -80,9 +82,9 @@ export type {
   PolicySource,
   PolicySubjectKind,
 } from "./policy/model";
-export { CODEX_REFUSE_UNLISTED, CODEX_REFUSE_UNLISTED_PLUGIN, compareCodexRequirements, comparePolicy, generatePolicies, hasDrift, policyDigest } from "./policy/formats";
+export { claudeCodeHooks, CODEX_REFUSE_UNLISTED, CODEX_REFUSE_UNLISTED_PLUGIN, compareCodexRequirements, comparePolicy, DEFAULT_HOOK_COMMAND, DEFAULT_HOOK_TIMEOUT, generatePolicies, hasDrift, HOOK_MATCHER, policyDigest } from "./policy/formats";
 export { enforcedAsPlain, PLUGIN_SERVER_UNWRAPPABLE, wrappedCommand, wrapperProblem, wrapPolicyInput } from "./policy/wrap";
 export type { Wrapper } from "./policy/wrap";
-export type { PolicyDrift, PolicyFile, PolicyOutput } from "./policy/formats";
+export type { ClaudeCodeHook, GenerateOptions, PolicyDrift, PolicyFile, PolicyOutput } from "./policy/formats";
 export { BOM_SPEC_VERSION, bomInputFromLock, cyclonedx, hashesOf, purlOf } from "./bom/cyclonedx";
 export type { BomDecision, BomEntry, BomInput, BomOptions, BomUnaudited } from "./bom/cyclonedx";

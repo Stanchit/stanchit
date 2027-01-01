@@ -6,7 +6,7 @@ appears in the job's Tests tab.
 ```yaml
 version: 2.1
 orbs:
-  stanchit: stanchit/stanchit@0.37.0
+  stanchit: stanchit/stanchit@0.38.0
 workflows:
   audit:
     jobs:

@@ -58,7 +58,7 @@ export interface DriftStats {
     unreachable: number;
     /** The last run stopped at the paging cap, so its corpus is a prefix of the registry. */
     truncatedCorpus: boolean;
-    /** Servers the last run had not started when its deadline came. */
+    /** Servers the last run did not get to before it stopped. */
     notReached: number;
   };
   /**
@@ -248,9 +248,9 @@ export function renderMarkdown(history: History, stats: DriftStats): string {
       : []),
     ...(stats.coverage.notReached > 0
       ? [
-          `This run reached its deadline with **${stats.coverage.notReached} server(s) not started**. They keep`,
-          "their previous reading and count neither as read nor as failing. Each run starts at a different",
-          "point in the corpus, so a run cut short does not leave out the same servers every day.",
+          `This run stopped with **${stats.coverage.notReached} server(s) not read**. They keep their previous`,
+          "reading and count neither as read nor as failing. Each run starts at a different point in the",
+          "corpus, so a run cut short does not leave out the same servers every day.",
           "",
         ]
       : []),

@@ -5,7 +5,7 @@ Pins what your MCP servers declare in `mcp.lock`, and fails the step when it cha
 ## YAML Definition
 
 ```yaml
-- pipe: docker://stanchit/stanchit-pipe:0.37.0
+- pipe: docker://stanchit/stanchit-pipe:0.38.0
 ```
 
 ## Variables
@@ -27,7 +27,7 @@ first:
 - step:
     script:
       - mkdir -p test-results && chmod 777 test-results
-      - pipe: docker://stanchit/stanchit-pipe:0.37.0
+      - pipe: docker://stanchit/stanchit-pipe:0.38.0
         variables:
           JUNIT: "true"
 ```

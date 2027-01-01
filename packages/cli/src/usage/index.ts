@@ -27,7 +27,10 @@ import { homePath } from "../config/discover";
 import { hasControl } from "../lib/controls";
 import type { LockedTransport } from "../lock/types";
 import { codexCalls, codexFolder, codexHome, codexLogFolders, mayHoldCodexCall, mayHoldCodexFolder } from "./codex";
+import { claudeCodeMatcher, claudeProjectOf } from "./names";
 import { projectServersReader, type ProjectServer } from "./projects";
+
+export { claudeCodeName } from "./names";
 
 /** The clients whose session logs are read. */
 export type UsageClient = "claude-code" | "codex";
@@ -142,18 +145,6 @@ const CWD = Buffer.from('"cwd":"');
 export function usageOffByEnv(env: Record<string, string | undefined> = process.env): boolean {
   const value = env["STANCHIT_USAGE"]?.trim().toLowerCase();
   return value === "off" || value === "0" || value === "false" || value === "no";
-}
-
-/**
- * How Claude Code writes a server's name into its tools' names (`Ln` in its bundle): every character
- * but ASCII letters, digits, `_` and `-` becomes `_`, and for a claude.ai connector (`claude.ai
- * Notion`) runs of `_` become one and none is left at either end. A plugin's server is named
- * `plugin:<plugin>:<server>`, so it is written `plugin_<plugin>_<server>`. The tool's own name is
- * written the same way, which is why a tool is sent as the log writes it.
- */
-export function claudeCodeName(name: string): string {
-  const written = name.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return name.startsWith("claude.ai ") ? written.replace(/_+/g, "_").replace(/^_|_$/g, "") : written;
 }
 
 /** Where Claude Code keeps its session logs: `~/.claude/projects`, and `$CLAUDE_CONFIG_DIR/projects` when that is set. */
@@ -454,16 +445,14 @@ function attributor(
         return found && "tool" in call ? { ...found, tool: call.tool } : undefined;
       };
     }
-    const project = at === null ? undefined : projects.find((key) => at === key || at.startsWith(key.endsWith("/") ? key : `${key}/`));
+    const project = at === null ? undefined : claudeProjectOf(projects, at);
     for (const name of project === undefined ? [] : (local.get(project) ?? [])) servers.set(name, { server: name, project: project ?? null });
 
-    const written = new Map<string, Omit<Found, "tool"> | null>();
-    for (const [name, found] of servers) written.set(claudeCodeName(name), written.has(claudeCodeName(name)) ? null : found);
-    const prefixes = [...written].map(([name, found]) => ({ prefix: `mcp__${name}__`, found })).sort((a, b) => b.prefix.length - a.prefix.length);
+    const match = claudeCodeMatcher(servers);
     return (call) => {
       if (!("name" in call)) return undefined;
-      const match = prefixes.find(({ prefix }) => call.name.length > prefix.length && call.name.startsWith(prefix));
-      return match?.found ? { ...match.found, tool: call.name.slice(match.prefix.length) } : undefined;
+      const matched = match(call.name);
+      return matched === undefined ? undefined : { ...matched.found, tool: matched.tool };
     };
   };
 

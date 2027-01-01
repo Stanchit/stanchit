@@ -12,6 +12,53 @@ telemetry). Renaming a change kind breaks every consumer that matched on it.
 
 Nothing yet.
 
+## [0.39.0] - 2026-12-31
+
+### Added
+
+- **`stanchit hook claude-code` checks each MCP tool call on a developer's machine.** It is a Claude
+  Code `PreToolUse` hook that denies a call the organization's policy in the control plane does not
+  allow, from a list `device push` keeps on the machine. By default it denies a call to a server the
+  organization denied or retired, and to a tool no lock in the organization pins for that server;
+  the Policy page offers denied servers only, approved servers only, and report-only. The control
+  plane is never in a call's path: the hook reads the list and the MCP configs on the machine and
+  decides, and with the control plane down it decides from the list it last received. When it cannot decide (no list yet, a list older
+  than its limit, a server in none of the files `device push` reads, an error of its own or its
+  3-second deadline) it allows the call and records it, unless the organization chose to deny; with
+  no list at all it always allows. A deny tells Claude the server, the tool, why, and that an admin
+  approves it in Stanchit. Anything else prints nothing, so Claude Code's own permission prompt runs
+  as before: the hook never approves a call. It finds a server as Claude Code did, by the `mcp_server`
+  Claude Code 2.1.274 sends or by the tool's name, and keys it as the control plane keys what
+  `device push` sent. It records what it did not simply allow in `~/.config/stanchit/hook.jsonl`,
+  by day, folder, server and tool, keeping nothing of a call's arguments and never its time. A call takes it about 80 ms
+  on a laptop, Node's own start included. Like `run --enforce`, it is an opt-in exception to "not a
+  proxy" that runs on the developer's own machine.
+- **`policy export --hook` puts the hook into Claude Code's managed-settings drop-in**, for every MCP
+  tool (`mcp__.*`) with a 10-second timeout, and `--hook-command` names how Claude Code starts it.
+  Device management installs stanchit globally at a pinned version, since `npx` on every tool call
+  would be too slow. Without `--hook` every file `policy export` writes is byte for byte what it was.
+  `policy check --hook` fails a deployed Claude Code file that does not run the hook.
+- **`device push` keeps the hook's list and sends what the hook recorded.** After each reading it
+  fetches `GET /api/v1/devices/policy` and keeps the answer in `~/.config/stanchit/policy.json`. A
+  fetch that fails keeps the list already there and fails nothing, and a control plane from before
+  the hook answers 404 and is sent the reading it always was. A reading to a control plane that has
+  served the list carries `hook`: daily counts of the hook's decisions by folder, server, tool,
+  decision and reason, over the last 7 days. The control plane replaces the counts for the days a
+  reading covers, so the counts already sent are kept on the machine and sent again until their day
+  leaves the window, and a second push in an hour counts nothing twice. The person is told before
+  the first send that carries them. `device status` shows the list's age, its mode and what it does
+  with a call it cannot decide, and the decisions no reading has carried yet. The README now says to
+  run `device push` hourly, which keeps tool-use alerts and the hook's list fresh.
+- **`@stanchit/core` exports `serverIdentity`**, the control plane's key for a server from how it is
+  reached (versions and runner flags left out, an address normalized), held to answers the control
+  plane's own function gave. `generatePolicies` takes `{ hook }`, with `claudeCodeHooks`,
+  `HOOK_MATCHER`, `DEFAULT_HOOK_COMMAND` and `DEFAULT_HOOK_TIMEOUT` beside it.
+
+### Changed
+
+- **Every command but `hook` loads a little later.** The entry point dispatches `stanchit hook` before
+  loading the rest of the CLI, so the hook starts without evaluating the code of every other command.
+  The others start about 6 ms slower for it.
 ## [0.38.0] - 2026-12-29
 
 ### Added

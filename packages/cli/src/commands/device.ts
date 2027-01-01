@@ -25,8 +25,14 @@
  * sends and where, and every send is kept in a file that `device status` prints. What it reads has
  * grown since the first version, so the notice has a version, kept in `device.json`, and a machine
  * told less than it now does is told again.
+ *
+ * For the runtime hook (`stanchit hook claude-code`), after each report it fetches the list the hook
+ * decides from (`GET /api/v1/devices/policy`) and keeps it in `policy.json`; a fetch that fails keeps
+ * the list it had and fails nothing. It sends what the hook recorded, as daily counts in the
+ * reading's `hook`, to a control plane that has served it a list (`hook/record.ts`).
  */
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { homedir, hostname, userInfo } from "node:os";
 import { isAbsolute, join } from "node:path";
@@ -36,7 +42,7 @@ import { CONTROL_REASON, describeServers } from "../config/described";
 import { CLIENT_MAP_KEY, readServerEntries } from "../config/parsers";
 import type { ConfigFile } from "../config/types";
 import type { AccessHints } from "@stanchit/core/config/access";
-import { configHome } from "../lib/config-home";
+import { stanchitHome } from "../lib/config-home";
 import { hasControl } from "../lib/controls";
 import { EXIT_CLEAN, EXIT_INCOMPLETE, type ExitCode } from "../lib/exit";
 import { bold, dim, green, red, visibleControls, yellow } from "../lib/ui";
@@ -45,6 +51,9 @@ import type { ClientKind, LockedTransport } from "../lock/types";
 import { writeOwnerOnly } from "../mcp/oauth";
 import { boundReason } from "../mcp/types";
 import { describeRefusal } from "../report/push-error";
+import { collectHookCounts, pendingHookLines, settleHookCounts, type CollectedHook, type HookReport } from "../hook/record";
+import { hookLogPath } from "../hook/log";
+import { isStale, MAX_POLICY_BYTES, policyPath, readKeptPolicy, readRuntimePolicy, type KeptPolicy } from "../hook/policy";
 import { readDeviceUsage, sessionLogFolders, USAGE_LIMITS, usageOffByEnv, type DeviceUsage } from "../usage";
 import { refuseApiUrl, UNSENDABLE } from "./push";
 
@@ -105,11 +114,6 @@ const MAX_IDENTITY = 255;
 const MAX_PROBLEM_FILE = 1_000;
 const MAX_PROJECT = 1_000;
 const MAX_PROBLEM_REASON = 2_000;
-
-/** This tool's folder in the config home, where `login`, telemetry and the sandbox keep theirs. */
-function stanchitHome(): string {
-  return join(configHome(), "stanchit");
-}
 
 /** The device's id, made once. */
 export function devicePath(): string {
@@ -260,26 +264,26 @@ async function sentBefore(): Promise<boolean> {
 const NOTICE_CONFIGS = 1;
 const NOTICE_USAGE = 3;
 
-/** The notice version `device.json` keeps, or 0, and whether the notice said that addresses are sent too. */
-async function noticeGiven(): Promise<{ version: number; targets: boolean }> {
+/** The notice version `device.json` keeps, or 0, and whether the notice said that addresses, and the hook's record, are sent too. */
+async function noticeGiven(): Promise<{ version: number; targets: boolean; hook: boolean }> {
   try {
     const held = JSON.parse(await readFile(devicePath(), "utf8")) as unknown;
     const kept = typeof held === "object" && held !== null ? (held as Record<string, unknown>) : {};
     const notice = kept["notice"];
-    return { version: typeof notice === "number" && Number.isInteger(notice) ? notice : 0, targets: kept["noticeTargets"] === true };
+    return { version: typeof notice === "number" && Number.isInteger(notice) ? notice : 0, targets: kept["noticeTargets"] === true, hook: kept["noticeHook"] === true };
   } catch {
-    return { version: 0, targets: false };
+    return { version: 0, targets: false, hook: false };
   }
 }
 
 /** Keeps the notice version in `device.json`, beside the id, which is written back as it was read. */
-async function keepNotice(version: number, targets: boolean): Promise<void> {
+async function keepNotice(version: number, targets: boolean, hook: boolean): Promise<void> {
   const path = devicePath();
   try {
     const held = JSON.parse(await readFile(path, "utf8")) as unknown;
     // Only a file that holds an id: the next run would otherwise make a new device of this machine.
     if (!deviceFile.safeParse(held).success) return;
-    await writeOwnerOnly(path, `${JSON.stringify({ ...(held as Record<string, unknown>), notice: version, ...(targets ? { noticeTargets: true } : {}) }, null, 2)}\n`);
+    await writeOwnerOnly(path, `${JSON.stringify({ ...(held as Record<string, unknown>), notice: version, ...(targets ? { noticeTargets: true } : {}), ...(hook ? { noticeHook: true } : {}) }, null, 2)}\n`);
   } catch {
     // Not kept, so the notice is given again on the next run, which errs on the side of telling.
   }
@@ -321,6 +325,13 @@ const lastSent = z.object({
         servers: z.array(z.object({ name: z.string(), client: z.string(), file: z.string(), project: z.string(), transport: shownTransport })).optional(),
         unmatched: z.number(),
         problems: z.array(z.object({ file: z.string(), reason: z.string() })),
+      })
+      .optional(),
+    // Absent from a send by a version without the runtime hook, and from a machine where it recorded nothing.
+    hook: z
+      .object({
+        window: z.object({ from: z.string(), to: z.string() }),
+        rows: z.array(z.object({ day: z.string(), folder: z.string().nullable(), server: z.string(), tool: z.string(), decision: z.string(), reason: z.string(), count: z.number() })),
       })
       .optional(),
   }),
@@ -418,6 +429,24 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
     else usage = { ...read.usage, problems: read.usage.problems.map(sendable).map((problem) => ({ ...problem, file: cut(problem.file, MAX_PROBLEM_FILE) })) };
   }
 
+  /*
+   * The runtime hook's record goes only to a control plane known to take it: one that served this
+   * machine the hook's list (`GET /api/v1/devices/policy`) when this command last ran against it. One
+   * from before the hook answers that request 404 and is never sent `hook`, so a reading to it is
+   * the reading it has always taken. (A control plane drops a key its reading schema does not know,
+   * so this is the safer of two safe answers.) The first report to a new control plane carries none:
+   * the list is fetched after a report, and the record waits on the machine for the next.
+   */
+  const kept = await readKeptPolicy();
+  const hookTaken = kept !== undefined && !("problem" in kept) && kept.api === apiUrl;
+  let hook: CollectedHook | undefined;
+  let hookLeftOut: string | undefined;
+  if (hookTaken) {
+    const collected = await collectHookCounts().catch((error: unknown) => ({ omitted: `the hook's record could not be read: ${(error as Error).message}` }));
+    if (collected !== undefined && "omitted" in collected) hookLeftOut = collected.omitted;
+    else hook = collected;
+  }
+
   const body = {
     device: { id: device.id, hostname: machine, user, os: process.platform },
     collectorVersion: VERSION,
@@ -426,6 +455,7 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
     // On one line: a control plane refuses a report whose reasons carry a parser's line breaks.
     problems: configs.problems.map(sendable),
     ...(usage === undefined ? {} : { usage }),
+    ...(hook === undefined ? {} : { hook: hook.report }),
   };
 
   /*
@@ -440,7 +470,9 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
   const more = readUsage && told < NOTICE_USAGE;
   // Turned on by whoever manages the machine, so its person is told whenever it first is.
   const moreTargets = targets && !given.targets;
-  const tell = !sent || more || moreTargets;
+  // Deployed by whoever manages the machine too: told the first time its record is sent.
+  const moreHook = hook !== undefined && !given.hook;
+  const tell = !sent || more || moreTargets || moreHook;
   if (tell) {
     const read = configs.filesRead.map((path) => visibleControls(homePath(path)));
     const logs = sessionLogFolders()
@@ -449,7 +481,7 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
     process.stderr.write(
       [
         sent
-          ? `${yellow("note:")} stanchit device push now ${more ? `reads more than when it last said so: ${told < NOTICE_CONFIGS + 1 ? "Claude Code's and Codex's session logs" : "Codex's session logs"}, and the MCP config of the projects agents worked in` : "also sends where the variables in your MCP configs point"}. Each time it runs, stanchit device push:`
+          ? `${yellow("note:")} stanchit device push now ${more ? `reads more than when it last said so: ${told < NOTICE_CONFIGS + 1 ? "Claude Code's and Codex's session logs" : "Codex's session logs"}, and the MCP config of the projects agents worked in` : moreTargets ? "also sends where the variables in your MCP configs point" : "also sends what the runtime hook recorded on this machine"}. Each time it runs, stanchit device push:`
           : `${yellow("note:")} nothing has been sent from this machine yet. Each time it runs, stanchit device push:`,
         `  reads  ${read.length > 0 ? read.join(", ") : "no MCP client config file, as none exists in this home directory"}`,
         "         (each MCP client's own config file in the home directory, with the servers ~/.claude.json keeps",
@@ -462,6 +494,7 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
               "         file of the project",
             ]
           : []),
+        ...(hook !== undefined ? [`         and the runtime hook's record of the MCP tool calls it did not simply allow (${visibleControls(homePath(hookLogPath()))})`] : []),
         "  sends  each server's name, client, file and how it is reached, with environment values, header values",
         "         and credentials left out, and for a server ~/.claude.json keeps for one project, that project",
         `         folder's path; and this machine's hostname (${visibleControls(machine)}), the OS user (${visibleControls(user)}),`,
@@ -479,6 +512,13 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
               "         content or the time of a call; and how each project server that was called is reached, as above",
             ]
           : []),
+        ...(hook !== undefined
+          ? [
+              "         and from the hook's record only names and counts: for each day, folder, server and tool, how many",
+              "         calls the hook blocked, would have blocked, or could not check, and why; never an argument or the",
+              "         time of a call",
+            ]
+          : []),
         `  to     ${visibleControls(apiUrl)}`,
         `  keeps  a copy of what it sent in ${visibleControls(homePath(lastSentPath()))}; stanchit device status shows it`,
         readUsage ? "  --no-usage, or STANCHIT_USAGE=off, leaves the session logs unread" : "  it reads no session log (--no-usage or STANCHIT_USAGE=off)",
@@ -490,6 +530,8 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
     process.stderr.write(`${yellow("not read:")} ${visibleControls(problem.file)}: ${visibleControls(problem.reason)}\n`);
   }
   if (usageLeftOut !== undefined) process.stderr.write(`${yellow("tool calls not sent:")} ${visibleControls(usageLeftOut)}\n`);
+  for (const problem of hook?.problems ?? []) process.stderr.write(`${yellow("hook record:")} ${visibleControls(problem)}\n`);
+  if (hookLeftOut !== undefined) process.stderr.write(`${yellow("hook decisions not sent:")} ${visibleControls(hookLeftOut)}\n`);
 
   const payload = JSON.stringify(body);
   let response: Response;
@@ -526,7 +568,11 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
     // Sent all the same, so not a failure of the run; the person just cannot see it here.
     process.stderr.write(`${red("not kept:")} the copy of what was sent could not be written to ${visibleControls(homePath(lastSentPath()))}: ${visibleControls((error as Error).message)}\n`);
   }
-  if (tell && (readUsage || targets)) await keepNotice(readUsage ? NOTICE_USAGE : Math.max(NOTICE_CONFIGS, given.version), targets || given.targets);
+  if (tell && (readUsage || targets || hook !== undefined)) await keepNotice(readUsage ? NOTICE_USAGE : Math.max(NOTICE_CONFIGS, given.version), targets || given.targets, hook !== undefined || given.hook);
+  // Taken, so its lines leave `hook.jsonl`, and its counts are kept to be sent again for their days.
+  const hookUnsettled = hook === undefined ? undefined : await settleHookCounts(hook);
+  // After the report, so a control plane that cannot serve the list has still taken the reading.
+  const list = await refreshPolicy(apiUrl, token, options.timeoutMs);
 
   const lines = [`${green("✓")} sent ${body.servers.length} server(s) from ${bold(visibleControls(machine))} to ${visibleControls(apiUrl)}`];
   if (usage) {
@@ -534,6 +580,7 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
     const unmatched = usage.unmatched > 0 ? `, ${usage.unmatched} of them to a server no config it read names` : "";
     lines.push(`  and ${calls} MCP tool call(s) counted from session logs, ${usage.window.from} to ${usage.window.to}${unmatched}`);
   }
+  if (hook !== undefined) lines.push(`  and ${hookCount(hook.report)} decision(s) of the runtime hook, ${hook.report.window.from} to ${hook.report.window.to}`);
   if (answer) {
     // The control plane's words, escaped like any text this tool did not write.
     if (answer.servers !== body.servers.length) lines.push(`  ${yellow("note:")} the control plane recorded ${answer.servers} of them`);
@@ -541,8 +588,82 @@ async function devicePush(options: DeviceOptions): Promise<ExitCode> {
   } else {
     lines.push(`  ${yellow("note:")} the control plane took the reading, and its answer did not say where to see it`);
   }
+  if (hookUnsettled !== undefined) lines.push(`  ${yellow("note:")} ${visibleControls(hookUnsettled)}`);
+  lines.push(...listLines(list, kept));
   process.stdout.write(`${lines.join("\n")}\n`);
   return EXIT_CLEAN;
+}
+
+function hookCount(report: HookReport): number {
+  return report.rows.reduce((sum, row) => sum + row.count, 0);
+}
+
+type Refreshed = { kept: KeptPolicy } | { failed: string; notServed?: true };
+
+/**
+ * Fetches the runtime hook's list and keeps it, written whole beside the old one and renamed over
+ * it. Whatever goes wrong, the list already on the machine stays, and the reading stands.
+ */
+async function refreshPolicy(apiUrl: string, token: string, timeoutMs: number): Promise<Refreshed> {
+  let response: Response;
+  try {
+    response = await fetch(`${apiUrl}/api/v1/devices/policy`, {
+      headers: { authorization: `Bearer ${token}`, accept: "application/json", "user-agent": USER_AGENT },
+      // As for the reading: a redirect would take the token with it.
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (error) {
+    return { failed: `the control plane could not be reached for it: ${(error as Error).message.split(token).join("[redacted]")}` };
+  }
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => {});
+    return { failed: "this control plane serves no list to developer machines (404); it predates the runtime hook", notServed: true };
+  }
+  if (!response.ok) return { failed: describeRefusal(response.status, (await response.text().catch(() => "")).split(token).join("[redacted]")).text };
+  const declared = Number(response.headers.get("content-length") ?? "0");
+  if (declared > MAX_POLICY_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    return { failed: `the list is larger than the ${MAX_POLICY_BYTES / 1024 / 1024} MiB this version keeps` };
+  }
+  const text = await response.text().catch(() => undefined);
+  if (text === undefined) return { failed: "the control plane's answer could not be read" };
+  if (text.length > MAX_POLICY_BYTES) return { failed: `the list is larger than the ${MAX_POLICY_BYTES / 1024 / 1024} MiB this version keeps` };
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { failed: "the control plane's answer is not JSON" };
+  }
+  const policy = readRuntimePolicy(value);
+  if ("problem" in policy) return { failed: `the list is not one this version of stanchit reads: ${policy.problem}` };
+  const kept: KeptPolicy = { ...policy, fetchedAt: new Date().toISOString(), api: apiUrl };
+  try {
+    await writeOwnerOnly(policyPath(), `${JSON.stringify(kept, null, 2)}\n`);
+  } catch (error) {
+    return { failed: `it could not be kept in ${homePath(policyPath())}: ${(error as Error).message}` };
+  }
+  return { kept };
+}
+
+/**
+ * What the push says of the list. A control plane from before the hook is said only to a machine
+ * that uses the hook (it has a list or a record): on every other, a push to one reads as it always has.
+ */
+function listLines(list: Refreshed, before: KeptPolicy | { problem: string } | undefined): string[] {
+  if ("kept" in list) {
+    const { hook, servers } = list.kept;
+    return [`  ${dim(`runtime hook list: ${servers.length} server(s), ${hook.mode}, a call it cannot decide: ${hook.onUnknown}; kept in ${homePath(policyPath())}`)}`];
+  }
+  const inUse = before !== undefined || existsSync(hookLogPath());
+  if (list.notServed === true && !inUse) return [];
+  const stays =
+    before === undefined
+      ? "There is none on this machine, so the hook allows every MCP tool call."
+      : "problem" in before
+        ? `The one on this machine cannot be read (${before.problem}), so the hook treats every call as one it cannot decide.`
+        : `The one fetched ${before.fetchedAt || "before"} stays in place.`;
+  return [`  ${yellow("note:")} the runtime hook's list was not refreshed: ${visibleControls(list.failed)}. ${visibleControls(stays)}`];
 }
 
 /** A path within a bound, said to be cut. */
@@ -594,6 +715,40 @@ function usageLines(usage: z.infer<typeof lastSent>["body"]["usage"], shown: (va
   return lines;
 }
 
+/** How long ago a time was, in words. */
+function age(ms: number): string {
+  const hours = Math.max(0, Math.floor(ms / 3_600_000));
+  return hours < 48 ? `${hours} hour(s) old` : `${Math.floor(hours / 24)} day(s) old`;
+}
+
+/**
+ * The runtime hook on this machine: the list it decides from, how old it is and what it says, and
+ * the decisions it recorded that no report has carried yet. Nothing when the hook was never in use.
+ */
+async function hookStatus(now: Date = new Date()): Promise<string[]> {
+  const kept = await readKeptPolicy();
+  const pending = await pendingHookLines();
+  if (kept === undefined && pending.total === 0 && !existsSync(hookLogPath())) return [];
+  const lines = [bold("Runtime hook")];
+  if (kept === undefined) {
+    lines.push(`  list      none on this machine yet: stanchit device push keeps the one the control plane serves; until then the hook allows every MCP tool call`);
+  } else if ("problem" in kept) {
+    lines.push(`  list      ${visibleControls(homePath(policyPath()))} cannot be read (${visibleControls(kept.problem)}), so the hook treats every call as one it cannot decide`);
+  } else {
+    const made = Date.parse(kept.generatedAt);
+    lines.push(`  list      ${kept.servers.length} server(s), made ${visibleControls(kept.generatedAt)} (${age(now.getTime() - made)}), from ${visibleControls(kept.api || "an unknown control plane")}`);
+    lines.push(`  mode      ${kept.hook.mode}; a call it cannot decide: ${kept.hook.onUnknown}`);
+    if (isStale(kept, now)) lines.push(`  ${yellow("stale")}     older than ${kept.staleAfterHours} hours, so the hook treats every call as one it cannot decide (${kept.hook.mode === "report-only" ? "allowed" : kept.hook.onUnknown === "deny" ? "denied" : "allowed"})`);
+  }
+  if (pending.total === 0) lines.push(`  not sent  no decision`);
+  else {
+    const decisions = [...pending.byDecision].map(([decision, count]) => `${count} ${decision}`).join(", ");
+    const reasons = [...pending.byReason].map(([reason, count]) => `${count} ${reason}`).join(", ");
+    lines.push(`  not sent  ${pending.total} decision(s) on ${pending.days.size} day(s): ${decisions} (${reasons})`);
+  }
+  return lines;
+}
+
 async function deviceStatus(options: DeviceOptions): Promise<ExitCode> {
   const path = lastSentPath();
   let text: string;
@@ -606,7 +761,11 @@ async function deviceStatus(options: DeviceOptions): Promise<ExitCode> {
       return EXIT_INCOMPLETE;
     }
     if (options.json) process.stdout.write("null\n");
-    else process.stdout.write(`Nothing has been sent from this machine by stanchit device push.\n${dim(`A copy of what it sends is kept in ${visibleControls(homePath(path))}.`)}\n`);
+    else {
+      process.stdout.write(`Nothing has been sent from this machine by stanchit device push.\n${dim(`A copy of what it sends is kept in ${visibleControls(homePath(path))}.`)}\n`);
+      const hook = await hookStatus();
+      if (hook.length > 0) process.stdout.write(`\n${hook.join("\n")}\n`);
+    }
     return EXIT_CLEAN;
   }
   let raw: unknown;
@@ -659,7 +818,15 @@ async function deviceStatus(options: DeviceOptions): Promise<ExitCode> {
     for (const problem of body.problems) lines.push(`  ${yellow(shown(problem.file))}: ${shown(problem.reason)}`);
   }
   lines.push("", ...usageLines(body.usage, shown));
+  if (body.hook !== undefined) {
+    const decisions = new Map<string, number>();
+    for (const row of body.hook.rows) decisions.set(row.decision, (decisions.get(row.decision) ?? 0) + row.count);
+    const total = [...decisions.values()].reduce((sum, count) => sum + count, 0);
+    lines.push("", `${total} decision(s) of the runtime hook sent, ${shown(body.hook.window.from)} to ${shown(body.hook.window.to)} (UTC)${total > 0 ? `: ${[...decisions].map(([decision, count]) => `${count} ${shown(decision)}`).join(", ")}` : ""}`);
+  }
   lines.push("", dim(`Kept in ${shown(homePath(path))}.`));
+  const hook = await hookStatus();
+  if (hook.length > 0) lines.push("", ...hook);
   process.stdout.write(`${lines.join("\n")}\n`);
   return EXIT_CLEAN;
 }

@@ -70,12 +70,23 @@ let server: Server;
 let origin = "";
 const received: Received[] = [];
 let answer: { status: number; body: unknown } = { status: 201, body: {} };
+/*
+ * The runtime hook's list, asked for after each reading (`device-policy.test.ts` answers it). Here,
+ * as a control plane from before the hook answers it: not found. Its requests are kept apart, so
+ * `received` holds the readings alone.
+ */
+const policyRequests: Received[] = [];
 
 beforeAll(async () => {
   server = createServer((request, response) => {
     let body = "";
     request.on("data", (chunk) => (body += chunk));
     request.on("end", () => {
+      if (request.method === "GET" && request.url === "/api/v1/devices/policy") {
+        policyRequests.push({ method: request.method, url: request.url, headers: request.headers, body });
+        response.writeHead(404, { "content-type": "application/json" }).end(JSON.stringify({ error: "not_found" }));
+        return;
+      }
       received.push({ method: request.method, url: request.url, headers: request.headers, body });
       response.writeHead(answer.status, { "content-type": "application/json" }).end(JSON.stringify(answer.body));
     });
@@ -116,6 +127,7 @@ afterEach(async () => {
   }
   saved.clear();
   received.length = 0;
+  policyRequests.length = 0;
   machine.hostname = undefined;
   await Promise.all(dirs.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
@@ -232,6 +244,11 @@ describe("device push", () => {
     expect(run.stdout).toContain(`✓ sent 5 server(s) from ${hostname()} to ${origin}`);
     expect(run.stdout).toContain(`${origin}/devices/dev_01`);
     expect(run.stderr).toContain("not read: ~/.codeium/windsurf/mcp_config.json: not valid JSON");
+
+    // After the reading, the runtime hook's list is asked for; a control plane without it changes nothing that is said.
+    expect(policyRequests).toHaveLength(1);
+    expect(policyRequests[0]?.headers["authorization"]).toBe("Bearer stch_device_test");
+    expect(run.stdout).toBe(`✓ sent 5 server(s) from ${hostname()} to ${origin}\n  and 0 MCP tool call(s) counted from session logs, ${(body["usage"] as { window: { from: string } }).window.from} to ${(body["usage"] as { window: { to: string } }).window.to}\n  ${origin}/devices/dev_01\n`);
   });
 
   it("puts no credential's value in the request, the record or the output", async () => {

@@ -87,6 +87,14 @@ describe("what SECURITY.md and the README say", () => {
     }
   });
 
+  it("say plainly that the runtime hook keeps the control plane out of a call's path, and allows what it cannot decide unless told to deny", () => {
+    expect(README).toContain("**The control plane is never in the path.** The hook reads files on the machine, the list and the\nMCP configs Claude Code reads, and decides; it sends nothing anywhere.");
+    expect(README).toContain("it is an opt-in exception to\n\"not a proxy\"");
+    expect(README).toContain("**When it cannot decide, it allows by default.**");
+    expect(README).toContain("Run `device push` hourly");
+    expect(SECURITY).toContain("**The person whose machine it is getting round the runtime hook.**");
+  });
+
   it("say plainly that run --enforce filters what passes through it and contains nothing", () => {
     expect(README).toContain("`--enforce` filters what passes through `run`: the server's stdin and stdout. It is not a boundary\nagainst the server's own code.");
     expect(SECURITY).toContain("It is not a boundary against the server's\n  code.");
