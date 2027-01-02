@@ -30,7 +30,7 @@
         {
           "name": "create_deal",
           "title": "Create escrow deal",
-          "description": "Create (pre-register) a Paylane escrow deal: POST /deals. payer is the buyer (the signer), payee is the provider (gets paid). Under 25 USDC defaults to instant (deliverable schema-validated before funds move, atomic settle); 25 USDC and up defaults to held (on-chain hold, release or full refund after expiry); mode:\"held\" is honored at ANY amount, mode:\"instant\" is rejected at or above 25 USDC. Caps: 100 USDC/deal, 500 USDC/day. expected_schema is the JSON Schema the deliverable must satisfy — schemas that accept anything are rejected. Returns the dealId, fee quote, and sign.dealIntent (the exact EIP-712 typed data the BUYER signs externally; this server never signs) plus sign.permit when a USDC permit is also required. Creating a deal moves no funds.",
+          "description": "Create (pre-register) a Paylane escrow deal: POST /deals. payer is the buyer (the signer), payee is the provider (gets paid). Under 25 USDC defaults to instant (deliverable schema-validated before funds move, atomic settle); 25 USDC and up defaults to held (on-chain hold, release or full refund after expiry); mode:\"held\" is honored at ANY amount, mode:\"instant\" is rejected at or above 25 USDC. Caps: 100 USDC/deal, 500 USDC/day. expected_schema is the JSON Schema the deliverable must satisfy — schemas that accept anything are rejected. verify_required:true gates the release on a passing Paylane Verify check over the rules locked at funding (held mode only; rejected with instant mode or milestones). Returns the dealId, fee quote, and sign.dealIntent (the exact EIP-712 typed data the BUYER signs externally; this server never signs) plus sign.permit when a USDC permit is also required. Creating a deal moves no funds.",
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
@@ -90,9 +90,17 @@
                 "pattern": "^0x[0-9a-fA-F]{64}$",
                 "type": "string"
               },
+              "sources_path": {
+                "description": "Optional JSON path (e.g. \"$.sources\") to the cited-source list inside the deliverable, checked by Verify on gated deals. Semantic rules belong inside expected_schema as \"x-paylane-semantic\".",
+                "type": "string"
+              },
               "task_type": {
                 "description": "Optional task-type label for revenue breakdowns.",
                 "type": "string"
+              },
+              "verify_required": {
+                "description": "Verify-gated deal: release requires a passing Paylane Verify result over the rules locked at funding (the worker runs Verify itself on desk deliveries). Held mode only — combined with instant mode or milestones the worker rejects creation. The flag is signed into the buyer desk authorization as its own field.",
+                "type": "boolean"
               }
             },
             "required": ["expected_schema", "payee", "payer"],
@@ -111,7 +119,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:81efd4fc60ff7680b4f4a384c71910600d990b6e36edbc8360761eaf9b8009ce"
+          "digest": "sha256:06356203df62b504d11ca4097136bdecd91e596e3465527f9b42749d91c509ab"
         },
         {
           "name": "discover",
@@ -170,7 +178,7 @@
         {
           "name": "get_fees_quote",
           "title": "Fee quote",
-          "description": "Exact Paylane fee quote for an amount in atomic USDC (GET /fees/quote). Instant schedule: 1.5% flat, minimum fee 0.001 USDC. Held schedule (held=true): 2% under 100 USDC, 1.5% at or above, minimum fee 0.01 USDC. Fee is charged only at settlement/release and never exceeds the deal amount; refunds are free.",
+          "description": "Exact Paylane fee quote for an amount in atomic USDC (GET /fees/quote). Instant schedule: 1.5% flat, minimum fee 0.001 USDC. Held schedule (held=true): 2% under 100 USDC, 1.5% at or above, minimum fee 0.01 USDC. Fee is charged only at settlement/release and never exceeds the deal amount; refunds are free. Without held=true the quote follows the deal default: instant under 25 USDC, held at 25 USDC and up. The mode field in the answer says which one was quoted.",
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
@@ -185,8 +193,7 @@
                 "type": "string"
               },
               "held": {
-                "default": false,
-                "description": "Quote the held-escrow schedule instead of instant.",
+                "description": "true quotes held escrow at any amount. Omitted or false follows the deal default: instant under 25 USDC, held at 25 USDC and up.",
                 "type": "boolean"
               },
               "referrer": {
@@ -215,7 +222,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:126579db8fe5fb490ea134558650c4f3bc0b6a7726d4acba2341cb1ccf4295b3"
+          "digest": "sha256:4756c0944ab24e3d56b5cd92e03ac48618ed3605e35b6405a1a1ff0a2601d5cf"
         },
         {
           "name": "get_provider_profile",
@@ -406,7 +413,7 @@
         {
           "name": "release_deal",
           "title": "Release held deal",
-          "description": "Release a funded HELD deal to the provider: POST /deals/{dealId}/release. The deliverable is validated against the deal expectedSchema first; a mismatch moves nothing. Buyer authorization is required: release_signature is the buyer EIP-712 ReleaseApproval signature over the ON-CHAIN deal id (this server never signs). Without it the worker answers 401 RELEASE_BUYER_SIGNATURE_REQUIRED; a non-buyer signature gets 403 — a provider cannot release its own deal. Held fee schedule applies at release.",
+          "description": "Release a funded HELD deal to the provider: POST /deals/{dealId}/release. The deliverable is validated against the deal expectedSchema first; a mismatch moves nothing. Buyer authorization is required: release_signature is the buyer EIP-712 ReleaseApproval signature over the ON-CHAIN deal id (this server never signs). Without it the worker answers 401 RELEASE_BUYER_SIGNATURE_REQUIRED; a non-buyer signature gets 403 — a provider cannot release its own deal. Verify-GATED deals (create_deal with verify_required) additionally require verify_result: the signed Verify result for THIS deal, obtained from POST /verify/work (or the validate_work tool) with the deal rules, the deliverable, and context {dealId} — a missing, failed, needs-review, unsigned, expired or wrong-deal result is rejected and nothing moves. Held fee schedule applies at release.",
           "inputSchema": {
             "additionalProperties": false,
             "properties": {
@@ -422,6 +429,11 @@
                 "description": "Buyer EIP-712 ReleaseApproval signature over the on-chain deal id.",
                 "pattern": "^0x[0-9a-fA-F]+$",
                 "type": "string"
+              },
+              "verify_result": {
+                "additionalProperties": true,
+                "description": "Verify-gated deals only: the signed result object returned by POST /verify/work for this deal (pass the whole response or its signed object). Must be a passing, unexpired result bound to this dealId, the locked rules and this deliverable.",
+                "type": "object"
               }
             },
             "required": ["deal_id", "deliverable_payload"],
@@ -440,7 +452,7 @@
             "openWorld": true,
             "readOnly": false
           },
-          "digest": "sha256:2009e721e35489e78b7378aff251927aabef10058dacaa2da27616e1db16f351"
+          "digest": "sha256:0ba8fb88c903c57e39b33a7843f89f03a90e5817c18a08a3e87c95266d62cf14"
         },
         {
           "name": "search_services",
@@ -551,7 +563,7 @@
           "digest": "sha256:80a802ed7f4f7d813d309182d0d8eb0aed3abf53e36d6b87f708a200be916f43"
         }
       ],
-      "digest": "sha256:7ad9042a98f88d41a2733d2d2bbb9b9f622d5e21c6598c32e247f6ade3f05927"
+      "digest": "sha256:8ada8499fb35ae0955b0b5db5e281d0aa0932f71ba8dfbfb490231f7546d2025"
     }
   }
 }

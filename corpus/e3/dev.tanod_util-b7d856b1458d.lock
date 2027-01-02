@@ -586,13 +586,29 @@
         },
         {
           "name": "convert_data",
-          "description": "utilpeek: Convert data between JSON, JSON Lines, YAML, CSV, TOML, XML and TOON, or KML and GPX to GeoJSON. To check JSON against a schema use validate_json. Returns converted text. jsonl: one line per item. XML groups children by tag and joins text; `preserve_xml_order: true` keeps order. kml and gpx: not_converted counts what was left out. pain.001: a SEPA payment file from rows (name, iban, amount) and `payer`; a faulty row is a 422. CSV skips one leading BOM; values stay strings. Dates: ISO strings or TOML dates. YAML 1.2: yes, no, on, off stay text; 0644 is octal. Repeated keys, XML DTDs and entities: 422. Parsed in an isolated, resource-limited child process without network; input over its limits is a 422 (not charged). Typically under 1 s, up to a few seconds for 1 MB. Price: USD 0.001. Free: 10 utilpeek calls per IP per UTC day. The submitted text is never logged or stored. Docs: https://tanod.dev/learn/convert-data-formats-api.html",
+          "description": "utilpeek: Convert JSON, JSON Lines, YAML, CSV, TOML, XML, TOON, Parquet and EDIFACT; KML and GPX to GeoJSON. To check JSON against a schema use validate_json. Returns converted text. XML groups children by tag and joins text; `preserve_xml_order: true` keeps order. parquet (`file_base64` or `url`): `limit` rows from `offset`; column_types marks numbers kept as text. edifact (`input` or `file_base64`): segments as lists; `differences` lists counts that do not fit. kml and gpx: not_converted counts what was left out. pain.001: a SEPA file from rows (name, iban, amount) and `payer`. CSV skips one leading BOM; values stay strings. YAML 1.2: yes, no, on, off stay text. Repeated keys, XML DTDs, faulty rows: 422 (not charged). Typically under 1 s, a few seconds for 1 MB or Parquet. Price: USD 0.001. Free: 10 utilpeek calls per IP per UTC day. The submitted text is never logged or stored. Docs: https://tanod.dev/learn/convert-data-formats-api.html",
           "inputSchema": {
             "properties": {
               "allow_equal_rows": {
                 "default": false,
                 "description": "For pain.001: allow rows with the same account, amount and text.",
                 "type": "boolean"
+              },
+              "columns": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 1000,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Parquet: names of the columns to return; all if left out."
               },
               "csv_has_header": {
                 "default": true,
@@ -605,9 +621,15 @@
                 "enum": [",", ";", "\t", "|"],
                 "type": "string"
               },
+              "file_base64": {
+                "description": "Parquet file as base64, up to 2 MB, or use url. An EDIFACT file, up to 1 MB, in place of input: it is read with the character set it names.",
+                "maxLength": 3000000,
+                "minLength": 1,
+                "type": "string"
+              },
               "from": {
-                "description": "Input format; jsonl is JSON Lines (NDJSON), one JSON value per line; toon is read strictly (spec 4.4); kml and gpx are map files, to geojson or csv only.",
-                "enum": ["json", "yaml", "csv", "toml", "xml", "toon", "jsonl", "kml", "gpx"],
+                "description": "Input format; jsonl is JSON Lines (NDJSON), one JSON value per line; toon is read strictly (spec 4.4); kml and gpx are map files, to geojson or csv only; edifact (EDI messages) to json, yaml or jsonl; parquet comes in file_base64 or url, to json, jsonl, csv, yaml or toon.",
+                "enum": ["json", "yaml", "csv", "toml", "xml", "toon", "jsonl", "kml", "gpx", "edifact", "parquet"],
                 "type": "string"
               },
               "indent": {
@@ -618,10 +640,24 @@
                 "type": "integer"
               },
               "input": {
-                "description": "Document, up to 1 MB UTF-8.",
+                "description": "Document, up to 1 MB UTF-8; all formats but parquet.",
                 "maxLength": 1000000,
                 "minLength": 1,
                 "type": "string"
+              },
+              "limit": {
+                "default": 100,
+                "description": "Parquet: rows to return; 0 gives only the columns and total_rows.",
+                "maximum": 10000,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "offset": {
+                "default": 0,
+                "description": "Parquet: rows to skip.",
+                "maximum": 9007199254740992,
+                "minimum": 0,
+                "type": "integer"
               },
               "payer": {
                 "anyOf": [
@@ -674,9 +710,22 @@
                 "description": "Output format; jsonl writes one line per list item; toon also returns compact_json_bytes; geojson needs kml or gpx; pain.001 is a SEPA payment file from csv, json or jsonl and payer.",
                 "enum": ["json", "yaml", "csv", "toml", "toon", "jsonl", "geojson", "pain.001"],
                 "type": "string"
+              },
+              "url": {
+                "anyOf": [
+                  {
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Public address of the Parquet file, up to 20 MB. Google Drive, Dropbox and GitHub share links work too."
               }
             },
-            "required": ["from", "input", "to"],
+            "required": ["from", "to"],
             "type": "object"
           },
           "outputSchema": {
@@ -687,6 +736,9 @@
               "characters_removed": {
                 "type": ["integer", "null"]
               },
+              "column_types": {
+                "type": ["array", "null"]
+              },
               "columns": {
                 "type": ["integer", "null"]
               },
@@ -695,6 +747,12 @@
               },
               "delimiter": {
                 "type": ["string", "null"]
+              },
+              "difference_count": {
+                "type": ["integer", "null"]
+              },
+              "differences": {
+                "type": ["array", "null"]
               },
               "error": {
                 "description": "Only on an error result: an object {code, message}, or the reason string of an x402 PaymentRequired object."
@@ -711,11 +769,17 @@
               "message_id": {
                 "type": ["string", "null"]
               },
+              "messages": {
+                "type": ["integer", "null"]
+              },
               "not_converted": {
                 "type": ["object", "null"]
               },
               "notes": {
                 "type": ["array", "null"]
+              },
+              "offset": {
+                "type": ["integer", "null"]
               },
               "output": {
                 "type": ["string", "null"]
@@ -746,6 +810,9 @@
               },
               "total": {
                 "type": ["string", "null"]
+              },
+              "total_rows": {
+                "type": ["integer", "null"]
               }
             },
             "type": "object"
@@ -753,17 +820,17 @@
           "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
-            "openWorldHint": false,
+            "openWorldHint": true,
             "readOnlyHint": true,
-            "title": "utilpeek: convert data between JSON, JSON Lines, YAML, CSV, TOML, XML and TOON; KML and GPX to GeoJSON"
+            "title": "utilpeek: convert JSON, JSON Lines, YAML, CSV, TOML, XML, TOON, Parquet and EDIFACT; KML and GPX to GeoJSON"
           },
           "behavior": {
             "destructive": false,
             "idempotent": true,
-            "openWorld": false,
+            "openWorld": true,
             "readOnly": true
           },
-          "digest": "sha256:64673f8053ad3609a5e52a373d26835f3cade803ac3703447846e801aee409af"
+          "digest": "sha256:8476fc7c2e51f372098996c8439cbb1191751091368b378ceffa06b2321f5f7e"
         },
         {
           "name": "convert_time",
@@ -949,9 +1016,46 @@
         },
         {
           "name": "count_or_add_business_days",
-          "description": "utilpeek: Count or add business days using public holidays or a market calendar. For the holiday list use get_public_holidays. Returns a signed count (Excel NETWORKDAYS) or an offset date (WORKDAY), plus skipped country or market holidays. Ranges up to 20 years; country dates 1990-2100. Market years vary. Early closes are not tracked. Typically under 0.2 s. Price: USD 0.001. Free: 10 utilpeek calls per IP per UTC day. Docs: https://tanod.dev/learn/business-days-api.html",
+          "description": "utilpeek: Count or add business days with public holidays or a market calendar, or find a contract's last notice day. For the holiday list use get_public_holidays. Returns a signed count (Excel NETWORKDAYS), an offset date (WORKDAY) or, with `mode: term`, a contract's current_term and next_terms, each with its end and last notice day, plus skipped country or market holidays. `rule` also skips a court recess or office closure set by law, `closed` your own closed days. Ranges up to 20 years; country dates 1990-2100. Market years vary. Early closes are not tracked. Last notice day: the full notice period still ends by the last day of the term; the contract itself decides. With a `rule` the court or authority must confirm the date. Typically under 0.2 s. Price: USD 0.001. Free: 10 utilpeek calls per IP per UTC day. Docs: https://tanod.dev/learn/business-days-api.html",
           "inputSchema": {
             "properties": {
+              "as_of": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Default today (UTC)."
+              },
+              "closed": {
+                "anyOf": [
+                  {
+                    "items": {
+                      "type": "string"
+                    },
+                    "maxItems": 60,
+                    "type": "array"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Own closed days, e.g. 2026-12-28/2027-01-08."
+              },
+              "count_notice_day": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Notice day is day 1."
+              },
               "country": {
                 "anyOf": [
                   {
@@ -964,7 +1068,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "ISO 3166-1 alpha-2; skips /v1/holidays dates (1990-2100)."
+                "description": "ISO 3166-1 alpha-2: skip its holidays."
               },
               "days": {
                 "anyOf": [
@@ -977,7 +1081,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Add only; negatives subtract, 0 returns start. Start never counted (Excel WORKDAY)."
+                "description": "Add only; start not counted."
               },
               "end": {
                 "anyOf": [
@@ -989,7 +1093,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Count only; YYYY-MM-DD, within 20 years. Earlier gives negative count."
+                "description": "Count only, within 20 years."
               },
               "include_end": {
                 "anyOf": [
@@ -1000,7 +1104,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Count only; defaults to true. Both true: Excel NETWORKDAYS. Start true/end false: [start, end), like numpy.busday_count."
+                "description": "Count only; default true (Excel NETWORKDAYS)."
               },
               "include_start": {
                 "anyOf": [
@@ -1011,7 +1115,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Count only; defaults to true."
+                "description": "Count only; default true."
               },
               "market": {
                 "anyOf": [
@@ -1023,15 +1127,49 @@
                     "type": "null"
                   }
                 ],
-                "description": "Market code, e.g. XNYS (NYSE), XECB (TARGET2), XLON (LSE)."
+                "description": "E.g. XNYS (NYSE), XECB (TARGET2)."
               },
               "mode": {
-                "description": "Count business days or add signed business days.",
-                "enum": ["count", "add"],
+                "description": "term: a contract's dates.",
+                "enum": ["count", "add", "term"],
                 "type": "string"
               },
+              "notice": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "E.g. 30 business days."
+              },
+              "renewal": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "E.g. 1 year."
+              },
+              "rule": {
+                "anyOf": [
+                  {
+                    "enum": ["br-court", "nz-oia", "jp-government", "es-court"],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Skip a court recess or office closure."
+              },
               "start": {
-                "description": "Start date YYYY-MM-DD (1900-01-01..2199-12-31).",
+                "description": "YYYY-MM-DD, 1900..2199.",
                 "maxLength": 10,
                 "type": "string"
               },
@@ -1046,11 +1184,22 @@
                     "type": "null"
                   }
                 ],
-                "description": "Subdivision code or name; requires country."
+                "description": "Code or name."
+              },
+              "term": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Term only, like the next 4. First term, e.g. 24 months."
               },
               "weekend": {
                 "default": ["sat", "sun"],
-                "description": "Nonworking weekdays; default sat/sun; [] for none.",
+                "description": "Default sat, sun; [] for none.",
                 "items": {
                   "maxLength": 9,
                   "minLength": 1,
@@ -1065,17 +1214,38 @@
           },
           "outputSchema": {
             "properties": {
+              "as_of": {
+                "type": ["string", "null"]
+              },
+              "as_of_source": {
+                "type": ["string", "null"]
+              },
               "business_days": {
                 "type": ["integer", "null"]
               },
               "calendar_days": {
                 "type": ["integer", "null"]
               },
+              "closed_days": {
+                "type": ["integer", "null"]
+              },
+              "closed_skipped": {
+                "type": ["array", "null"]
+              },
+              "closed_truncated": {
+                "type": ["boolean", "null"]
+              },
+              "count_notice_day": {
+                "type": ["boolean", "null"]
+              },
               "counting": {
                 "type": ["string", "null"]
               },
               "country": {
                 "type": ["string", "null"]
+              },
+              "current_term": {
+                "type": ["object", "null"]
               },
               "date": {
                 "type": ["string", "null"]
@@ -1111,11 +1281,32 @@
                 "type": ["string", "null"]
               },
               "mode": {
-                "enum": ["count", "add", null],
+                "enum": ["count", "add", "term", null],
                 "type": ["string", "null"]
+              },
+              "next_terms": {
+                "type": ["array", "null"]
               },
               "note": {
                 "type": ["string", "null"]
+              },
+              "notice": {
+                "type": ["string", "null"]
+              },
+              "renewal": {
+                "type": ["string", "null"]
+              },
+              "rule": {
+                "type": ["object", "null"]
+              },
+              "rule_days": {
+                "type": ["integer", "null"]
+              },
+              "rule_skipped": {
+                "type": ["array", "null"]
+              },
+              "rule_truncated": {
+                "type": ["boolean", "null"]
               },
               "source": {
                 "type": ["object", "null"]
@@ -1126,7 +1317,13 @@
               "start_is_business_day": {
                 "type": ["boolean", "null"]
               },
+              "status": {
+                "type": ["string", "null"]
+              },
               "subdivision": {
+                "type": ["string", "null"]
+              },
+              "term": {
                 "type": ["string", "null"]
               },
               "weekday": {
@@ -1154,7 +1351,7 @@
             "openWorld": false,
             "readOnly": true
           },
-          "digest": "sha256:eca0529a41ced885cbbbfe28387997c504f552a4e390e2041fcbf3a0975c075c"
+          "digest": "sha256:b7d7a8f367c7b6391f9645de9a9ad6ce33a976fa94f6a1cd049da78589c31a68"
         },
         {
           "name": "cron_next_runs",
@@ -5225,7 +5422,7 @@
           "digest": "sha256:f1dbcbf37c541bedfeb8e4276b9deaa4543827456c1a099dac00cf2c52ad32de"
         }
       ],
-      "digest": "sha256:80aeecc99fbcf7b16bec65095d0d4d4b5c47463d3e161fe68564045f69843496"
+      "digest": "sha256:63a75e4210c557d3cdae9c4519e5229254e8f260ae29008e5cae0b0626651fcb"
     }
   }
 }
