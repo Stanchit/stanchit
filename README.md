@@ -2319,19 +2319,20 @@ These counts are a cheap second opinion, not the study.
 The study is a crawl, and it is in this repository. `pnpm crawl` reads the public MCP registry,
 captures every server's capability surface, and diffs it against the previous reading;
 [.github/workflows/crawl.yml](.github/workflows/crawl.yml) runs it daily and keeps the state on a
-`crawl-state` branch. It needs no consent from anyone, has no self-selection, and reports in
-changes per server-year, withholding the figure entirely until enough observation has
-accumulated to support it. It saves each server as it reads it, so a run that dies part-way is
-recorded from what it had read (`pnpm crawl --finish`), and the servers it had not got to keep
-their previous reading. The branch also holds `records.json`, a change record of every server
-the crawl has read: each run in which it changed what it declares, by severity and kind, from
-11 November 2026 on. `--include-stdio` additionally runs registry packages inside a
-container with no host mounts, no host environment, no privileges, a read-only root and no
-network. Each package is fetched first, in a separate container that has the network and runs
-none of the package's code (install scripts off), and whose npm reaches the registry and no other
-host; a package that needs an install script to work, or a dependency fetched from anywhere but
-the registry, is counted as unreachable. Without that flag those entries are skipped, and the report states
-which population it actually measured.
+`crawl-state` branch. It needs no consent from anyone, has no self-selection, and reports in changes
+per server-year, withholding the figure entirely until enough observation has accumulated to support
+it. It saves each server as it reads it, so a run that dies part-way is recorded from what it had
+read (`pnpm crawl --finish`), and the servers it had not got to keep their previous reading. The
+branch also holds `records.json`, a change record of every server the crawl has read: each run in
+which it changed what it declares, by severity and kind, from 11 November 2026 on. A change there is
+not an accusation: [docs/disclosure.md](docs/disclosure.md) says what we publish about the servers
+it reads, and when we name one. `--include-stdio` additionally runs registry packages inside a
+container with no host mounts, no host environment, no privileges, a read-only root and no network.
+Each package is fetched first, in a separate container that has the network and runs none of the
+package's code (install scripts off), and whose npm reaches the registry and no other host; a
+package that needs an install script to work, or a dependency fetched from anywhere but the
+registry, is counted as unreachable. Without that flag those entries are skipped, and the report
+states which population it actually measured.
 
 ## Environment variables
 
