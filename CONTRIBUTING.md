@@ -168,6 +168,7 @@ when `examples/mcp.lock` no longer matches what the product writes (`pnpm exampl
 - `docs/comparison.md`: what else exists, measured, and how this differs
 - `docs/policy-formats.md`: each client's policy format, where it was read, and what its vendor
   does not document
+- `docs/disclosure.md`: what we publish about the servers the crawl reads, and when we name one
 
 Changing what counts as a change is a contract, not a refactor: `CHANGE_KINDS` in
 `packages/core/src/changes.ts` is shared with the control plane and with any SARIF consumer, so

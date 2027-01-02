@@ -110,7 +110,8 @@ together, and you are credited unless you ask otherwise.
 
 ## What does not count
 
-- **Vulnerabilities in the MCP servers you audit.** Report those to their maintainers. An
+- **Vulnerabilities in the MCP servers you audit.** Report those to their maintainers. What we do when
+  the crawl finds one is in [docs/disclosure.md](docs/disclosure.md). An
   advisory OSV.dev does not hold, or rates differently than you would, is the advisory database's
   to fix.
 - **A server that declares one thing and does another.** This is the documented limit of the
