@@ -1006,6 +1006,12 @@ daily counts and the control plane alerts on a blocked call. At most 8 MiB waits
    as the Jamf script under [Developer machines](#developer-machines-stanchit-device-push) does:
    `npx` on every tool call would be too slow. If it is installed where Claude Code's `PATH` does not
    reach, pass the full path: `--hook-command "/usr/local/bin/stanchit hook claude-code"`.
+
+   Finish this step everywhere before the next one. A version before 0.39.0 doesn't know the command
+   and exits with code 2, which Claude Code reads as a refusal: **every MCP call on that machine is
+   blocked**, whatever the mode. With no stanchit there, or none Claude Code can find, calls run
+   unchecked and nothing is recorded, even with "cannot decide" set to deny (on Windows without Git
+   Bash, they are blocked).
 2. Deploy the drop-in `policy export --hook` writes, as any managed settings. Claude Code keeps
    managed hooks whatever a user's or a project's settings say, `disableAllHooks` included.
 3. Run `stanchit device push` hourly. After each reading it fetches the list and keeps it in
